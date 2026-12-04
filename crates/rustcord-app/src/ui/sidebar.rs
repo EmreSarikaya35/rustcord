@@ -39,6 +39,10 @@ enum Entry {
         muted: bool,
         deafened: bool,
         speaking: bool,
+        /// Their camera is on.
+        video: bool,
+        /// They share their screen.
+        live: bool,
     },
 }
 
@@ -267,6 +271,8 @@ impl AppView {
                     muted,
                     deafened,
                     speaking,
+                    video,
+                    live,
                 } => {
                     let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
                     div()
@@ -299,6 +305,17 @@ impl AppView {
                                 .child(avatar(image, &name, user.0, 20.0)),
                         )
                         .child(div().flex_1().truncate().child(name))
+                        .children(live.then(|| {
+                            div()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(theme::danger())
+                                .text_color(theme::text_bright())
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child("LIVE")
+                        }))
+                        .children(video.then(|| icon(Icon::Video, 14.0, theme::text_muted())))
                         .children(muted.then(|| icon(Icon::MicOff, 14.0, theme::text_muted())))
                         .children(
                             deafened.then(|| icon(Icon::HeadphonesOff, 14.0, theme::text_muted())),
@@ -379,6 +396,8 @@ impl AppView {
                             muted: state.mute || state.self_mute,
                             deafened: state.deaf || state.self_deaf,
                             speaking: self.is_speaking(channel.id, state.user_id),
+                            video: state.self_video,
+                            live: state.self_stream,
                         });
                     }
                 }

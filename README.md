@@ -95,6 +95,9 @@ Vulkan, fontconfig and ALSA.
   end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
 
+The channel list shows who has a camera on or shares a screen, but the
+pictures themselves cannot be watched or sent yet.
+
 Not there yet: camera and screen sharing, animated pictures (the first frame is shown),
 forum channels, slash commands, creating servers and channels.
 
