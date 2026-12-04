@@ -7,7 +7,8 @@ starts instantly, stays under 100 MB of memory when idle and scrolls without
 dropping frames. The interface follows the familiar four-column layout with far
 fewer animations.
 
-> **Status:** early development. Text chat works in a first, rough form.
+> **Status:** early development. Text chat is feature-complete enough for daily
+> use; voice and video are not there yet.
 
 ## Warning
 
@@ -43,10 +44,15 @@ Build and run the app:
 cargo run --release -p rustcord-app
 ```
 
-Try the interface with made-up data and no network or account:
+Try the interface without an account, against the bundled fake server:
 
 ```sh
-cargo run --release -p rustcord-app -- --demo
+cargo run -p rustcord-mock -- 4100 &
+RUSTCORD_API_URL=http://127.0.0.1:4100/api/v9 \
+RUSTCORD_GATEWAY_URL=ws://127.0.0.1:4100 \
+RUSTCORD_CDN_URL=http://127.0.0.1:4100/cdn \
+RUSTCORD_TOKEN=mock-token \
+cargo run --release -p rustcord-app
 ```
 
 Run the scrolling benchmark (50,000 messages in one list):
@@ -67,18 +73,44 @@ Vulkan, fontconfig and ALSA.
 
 ## What works
 
-- Logging in with an account token (kept in memory only for now)
-- Server list, channel list with categories, direct messages
-- Reading messages, loading older ones while scrolling up
-- Sending messages
-- Unread markers and mention counts; opening a channel marks it read
-- Bold, italic, underline, strikethrough, code, quotes, links and mentions
+- Logging in with email and password (including authenticator codes) or with
+  an account token; the token is kept in the system keychain
+- Servers with icons, unread markers and mention counts
+- Channel lists that respect permissions, with categories, threads and the
+  people in each voice channel
+- Direct messages, group chats and the friends page with presence
+- Messages with avatars, role colors, replies, pictures, files, link previews,
+  stickers, reactions and custom emoji
+- Markdown: bold, italic, underline, strikethrough, code, quotes, spoilers,
+  links and mentions of people, roles and channels
+- Sending, replying, editing, deleting, pinning, uploading files
+- Completion for `@people`, `#channels` and `:emoji:` while typing
+- Typing indicators, member list, pinned messages, search, jump to message
+- Quick switcher (`Ctrl`/`Cmd`+`K`), profile cards, status, mute, mark as read
+- Desktop notifications for mentions and direct messages
 - Automatic reconnection
 
-Not there yet: avatars and images (initials are shown instead), editing and
-deleting from the interface, replies, emoji pictures, saving the token in the
-keychain, channel permissions (channels you cannot read are listed and show an
-error when opened), voice and video.
+Not there yet: voice and video, animated pictures (the first frame is shown),
+forum channels, slash commands, creating servers and channels.
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl`/`Cmd`+`K` | Quick switcher |
+| `Ctrl`/`Cmd`+`F` | Search |
+| `Enter` / `Shift`+`Enter` | Send / new line |
+| `Up` in an empty box | Edit your last message |
+| `Tab` or `Enter` | Accept a completion |
+| `Escape` | Close, cancel, or mark the channel read |
+
+## Troubleshooting
+
+Protocol problems are written to `rustcord.log` in the local data directory
+(`~/Library/Application Support/rustcord` on macOS, `~/.local/share/rustcord`
+on Linux). The log holds event names and parse errors only, never message
+contents or credentials. Preferences live in `settings.json` in the
+configuration directory.
 
 ## Layout
 
@@ -87,6 +119,7 @@ error when opened), voice and video.
 | `rustcord-proto` | Gateway, REST and data models. No UI dependencies. |
 | `rustcord-state` | In-memory cache that applies gateway events. |
 | `rustcord-app` | The GPUI application. |
+| `rustcord-mock` | A fake Discord server for development and testing. |
 
 ## License
 

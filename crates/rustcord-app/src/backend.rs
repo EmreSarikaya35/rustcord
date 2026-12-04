@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use gpui_kit::RenderImage;
 use rustcord_proto::Id;
@@ -169,9 +170,43 @@ fn runtime() -> &'static Runtime {
 
 pub fn properties(settings: &Settings) -> ClientProperties {
     ClientProperties::web(
-        settings.client_build_number.unwrap_or(DEFAULT_BUILD_NUMBER),
+        settings
+            .client_build_number
+            .or(settings.detected_build_number)
+            .unwrap_or(DEFAULT_BUILD_NUMBER),
         &settings.locale,
     )
+}
+
+/// How long a detected build number is trusted.
+const BUILD_NUMBER_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+
+/// Looks up the official client's current build number when the remembered
+/// one is older than a day, so the client never reports a stale build.
+/// Waits a few seconds at most; without an answer the old number stays.
+pub fn refresh_build_number(settings: &mut Settings) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let fresh = now.saturating_sub(settings.detected_build_at) < BUILD_NUMBER_MAX_AGE_SECS;
+    if settings.client_build_number.is_some() || (fresh && settings.detected_build_number.is_some())
+    {
+        return;
+    }
+    let properties = properties(settings);
+    let detected = runtime().block_on(async {
+        let lookup =
+            rustcord_proto::client::detect_build_number("https://discord.com", &properties);
+        tokio::time::timeout(Duration::from_secs(4), lookup)
+            .await
+            .ok()
+            .flatten()
+    });
+    if let Some(number) = detected {
+        settings.detected_build_number = Some(number);
+        settings.detected_build_at = now;
+        settings.save();
+    }
 }
 
 /// What a password login step led to.

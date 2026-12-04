@@ -5,6 +5,7 @@ mod cdn;
 mod config;
 mod icons;
 mod images;
+mod log;
 mod notify;
 mod rich;
 mod theme;

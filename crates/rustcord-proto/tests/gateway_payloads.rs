@@ -265,19 +265,20 @@ fn dispatch_unknown_event_name() {
 }
 
 #[test]
-fn dispatch_known_event_bad_body_is_unknown() {
-    assert_eq!(
-        Event::from_dispatch("MESSAGE_CREATE", json!({"id": "10"})),
-        Event::Unknown {
-            name: "MESSAGE_CREATE".into()
+fn dispatch_known_event_bad_body_is_malformed_with_a_reason() {
+    for (name, body) in [
+        ("MESSAGE_CREATE", json!({"id": "10"})),
+        ("READY", json!("nope")),
+        ("MESSAGE_DELETE", json!({"id": "1"})),
+    ] {
+        match Event::from_dispatch(name, body) {
+            Event::Malformed { name: got, error } => {
+                assert_eq!(got, name);
+                assert!(!error.is_empty());
+            }
+            other => panic!("{name} decoded as {other:?}"),
         }
-    );
-    assert_eq!(
-        Event::from_dispatch("READY", json!("nope")),
-        Event::Unknown {
-            name: "READY".into()
-        }
-    );
+    }
 }
 
 #[test]

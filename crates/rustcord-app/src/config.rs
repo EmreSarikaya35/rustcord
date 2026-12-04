@@ -55,6 +55,10 @@ pub struct Settings {
     pub locale: String,
     /// The official client build to report; `None` uses the built-in number.
     pub client_build_number: Option<u32>,
+    /// The build the official client reported when last asked, and when
+    /// that was, in seconds since 1970.
+    pub detected_build_number: Option<u32>,
+    pub detected_build_at: u64,
     pub last_guild: Option<u64>,
     pub last_channel: Option<u64>,
     pub input_device: Option<String>,
@@ -73,6 +77,8 @@ impl Default for Settings {
             compact: false,
             locale: "en-US".to_owned(),
             client_build_number: None,
+            detected_build_number: None,
+            detected_build_at: 0,
             last_guild: None,
             last_channel: None,
             input_device: None,

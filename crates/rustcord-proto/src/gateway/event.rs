@@ -121,10 +121,15 @@ pub enum Event {
     UserGuildSettingsUpdate(Box<UserGuildSettings>),
     /// The account's own status changed, possibly from another device.
     SessionsReplace(Status),
-    /// An event this client does not handle, or a known event whose body did
-    /// not parse.
+    /// An event this client does not handle.
     Unknown {
         name: String,
+    },
+    /// A known event whose body did not parse, with the reason. Seeing one
+    /// means Discord changed something this client relies on.
+    Malformed {
+        name: String,
+        error: String,
     },
 }
 
@@ -340,21 +345,48 @@ fn member_list_update(mut d: Value) -> Option<MemberListUpdate> {
     })
 }
 
+thread_local! {
+    /// Why the dispatch being decoded on this thread did not parse.
+    static DECODE_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Event {
-    /// Decodes a dispatch. Never fails: anything unrecognized or malformed
-    /// becomes [`Event::Unknown`].
+    /// Decodes a dispatch. Never fails: an unrecognized event becomes
+    /// [`Event::Unknown`], a recognized one that does not parse
+    /// [`Event::Malformed`].
     pub fn from_dispatch(name: &str, d: Value) -> Event {
-        Self::decode(name, d).unwrap_or_else(|| Event::Unknown {
-            name: name.to_owned(),
-        })
+        DECODE_ERROR.with(|slot| slot.borrow_mut().take());
+        if let Some(event) = Self::decode(name, d) {
+            return event;
+        }
+        match DECODE_ERROR.with(|slot| slot.borrow_mut().take()) {
+            Some(error) => Event::Malformed {
+                name: name.to_owned(),
+                error,
+            },
+            None => Event::Unknown {
+                name: name.to_owned(),
+            },
+        }
     }
 
     fn decode(name: &str, mut d: Value) -> Option<Event> {
+        fn fail(reason: String) {
+            DECODE_ERROR.with(|slot| *slot.borrow_mut() = Some(reason));
+        }
         fn parse<T: serde::de::DeserializeOwned>(d: Value) -> Option<T> {
-            serde_json::from_value(d).ok()
+            serde_json::from_value(d)
+                .map_err(|error| fail(error.to_string()))
+                .ok()
         }
         fn id(d: &Value, key: &str) -> Option<Id> {
-            serde_json::from_value(d.get(key)?.clone()).ok()
+            let found = d
+                .get(key)
+                .and_then(|value| serde_json::from_value(value.clone()).ok());
+            if found.is_none() {
+                fail(format!("missing or invalid `{key}`"));
+            }
+            found
         }
         fn take<T: serde::de::DeserializeOwned>(d: &mut Value, key: &str) -> Option<T> {
             serde_json::from_value(d.get_mut(key)?.take()).ok()

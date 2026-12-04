@@ -268,6 +268,8 @@ pub struct AppView {
     suggestions: Vec<Suggestion>,
     suggestion_selected: usize,
     last_typing_sent: Option<Instant>,
+    /// How often each kind of unreadable event was seen.
+    malformed: HashMap<String, u32>,
     collapsed: HashSet<Id>,
     revealed: HashSet<Id>,
     images: ImageCache,
@@ -383,9 +385,13 @@ impl AppView {
         }));
 
         let endpoints = Endpoints::from_env();
+        let mut settings = Settings::load();
+        if !endpoints.is_custom() {
+            backend::refresh_build_number(&mut settings);
+        }
         let mut view = Self {
             endpoints,
-            settings: Settings::load(),
+            settings,
             login,
             backend: None,
             store: Store::new(),
@@ -411,6 +417,7 @@ impl AppView {
             suggestions: Vec::new(),
             suggestion_selected: 0,
             last_typing_sent: None,
+            malformed: HashMap::new(),
             collapsed: HashSet::new(),
             revealed: HashSet::new(),
             images: ImageCache::default(),
@@ -786,7 +793,10 @@ impl AppView {
                     cx.drop_image(evicted, None);
                 }
             }
-            BackendEvent::ActionFailed(error) => self.notice = Some(error.into()),
+            BackendEvent::ActionFailed(error) => {
+                crate::log::line(&format!("request failed: {error}"));
+                self.notice = Some(error.into());
+            }
         }
     }
 
@@ -817,6 +827,25 @@ impl AppView {
                 self.pending.retain(|pending| &pending.nonce != nonce);
             }
             self.maybe_notify(message, cx);
+        }
+        if let Event::Malformed { name, error } = event {
+            // Each kind is logged a few times at most: a broken event tends
+            // to repeat forever.
+            let seen = self.malformed.entry(name.clone()).or_insert(0);
+            *seen += 1;
+            if *seen <= 3 {
+                crate::log::line(&format!("could not read {name}: {error}"));
+            }
+            if name == "READY" {
+                let place = crate::log::path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.notice = Some(
+                    format!("Discord sent login data this version cannot read. Details were written to {place}")
+                        .into(),
+                );
+            }
+            return;
         }
         let changes = self.store.apply(event);
 

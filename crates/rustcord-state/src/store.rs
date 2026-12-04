@@ -810,7 +810,10 @@ impl Store {
                 self.settings.insert(guild, (**settings).clone());
                 vec![Change::GuildsChanged, Change::ChannelsChanged(guild)]
             }
-            Event::VoiceServerUpdate(_) | Event::Resumed | Event::Unknown { .. } => Vec::new(),
+            Event::VoiceServerUpdate(_)
+            | Event::Resumed
+            | Event::Unknown { .. }
+            | Event::Malformed { .. } => Vec::new(),
         }
     }
 
