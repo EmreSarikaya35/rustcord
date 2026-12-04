@@ -121,56 +121,60 @@ impl AppView {
             }
             Overlay::Switcher => {
                 let results = self.switcher_results(cx);
-                backdrop(&handle, 0.6).flex().justify_center().child(
-                    swallow_clicks(
-                        floating()
-                            .mt(px(96.0))
-                            .w(px(560.0))
-                            .max_h(px(520.0))
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2(),
-                    )
-                    .child(Input::new(&self.switcher_input))
-                    .children(results.into_iter().enumerate().map(
-                        |(index, (channel, label, detail))| {
-                            div()
-                                .id(("switch", index))
-                                .h(px(34.0))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .when(index == 0, |row| row.bg(theme::bg_hover()))
-                                .hover(|style| style.bg(theme::bg_selected()))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(theme::text_bright())
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme::text_muted())
-                                        .child(detail),
-                                )
-                                .on_click(act(&handle, Action::SelectChannel(channel)))
-                        },
-                    ))
+                backdrop(&handle, 0.6)
+                    .flex()
+                    .items_start()
+                    .justify_center()
                     .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(theme::text_muted())
-                            .child("Enter opens the first result. Escape closes."),
-                    ),
-                )
+                        swallow_clicks(
+                            floating()
+                                .mt(px(96.0))
+                                .w(px(560.0))
+                                .max_h(px(520.0))
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_2(),
+                        )
+                        .child(Input::new(&self.switcher_input))
+                        .children(results.into_iter().enumerate().map(
+                            |(index, (channel, label, detail))| {
+                                div()
+                                    .id(("switch", index))
+                                    .h(px(34.0))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .when(index == 0, |row| row.bg(theme::bg_hover()))
+                                    .hover(|style| style.bg(theme::bg_selected()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(theme::text_bright())
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(theme::text_muted())
+                                            .child(detail),
+                                    )
+                                    .on_click(act(&handle, Action::SelectChannel(channel)))
+                            },
+                        ))
+                        .child(
+                            div()
+                                .pt_1()
+                                .text_xs()
+                                .text_color(theme::text_muted())
+                                .child("Enter opens the first result. Escape closes."),
+                        ),
+                    )
             }
             Overlay::Settings => self.render_settings(&handle),
             Overlay::Confirm {

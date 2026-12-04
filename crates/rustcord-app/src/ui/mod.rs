@@ -435,8 +435,12 @@ impl AppView {
                     .then(config::token::load)
                     .flatten()
             });
-        if let Some(token) = token {
-            view.start_session(token, false, cx);
+        match token {
+            Some(token) => view.start_session(token, false, cx),
+            None => view
+                .login
+                .email
+                .update(cx, |input, cx| input.focus(window, cx)),
         }
         view
     }
@@ -515,7 +519,12 @@ impl AppView {
                         }
                         this.start_session(token, true, cx);
                     }
-                    LoginOutcome::NeedsCode { ticket } => this.login.ticket = Some(ticket),
+                    LoginOutcome::NeedsCode { ticket } => {
+                        this.login.ticket = Some(ticket);
+                        this.login
+                            .code
+                            .update(cx, |input, cx| input.focus(window, cx));
+                    }
                     LoginOutcome::Failed(error) => this.login.error = Some(error.into()),
                 }
                 cx.notify();
