@@ -7256,6 +7256,7 @@ dependencies = [
  "notify-rust",
  "rustcord-proto",
  "rustcord-state",
+ "rustcord-voice",
  "serde",
  "serde_json",
  "tokio",
@@ -7268,6 +7269,7 @@ dependencies = [
  "axum",
  "futures-util",
  "png",
+ "rustcord-voice",
  "serde_json",
  "tokio",
 ]

@@ -15,12 +15,14 @@ use rustcord_proto::gateway::conn::{Backoff, GatewayConfig, GatewayUpdate, conne
 use rustcord_proto::gateway::{Identify, Outgoing};
 use rustcord_proto::model::{Channel, Emoji, Message};
 use rustcord_proto::rest::{self, Client, CreateMessage, Login, RestError, SearchPage, Upload};
+use rustcord_voice::{Devices, VoiceEvent, VoiceHandle, VoiceParams};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::config::{Endpoints, Settings};
 use crate::images;
+use crate::voice::{Coordinator, Effect, Target, VoicePrefs};
 
 /// Messages fetched when a channel is opened or scrolled back.
 pub const PAGE_SIZE: u8 = 50;
@@ -104,6 +106,17 @@ pub enum Command {
     },
     /// Send a frame over the gateway.
     Gateway(Outgoing),
+    JoinVoice(Target),
+    /// Join the call of a private channel and ring the others.
+    StartCall(Id),
+    LeaveVoice,
+    /// The user muted or deafened themselves.
+    VoiceFlags {
+        muted: bool,
+        deafened: bool,
+    },
+    VoicePrefs(VoicePrefs),
+    ListAudioDevices,
 }
 
 #[derive(Debug)]
@@ -142,6 +155,10 @@ pub enum BackendEvent {
     },
     /// An action failed; the text is fit to show to the user.
     ActionFailed(String),
+    /// A call is being joined.
+    VoiceJoining(Target),
+    Voice(VoiceEvent),
+    AudioDevices(Devices),
 }
 
 /// Handle to the network tasks of one login. Dropping it disconnects.
@@ -272,6 +289,9 @@ pub fn start(
     let rest = Client::with_properties(&token, &endpoints.api, &properties, timezone.as_deref())
         .map_err(|error| error.to_string())?;
 
+    let mut coordinator = Coordinator::new(settings.voice_prefs());
+    coordinator.set_flags(settings.self_mute, settings.self_deaf);
+
     let (commands, mut command_rx) = unbounded_channel::<Command>();
     let (events, event_rx) = unbounded_channel::<BackendEvent>();
     let config = GatewayConfig {
@@ -288,31 +308,139 @@ pub fn start(
         });
         let (mut gateway, handle) = connect(config);
         let mut gateway_open = true;
+        let (voice_events, mut voice_event_rx) = unbounded_channel::<(u64, VoiceEvent)>();
+        let mut voice = VoiceRunner {
+            coordinator,
+            call: None,
+            generation: 0,
+            events: voice_events,
+        };
         loop {
-            tokio::select! {
+            let effects = tokio::select! {
                 update = gateway.recv(), if gateway_open => match update {
                     Some(update) => {
+                        let effects = match &update {
+                            GatewayUpdate::Event(event) => voice.coordinator.on_gateway(event),
+                            GatewayUpdate::Status(_) => Vec::new(),
+                        };
                         let event = BackendEvent::Gateway(Box::new(update));
                         if context.events.send(event).is_err() {
                             break;
                         }
+                        effects
                     }
                     // The gateway stopped for good; keep serving HTTP until
                     // the UI lets go.
-                    None => gateway_open = false,
+                    None => {
+                        gateway_open = false;
+                        Vec::new()
+                    }
                 },
+                Some((generation, event)) = voice_event_rx.recv() => {
+                    // Events of a connection that was replaced are stale.
+                    if generation != voice.generation {
+                        continue;
+                    }
+                    match event {
+                        VoiceEvent::Ended(reason) => {
+                            voice.call = None;
+                            voice.coordinator.on_ended(reason)
+                        }
+                        event => {
+                            if event == VoiceEvent::Connected {
+                                voice.coordinator.on_connected();
+                            }
+                            let _ = context.events.send(BackendEvent::Voice(event));
+                            Vec::new()
+                        }
+                    }
+                }
                 command = command_rx.recv() => match command {
-                    Some(Command::Gateway(frame)) => handle.send(frame),
+                    Some(Command::Gateway(frame)) => {
+                        handle.send(frame);
+                        Vec::new()
+                    }
+                    Some(Command::JoinVoice(target)) => voice.coordinator.join(target),
+                    Some(Command::StartCall(channel)) => {
+                        tokio::spawn(run(Command::StartCall(channel), context.clone()));
+                        voice.coordinator.join(Target { guild: None, channel })
+                    }
+                    Some(Command::LeaveVoice) => voice.coordinator.leave(),
+                    Some(Command::VoiceFlags { muted, deafened }) => {
+                        if let Some(call) = &voice.call {
+                            call.set_muted(muted || deafened);
+                            call.set_deafened(deafened);
+                        }
+                        voice.coordinator.set_flags(muted, deafened)
+                    }
+                    Some(Command::VoicePrefs(prefs)) => {
+                        if let Some(call) = &voice.call {
+                            let old = &voice.coordinator.prefs;
+                            if (&old.input_device, &old.output_device) != (&prefs.input_device, &prefs.output_device) {
+                                call.set_devices(prefs.input_device.clone(), prefs.output_device.clone());
+                            }
+                            call.set_output_volume(prefs.output_volume);
+                            call.set_threshold_db(prefs.threshold_db);
+                        }
+                        voice.coordinator.prefs = prefs;
+                        Vec::new()
+                    }
                     Some(command) => {
                         tokio::spawn(run(command, context.clone()));
+                        Vec::new()
                     }
                     None => break,
                 },
+            };
+            for effect in effects {
+                match effect {
+                    Effect::Send(frame) => handle.send(frame),
+                    Effect::Connect(params) => voice.connect(*params),
+                    Effect::Hangup => voice.hangup(),
+                    Effect::Joining(target) => {
+                        let _ = context.events.send(BackendEvent::VoiceJoining(target));
+                    }
+                    Effect::Ended(reason) => {
+                        let _ = context.events.send(BackendEvent::Voice(VoiceEvent::Ended(reason)));
+                    }
+                }
             }
         }
     });
 
     Ok((Backend { commands }, event_rx))
+}
+
+/// The open voice connection and what decides about it.
+struct VoiceRunner {
+    coordinator: Coordinator,
+    call: Option<VoiceHandle>,
+    /// Counts connections, to tell a current event from a stale one.
+    generation: u64,
+    events: UnboundedSender<(u64, VoiceEvent)>,
+}
+
+impl VoiceRunner {
+    fn connect(&mut self, params: VoiceParams) {
+        self.generation += 1;
+        let generation = self.generation;
+        let (events, mut received) = unbounded_channel();
+        let forward = self.events.clone();
+        tokio::spawn(async move {
+            while let Some(event) = received.recv().await {
+                if forward.send((generation, event)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.call = Some(rustcord_voice::connect(params, events));
+    }
+
+    fn hangup(&mut self) {
+        // Whatever the old connection still reports no longer matters.
+        self.generation += 1;
+        self.call = None;
+    }
 }
 
 struct Context {
@@ -455,7 +583,20 @@ async fn run(command: Command, context: Arc<Context>) {
             };
             Some(BackendEvent::Image { url, image })
         }
-        Command::Gateway(_) => None,
+        Command::StartCall(channel) => failed(rest.ring(channel).await),
+        Command::ListAudioDevices => {
+            // Asking the sound system can block for a moment.
+            let devices = tokio::task::spawn_blocking(rustcord_voice::devices)
+                .await
+                .unwrap_or_default();
+            Some(BackendEvent::AudioDevices(devices))
+        }
+        // Handled by the main loop, which owns the connections.
+        Command::Gateway(_)
+        | Command::JoinVoice(_)
+        | Command::LeaveVoice
+        | Command::VoiceFlags { .. }
+        | Command::VoicePrefs(_) => None,
     };
     if let Some(event) = event {
         let _ = context.events.send(event);

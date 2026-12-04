@@ -197,6 +197,11 @@ impl Store {
         self.calls.get(&channel)
     }
 
+    /// The ongoing calls in private channels.
+    pub fn calls(&self) -> impl Iterator<Item = &Call> {
+        self.calls.values()
+    }
+
     /// The users connected to a voice channel.
     pub fn voice_states_in(&self, channel: Id) -> Vec<&VoiceState> {
         let guild = self.channels.get(&channel).and_then(|c| c.guild_id);

@@ -10,6 +10,7 @@ mod notify;
 mod rich;
 mod theme;
 mod ui;
+mod voice;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};

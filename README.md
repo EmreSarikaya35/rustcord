@@ -8,7 +8,9 @@ dropping frames. The interface follows the familiar four-column layout with far
 fewer animations.
 
 > **Status:** early development. Text chat is feature-complete enough for daily
-> use; voice and video are not there yet.
+> use. Voice channels and calls are implemented, including end-to-end
+> encryption, but have only been tested against the bundled mock server so
+> far. Camera and screen sharing are not there yet.
 
 ## Warning
 
@@ -88,9 +90,12 @@ Vulkan, fontconfig and ALSA.
 - Typing indicators, member list, pinned messages, search, jump to message
 - Quick switcher (`Ctrl`/`Cmd`+`K`), profile cards, status, mute, mark as read
 - Desktop notifications for mentions and direct messages
+- Voice channels and private calls: Opus audio, voice activity detection,
+  mute and deafen, speaking indicators, choice of microphone and speakers,
+  end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
 
-Not there yet: voice and video, animated pictures (the first frame is shown),
+Not there yet: camera and screen sharing, animated pictures (the first frame is shown),
 forum channels, slash commands, creating servers and channels.
 
 ## Shortcuts
@@ -99,10 +104,27 @@ forum channels, slash commands, creating servers and channels.
 | --- | --- |
 | `Ctrl`/`Cmd`+`K` | Quick switcher |
 | `Ctrl`/`Cmd`+`F` | Search |
+| `Ctrl`/`Cmd`+`Shift`+`M` | Mute or unmute the microphone |
+| `Ctrl`/`Cmd`+`Shift`+`D` | Deafen or undeafen |
 | `Enter` / `Shift`+`Enter` | Send / new line |
 | `Up` in an empty box | Edit your last message |
 | `Tab` or `Enter` | Accept a completion |
 | `Escape` | Close, cancel, or mark the channel read |
+
+## Voice
+
+Click a voice channel to join it; click it again to open its chat. The phone
+button in a direct message starts a call or joins the one going on. The strip
+above your name shows the connection, the round trip to the voice server and
+a lock while the call is end-to-end encrypted. Microphone, speakers, output
+volume and microphone sensitivity are under Settings, Voice & Audio.
+
+The microphone transmits on voice activity. If the start of your sentences
+is cut off, lower the sensitivity threshold.
+
+On macOS the first call asks for microphone access. When rustcord is started
+from a terminal, the permission belongs to the terminal application: allow it
+under System Settings, Privacy & Security, Microphone.
 
 ## Troubleshooting
 
@@ -118,6 +140,7 @@ configuration directory.
 | --- | --- |
 | `rustcord-proto` | Gateway, REST and data models. No UI dependencies. |
 | `rustcord-state` | In-memory cache that applies gateway events. |
+| `rustcord-voice` | Voice connections: signaling, encrypted media, Opus, audio devices. |
 | `rustcord-app` | The GPUI application. |
 | `rustcord-mock` | A fake Discord server for development and testing. |
 

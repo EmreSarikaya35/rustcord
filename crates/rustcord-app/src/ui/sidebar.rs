@@ -38,6 +38,7 @@ enum Entry {
         avatar: Option<String>,
         muted: bool,
         deafened: bool,
+        speaking: bool,
     },
 }
 
@@ -209,6 +210,7 @@ impl AppView {
                     )),
             )
             .child(list)
+            .children(self.render_voice_panel(&handle))
             .child(self.render_user_panel(&handle))
             .into_any_element()
     }
@@ -264,6 +266,7 @@ impl AppView {
                     avatar: url,
                     muted,
                     deafened,
+                    speaking,
                 } => {
                     let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
                     div()
@@ -280,7 +283,21 @@ impl AppView {
                         .text_sm()
                         .text_color(theme::text_muted())
                         .hover(|style| style.bg(theme::bg_hover()))
-                        .child(avatar(image, &name, user.0, 20.0))
+                        .when(speaking, |row| row.text_color(theme::text_bright()))
+                        .child(
+                            // A ring marks who is speaking; it is always
+                            // there so that names do not shift.
+                            div()
+                                .p(px(1.0))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(if speaking {
+                                    theme::online()
+                                } else {
+                                    theme::bg_sidebar()
+                                })
+                                .child(avatar(image, &name, user.0, 20.0)),
+                        )
                         .child(div().flex_1().truncate().child(name))
                         .children(muted.then(|| icon(Icon::MicOff, 14.0, theme::text_muted())))
                         .children(
@@ -361,6 +378,7 @@ impl AppView {
                             avatar: user.and_then(|user| cdn::avatar(cdn_base, user, 24)),
                             muted: state.mute || state.self_mute,
                             deafened: state.deaf || state.self_deaf,
+                            speaking: self.is_speaking(channel.id, state.user_id),
                         });
                     }
                 }
@@ -419,7 +437,10 @@ impl AppView {
             .child(icon(shape, 18.0, theme::text_muted()))
             .child(div().flex_1().truncate().child(channel.name))
             .children((channel.mentions > 0).then(|| badge(channel.mentions)))
-            .when(!channel.locked, |row| {
+            .when(channel.kind.is_voice(), |row| {
+                row.on_click(act(handle, Action::VoiceChannel(id)))
+            })
+            .when(!channel.locked && !channel.kind.is_voice(), |row| {
                 row.on_click(act(handle, Action::SelectChannel(id)))
             })
             .on_mouse_down(
@@ -643,6 +664,7 @@ impl AppView {
                     )
                     .on_click(act(handle, Action::StatusMenu)),
             )
+            .children(self.render_voice_toggles(handle))
             .child(icon_button(
                 "open-settings",
                 Icon::Settings,

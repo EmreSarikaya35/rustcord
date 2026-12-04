@@ -13,6 +13,7 @@
 //! `mock`). `POST /mock/emit {"t": "...", "d": {...}}` injects a gateway
 //! event, which is how scripted scenarios are driven.
 
+mod voice;
 mod world;
 
 use std::collections::HashMap;
@@ -34,6 +35,8 @@ use world::{ME, TOKEN, World};
 struct App {
     world: Arc<Mutex<World>>,
     events: broadcast::Sender<(String, Value)>,
+    voice: voice::VoiceServer,
+    port: u16,
 }
 
 impl App {
@@ -60,6 +63,11 @@ async fn main() {
     let app = App {
         world: Arc::new(Mutex::new(World::new(&base))),
         events: broadcast::channel(1024).0,
+        // Voice media uses the UDP port of the same number.
+        voice: voice::VoiceServer::start(port)
+            .await
+            .expect("UDP port is free"),
+        port,
     };
 
     let api = Router::new()
@@ -98,6 +106,7 @@ async fn main() {
 
     let router = Router::new()
         .route("/", any(gateway))
+        .route("/voice/", any(voice_gateway))
         .nest("/api/v9", api)
         .route("/cdn/{*path}", get(cdn))
         .route("/mock/emit", post(mock_emit))
@@ -114,6 +123,10 @@ async fn main() {
 
 async fn gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| session(app, socket))
+}
+
+async fn voice_gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| app.voice.session(socket))
 }
 
 async fn session(app: App, socket: WebSocket) {
@@ -174,7 +187,8 @@ async fn session(app: App, socket: WebSocket) {
                         if !d["channel_id"].is_null() {
                             app.emit("VOICE_SERVER_UPDATE", json!({
                                 "guild_id": d["guild_id"], "channel_id": d["channel_id"],
-                                "token": "mock-voice-token", "endpoint": Value::Null
+                                "token": "mock-voice-token",
+                                "endpoint": format!("ws://127.0.0.1:{}/voice", app.port)
                             }));
                         }
                     }

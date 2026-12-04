@@ -7,6 +7,8 @@ use rustcord_proto::gateway::conn::DEFAULT_GATEWAY_URL;
 use rustcord_proto::rest::DEFAULT_BASE_URL;
 use serde::{Deserialize, Serialize};
 
+use crate::voice::VoicePrefs;
+
 const DEFAULT_CDN_URL: &str = "https://cdn.discordapp.com";
 const KEYRING_SERVICE: &str = "rustcord";
 const KEYRING_USER: &str = "token";
@@ -63,8 +65,12 @@ pub struct Settings {
     pub last_channel: Option<u64>,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
-    pub input_volume: f32,
+    /// How loud the microphone must be to transmit, in dB below full scale.
+    pub input_sensitivity_db: f32,
     pub output_volume: f32,
+    /// Whether the user left themselves muted or deafened.
+    pub self_mute: bool,
+    pub self_deaf: bool,
 }
 
 impl Default for Settings {
@@ -83,8 +89,10 @@ impl Default for Settings {
             last_channel: None,
             input_device: None,
             output_device: None,
-            input_volume: 1.0,
+            input_sensitivity_db: rustcord_voice::conn::DEFAULT_THRESHOLD_DB,
             output_volume: 1.0,
+            self_mute: false,
+            self_deaf: false,
         }
     }
 }
@@ -94,6 +102,15 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    pub fn voice_prefs(&self) -> VoicePrefs {
+        VoicePrefs {
+            input_device: self.input_device.clone(),
+            output_device: self.output_device.clone(),
+            output_volume: self.output_volume,
+            threshold_db: self.input_sensitivity_db,
+        }
+    }
+
     pub fn load() -> Self {
         settings_path()
             .and_then(|path| std::fs::read(path).ok())

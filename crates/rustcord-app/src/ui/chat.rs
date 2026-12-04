@@ -207,6 +207,34 @@ impl AppView {
                     .text_color(theme::text_muted())
                     .child(topic),
             )
+            .children(private.then(|| {
+                // Green while a call is going on that can be joined.
+                let ongoing = self.store.call(channel_id).is_some();
+                div()
+                    .id("call")
+                    .h(px(28.0))
+                    .px_1()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(theme::online())
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(icon(
+                        Icon::Phone,
+                        18.0,
+                        if ongoing {
+                            theme::online()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .children(ongoing.then_some("Join call"))
+                    .on_click(act(handle, Action::Call(channel_id)))
+            }))
             .child(icon_button(
                 "show-pins",
                 Icon::Pin,

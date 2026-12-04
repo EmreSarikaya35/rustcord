@@ -7,6 +7,7 @@ mod overlays;
 mod panels;
 pub mod rows;
 mod sidebar;
+mod voice;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -199,6 +200,23 @@ pub(crate) enum Action {
     },
     InsertCustomEmoji(Emoji),
     AskLogOut,
+    /// A voice channel was clicked.
+    VoiceChannel(Id),
+    /// Join or start the call of a private channel.
+    Call(Id),
+    DismissCall(Id),
+    LeaveVoice,
+    ToggleMute,
+    ToggleDeafen,
+    SettingsPage {
+        voice: bool,
+    },
+    SetAudioDevice {
+        input: bool,
+        name: Option<String>,
+    },
+    AdjustVolume(i8),
+    AdjustSensitivity(i8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +288,14 @@ pub struct AppView {
     last_typing_sent: Option<Instant>,
     /// How often each kind of unreadable event was seen.
     malformed: HashMap<String, u32>,
+    /// The call the user is in.
+    voice: Option<voice::VoiceUi>,
+    /// Incoming calls the user chose to ignore.
+    dismissed_calls: HashSet<Id>,
+    /// The sound devices, once the settings asked for them.
+    audio_devices: Option<rustcord_voice::Devices>,
+    /// Whether the settings show the audio page.
+    settings_voice: bool,
     collapsed: HashSet<Id>,
     revealed: HashSet<Id>,
     images: ImageCache,
@@ -418,6 +444,10 @@ impl AppView {
             suggestion_selected: 0,
             last_typing_sent: None,
             malformed: HashMap::new(),
+            voice: None,
+            dismissed_calls: HashSet::new(),
+            audio_devices: None,
+            settings_voice: false,
             collapsed: HashSet::new(),
             revealed: HashSet::new(),
             images: ImageCache::default(),
@@ -614,6 +644,8 @@ impl AppView {
         self.pending.clear();
         self.overlay = None;
         self.panel = None;
+        self.voice = None;
+        self.dismissed_calls.clear();
         self.login.error = error;
         self.login.ticket = None;
         self.images.clear();
@@ -797,6 +829,9 @@ impl AppView {
                 crate::log::line(&format!("request failed: {error}"));
                 self.notice = Some(error.into());
             }
+            BackendEvent::VoiceJoining(target) => self.on_voice_joining(target),
+            BackendEvent::Voice(event) => self.on_voice_event(event),
+            BackendEvent::AudioDevices(devices) => self.audio_devices = Some(devices),
         }
     }
 
@@ -1724,7 +1759,45 @@ impl AppView {
             }
             Action::OpenSettings => {
                 close_overlay = false;
+                self.settings_voice = false;
                 self.overlay = Some(Overlay::Settings);
+            }
+            Action::SettingsPage { voice } => {
+                close_overlay = false;
+                self.settings_voice = voice;
+                if voice {
+                    self.command(Command::ListAudioDevices);
+                }
+            }
+            Action::SetAudioDevice { input, name } => {
+                close_overlay = false;
+                self.set_audio_device(input, name);
+            }
+            Action::AdjustVolume(steps) => {
+                close_overlay = false;
+                self.adjust_volume(steps);
+            }
+            Action::AdjustSensitivity(steps) => {
+                close_overlay = false;
+                self.adjust_sensitivity(steps);
+            }
+            Action::VoiceChannel(channel) => self.click_voice_channel(channel, cx),
+            Action::Call(channel) => {
+                self.dismissed_calls.insert(channel);
+                self.call(channel);
+            }
+            Action::DismissCall(channel) => {
+                close_overlay = false;
+                self.dismissed_calls.insert(channel);
+            }
+            Action::LeaveVoice => self.command(Command::LeaveVoice),
+            Action::ToggleMute => {
+                close_overlay = false;
+                self.toggle_mute();
+            }
+            Action::ToggleDeafen => {
+                close_overlay = false;
+                self.toggle_deafen();
             }
             Action::StatusMenu => {
                 close_overlay = false;
@@ -1946,6 +2019,8 @@ impl AppView {
                 }
             }
             "k" if command => self.open_switcher(window, cx),
+            "m" if command && modifiers.shift => self.toggle_mute(),
+            "d" if command && modifiers.shift => self.toggle_deafen(),
             "f" if command => self.run(Action::ShowSearch, window, cx),
             "tab" | "enter" if suggesting => {
                 self.pick_suggestion(self.suggestion_selected, window, cx)
@@ -2041,6 +2116,19 @@ impl Render for AppView {
             .child(self.render_guild_bar(cx))
             .child(self.render_channel_column(cx))
             .child(main)
+            .children({
+                let calls = self.render_incoming_calls(&cx.weak_entity());
+                (!calls.is_empty()).then(|| {
+                    div()
+                        .absolute()
+                        .top(px(60.0))
+                        .right(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(calls)
+                })
+            })
             .children(self.render_overlay(window, cx))
             .into_any_element()
     }

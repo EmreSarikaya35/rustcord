@@ -587,53 +587,80 @@ impl AppView {
                 .on_click(act(handle, Action::SetStatus(target)))
         };
 
-        backdrop(handle, 0.7)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                swallow_clicks(
-                    floating()
-                        .w(px(560.0))
-                        .max_h(px(640.0))
-                        .p_6()
-                        .flex()
-                        .flex_col()
-                        .bg(theme::bg_chat()),
+        let voice_page = self.settings_voice;
+        let tab = |label: &'static str, voice: bool| {
+            let selected = voice_page == voice;
+            div()
+                .id(label)
+                .h(px(30.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .when(selected, |tab| {
+                    tab.bg(theme::bg_selected())
+                        .text_color(theme::text_bright())
+                })
+                .when(!selected, |tab| {
+                    tab.hover(|style| style.bg(theme::bg_hover()))
+                })
+                .child(label)
+                .on_click(act(handle, Action::SettingsPage { voice }))
+        };
+        let card = swallow_clicks(
+            floating()
+                .w(px(560.0))
+                .max_h(px(640.0))
+                .p_6()
+                .flex()
+                .flex_col()
+                .bg(theme::bg_chat()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_bright())
+                        .child("Settings"),
                 )
                 .child(
                     div()
+                        .id("close-settings")
+                        .size(px(28.0))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text_bright())
-                                .child("Settings"),
-                        )
-                        .child(
-                            div()
-                                .id("close-settings")
-                                .size(px(28.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme::bg_selected()))
-                                .child(icon(Icon::Close, 18.0, theme::text_muted()))
-                                .on_click({
-                                    let handle = handle.clone();
-                                    move |_, _, cx| {
-                                        let _ =
-                                            handle.update(cx, |this, cx| this.close_overlay(cx));
-                                    }
-                                }),
-                        ),
-                )
-                .child(section("ACCOUNT"))
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::bg_selected()))
+                        .child(icon(Icon::Close, 18.0, theme::text_muted()))
+                        .on_click({
+                            let handle = handle.clone();
+                            move |_, _, cx| {
+                                let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                            }
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .pt_3()
+                .flex()
+                .gap_2()
+                .child(tab("General", false))
+                .child(tab("Voice & Audio", true)),
+        );
+        let card = if voice_page {
+            card.child(self.render_voice_settings(handle))
+        } else {
+            card.child(section("ACCOUNT"))
                 .child(
                     div()
                         .p_3()
@@ -722,8 +749,13 @@ impl AppView {
                             "rustcord {}",
                             env!("CARGO_PKG_VERSION")
                         ))),
-                ),
-            )
+                )
+        };
+        backdrop(handle, 0.7)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
     }
 }
 
