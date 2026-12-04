@@ -8,3 +8,6 @@ repository.workspace = true
 
 [dependencies]
 rustcord-proto = { path = "../rustcord-proto" }
+
+[dev-dependencies]
+serde_json.workspace = true

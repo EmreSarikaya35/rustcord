@@ -46,6 +46,7 @@ name = "rustcord-state"
 version = "0.1.0"
 dependencies = [
  "rustcord-proto",
+ "serde_json",
 ]
 
 [[package]]
