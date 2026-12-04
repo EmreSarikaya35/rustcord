@@ -1,0 +1,39 @@
+{
+  "v": 9,
+  "user": {"id": "1", "username": "ada", "global_name": "Ada", "avatar": "a1", "premium_type": 0, "mfa_enabled": true, "email": "redacted@example.com"},
+  "session_id": "sess-abc",
+  "resume_gateway_url": "wss://gateway-resume.example",
+  "session_type": "normal",
+  "analytics_token": "ignored",
+  "user_settings_proto": "ignored",
+  "guilds": [
+    {
+      "id": "100",
+      "properties": {"name": "Rustaceans", "icon": "g1"},
+      "channels": [
+        {"id": "101", "type": 0, "name": "general", "position": 0, "last_message_id": "900"},
+        {"id": "102", "type": 4, "name": "Voice", "position": 1}
+      ],
+      "data_mode": "full",
+      "stickers": [],
+      "member_count": 42
+    },
+    {"id": {"broken": true}, "name": "malformed guild"},
+    {"id": "200", "name": "Flat", "icon": null, "channels": []}
+  ],
+  "private_channels": [
+    {"id": "50", "type": 1, "last_message_id": "950", "recipients": [{"id": "2", "username": "bob"}]},
+    {"type": 1}
+  ],
+  "read_state": {
+    "version": 3,
+    "partial": false,
+    "entries": [
+      {"id": "101", "last_message_id": "899", "mention_count": 2},
+      {"id": "50", "last_message_id": 0, "mention_count": 0},
+      {"id": "999", "read_state_type": 1, "last_acked_id": "5", "badge_count": 0}
+    ]
+  },
+  "relationships": [],
+  "connected_accounts": []
+}
