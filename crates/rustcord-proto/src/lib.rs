@@ -7,6 +7,7 @@
 pub mod error;
 pub mod gateway;
 pub mod id;
+pub mod markdown;
 pub mod model;
 
 pub use error::ProtoError;
