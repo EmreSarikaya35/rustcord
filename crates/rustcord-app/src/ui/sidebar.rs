@@ -1,0 +1,714 @@
+//! The server bar on the far left and the channel column next to it.
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, div, px,
+};
+use rustcord_proto::Id;
+use rustcord_proto::gateway::conn::ConnStatus;
+use rustcord_proto::model::{Channel, ChannelKind, Status};
+
+use super::widgets::{
+    Handle, act, avatar, avatar_with_status, badge, icon, icon_button, menu, status_label,
+};
+use super::{Action, AppView, FriendsTab, MainView, dm_name, is_text};
+use crate::cdn;
+use crate::icons::Icon;
+use crate::theme;
+
+struct GuildEntry {
+    id: Id,
+    name: String,
+    icon: Option<String>,
+    unread: bool,
+    mentions: u32,
+}
+
+/// One line of the channel list, gathered before drawing.
+enum Entry {
+    Category {
+        id: Id,
+        name: String,
+        collapsed: bool,
+    },
+    Channel(ChannelEntry),
+    VoiceUser {
+        user: Id,
+        name: String,
+        avatar: Option<String>,
+        muted: bool,
+        deafened: bool,
+    },
+}
+
+struct ChannelEntry {
+    id: Id,
+    kind: ChannelKind,
+    name: String,
+    unread: bool,
+    mentions: u32,
+    muted: bool,
+    indent: bool,
+    locked: bool,
+}
+
+struct DmEntry {
+    id: Id,
+    name: String,
+    avatar: Option<String>,
+    seed: u64,
+    status: Option<Status>,
+    subtitle: Option<String>,
+    unread: bool,
+    mentions: u32,
+}
+
+impl AppView {
+    pub(super) fn render_guild_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let handle = cx.weak_entity();
+        let cdn_base = self.endpoints.cdn.clone();
+        let guilds: Vec<GuildEntry> = self
+            .store
+            .guilds()
+            .iter()
+            .map(|guild| GuildEntry {
+                id: guild.id,
+                name: guild.name.clone(),
+                icon: guild
+                    .icon
+                    .as_deref()
+                    .map(|hash| cdn::guild_icon(&cdn_base, guild.id, hash, 48)),
+                unread: !self.store.guild_is_muted(guild.id)
+                    && self.store.guild_is_unread(guild.id),
+                mentions: self.store.guild_mention_count(guild.id),
+            })
+            .collect();
+        let dm_mentions: u32 = self
+            .store
+            .private_channels()
+            .iter()
+            .filter(|c| self.store.is_unread(c.id) && !self.store.is_muted(c.id))
+            .map(|c| self.store.mention_count(c.id).max(1))
+            .sum();
+
+        let home_selected = self.selected_guild.is_none();
+        let home = pill(home_selected, dm_mentions > 0, dm_mentions)
+            .id("home")
+            .child(
+                tile(home_selected)
+                    .bg(if home_selected {
+                        theme::accent()
+                    } else {
+                        theme::bg_chat()
+                    })
+                    .child(icon(Icon::Message, 24.0, theme::text_bright())),
+            )
+            .on_click(act(&handle, Action::SelectGuild(None)));
+
+        let mut bar = div()
+            .id("guild-bar")
+            .w(px(theme::GUILD_BAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .bg(theme::bg_darkest())
+            .child(home)
+            .child(
+                div()
+                    .mx_auto()
+                    .w(px(32.0))
+                    .h(px(2.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme::bg_hover()),
+            );
+
+        for guild in guilds {
+            let selected = self.selected_guild == Some(guild.id);
+            let image = guild
+                .icon
+                .as_deref()
+                .and_then(|url| self.image(url, 96, 96));
+            let face = match image {
+                Some(image) => tile(selected).child(
+                    gpui_kit::img(gpui_kit::ImageSource::Render(image))
+                        .size(px(48.0))
+                        .when(selected, |img| img.rounded_xl())
+                        .when(!selected, |img| img.rounded_full()),
+                ),
+                None => tile(selected)
+                    .bg(if selected {
+                        theme::accent()
+                    } else {
+                        theme::bg_chat()
+                    })
+                    .text_color(theme::text_bright())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(super::widgets::initials(&guild.name)),
+            };
+            let id = guild.id;
+            bar = bar.child(
+                pill(selected, guild.unread, guild.mentions)
+                    .id(("guild", id.0))
+                    .child(face)
+                    .on_click(act(&handle, Action::SelectGuild(Some(id))))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        menu(&handle, move |this| this.guild_menu(id)),
+                    ),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    pub(super) fn render_channel_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let handle = cx.weak_entity();
+        let (title, list) = match self.selected_guild {
+            Some(guild) => (
+                self.store
+                    .guild(guild)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_default(),
+                self.render_guild_channels(guild, &handle),
+            ),
+            None => (
+                "Direct Messages".to_owned(),
+                self.render_private_channels(&handle),
+            ),
+        };
+
+        div()
+            .w(px(theme::CHANNEL_LIST_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_sidebar())
+            .child(
+                div()
+                    .h(px(48.0))
+                    .flex_shrink_0()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_bright())
+                    .border_b_1()
+                    .border_color(theme::bg_darkest())
+                    .child(div().truncate().child(title))
+                    .child(icon_button(
+                        "open-switcher",
+                        Icon::Search,
+                        &handle,
+                        Action::OpenSwitcher,
+                    )),
+            )
+            .child(list)
+            .child(self.render_user_panel(&handle))
+            .into_any_element()
+    }
+
+    fn render_guild_channels(&mut self, guild: Id, handle: &Handle) -> AnyElement {
+        let entries = self.guild_entries(guild);
+        let mut list = div()
+            .id("channel-list")
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pt_2()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .overflow_y_scroll();
+        for entry in entries {
+            list = list.child(match entry {
+                Entry::Category {
+                    id,
+                    name,
+                    collapsed,
+                } => div()
+                    .id(("category", id.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
+                    .pt_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .hover(|style| style.text_color(theme::text_bright()))
+                    .child(icon(
+                        if collapsed {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        12.0,
+                        theme::text_muted(),
+                    ))
+                    .child(div().truncate().child(name.to_uppercase()))
+                    .on_click(act(handle, Action::ToggleCategory(id)))
+                    .into_any_element(),
+                Entry::Channel(channel) => self.render_channel_entry(channel, handle),
+                Entry::VoiceUser {
+                    user,
+                    name,
+                    avatar: url,
+                    muted,
+                    deafened,
+                } => {
+                    let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
+                    div()
+                        .id(("voice-user", user.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .ml(px(28.0))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(theme::text_muted())
+                        .hover(|style| style.bg(theme::bg_hover()))
+                        .child(avatar(image, &name, user.0, 20.0))
+                        .child(div().flex_1().truncate().child(name))
+                        .children(muted.then(|| icon(Icon::MicOff, 14.0, theme::text_muted())))
+                        .children(
+                            deafened.then(|| icon(Icon::HeadphonesOff, 14.0, theme::text_muted())),
+                        )
+                        .on_click(act(handle, Action::ShowOverlayProfile(user)))
+                        .into_any_element()
+                }
+            });
+        }
+        list.into_any_element()
+    }
+
+    /// The lines of a server's channel list in drawing order.
+    fn guild_entries(&self, guild: Id) -> Vec<Entry> {
+        let store = &self.store;
+        let cdn_base = &self.endpoints.cdn;
+        let channels = store.channels_in(guild);
+        let mut categories: Vec<&Channel> = channels
+            .iter()
+            .copied()
+            .filter(|c| c.kind == ChannelKind::GuildCategory)
+            .collect();
+        categories.sort_by_key(|c| (c.position, c.id));
+        let children_of = |parent: Option<Id>| {
+            let mut children: Vec<&Channel> = channels
+                .iter()
+                .copied()
+                .filter(|c| {
+                    c.kind != ChannelKind::GuildCategory
+                        && !c.kind.is_thread()
+                        && c.parent_id == parent
+                        && store.can_view(c.id)
+                })
+                .collect();
+            // Voice channels sit below text channels, as in the official client.
+            children.sort_by_key(|c| (c.kind.is_voice(), c.position, c.id));
+            children
+        };
+
+        let mut entries = Vec::new();
+        let push_channel = |entries: &mut Vec<Entry>, channel: &Channel, indent: bool| {
+            entries.push(Entry::Channel(ChannelEntry {
+                id: channel.id,
+                kind: channel.kind,
+                name: channel.name.clone().unwrap_or_else(|| "channel".to_owned()),
+                unread: store.is_unread(channel.id),
+                mentions: store.mention_count(channel.id),
+                muted: store.is_muted(channel.id),
+                indent,
+                locked: !is_text(channel.kind),
+            }));
+        };
+        let push_group = |entries: &mut Vec<Entry>, group: Vec<&Channel>, collapsed: bool| {
+            for channel in group {
+                let selected = self.selected_channel == Some(channel.id);
+                let threads = store.threads_in(channel.id);
+                let shown = !collapsed
+                    || selected
+                    || (store.is_unread(channel.id) && !store.is_muted(channel.id));
+                if shown {
+                    push_channel(entries, channel, false);
+                }
+                for thread in threads {
+                    if !collapsed || self.selected_channel == Some(thread.id) {
+                        push_channel(entries, thread, true);
+                    }
+                }
+                if channel.kind.is_voice() && !collapsed {
+                    for state in store.voice_states_in(channel.id) {
+                        let user = store.user(state.user_id);
+                        entries.push(Entry::VoiceUser {
+                            user: state.user_id,
+                            name: store
+                                .display_name(Some(guild), state.user_id)
+                                .unwrap_or("Unknown user")
+                                .to_owned(),
+                            avatar: user.and_then(|user| cdn::avatar(cdn_base, user, 24)),
+                            muted: state.mute || state.self_mute,
+                            deafened: state.deaf || state.self_deaf,
+                        });
+                    }
+                }
+            }
+        };
+
+        push_group(&mut entries, children_of(None), false);
+        for category in categories {
+            let children = children_of(Some(category.id));
+            if children.is_empty() {
+                continue;
+            }
+            let collapsed = self.collapsed.contains(&category.id);
+            entries.push(Entry::Category {
+                id: category.id,
+                name: category.name.clone().unwrap_or_default(),
+                collapsed,
+            });
+            push_group(&mut entries, children, collapsed);
+        }
+        entries
+    }
+
+    fn render_channel_entry(&self, channel: ChannelEntry, handle: &Handle) -> AnyElement {
+        let id = channel.id;
+        let selected = self.selected_channel == Some(id);
+        let loud = channel.unread && !channel.muted;
+        let shape = match channel.kind {
+            ChannelKind::GuildVoice | ChannelKind::GuildStageVoice => Icon::Volume,
+            ChannelKind::GuildAnnouncement => Icon::Megaphone,
+            ChannelKind::GuildForum | ChannelKind::GuildMedia => Icon::Forum,
+            kind if kind.is_thread() => Icon::Thread,
+            _ => Icon::Hash,
+        };
+        let color = if selected || loud {
+            theme::text_bright()
+        } else {
+            theme::text_muted()
+        };
+        row_base(("channel", id.0), selected)
+            .when(channel.indent, |row| row.ml_4())
+            .when(channel.muted && !selected, |row| row.opacity(0.5))
+            .when(channel.locked, |row| row.opacity(0.5))
+            .text_color(color)
+            .when(loud, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .children(loud.then(|| {
+                div()
+                    .absolute()
+                    .left(px(-8.0))
+                    .top(px(12.0))
+                    .w(px(4.0))
+                    .h(px(8.0))
+                    .rounded_r_md()
+                    .bg(theme::text_bright())
+            }))
+            .child(icon(shape, 18.0, theme::text_muted()))
+            .child(div().flex_1().truncate().child(channel.name))
+            .children((channel.mentions > 0).then(|| badge(channel.mentions)))
+            .when(!channel.locked, |row| {
+                row.on_click(act(handle, Action::SelectChannel(id)))
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                menu(handle, move |this| {
+                    this.store
+                        .channel(id)
+                        .map(|c| this.channel_menu(c))
+                        .unwrap_or_default()
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_private_channels(&mut self, handle: &Handle) -> AnyElement {
+        let cdn_base = self.endpoints.cdn.clone();
+        let store = &self.store;
+        let mut channels = store.private_channels();
+        channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
+        let entries: Vec<DmEntry> = channels
+            .into_iter()
+            .map(|channel| {
+                let group = channel.kind == ChannelKind::GroupDm;
+                let other = channel.recipients.first();
+                DmEntry {
+                    id: channel.id,
+                    name: dm_name(channel),
+                    avatar: if group {
+                        channel
+                            .icon
+                            .as_deref()
+                            .map(|hash| cdn::group_icon(&cdn_base, channel.id, hash, 32))
+                    } else {
+                        other.and_then(|user| cdn::avatar(&cdn_base, user, 32))
+                    },
+                    seed: other.map_or(channel.id.0, |user| user.id.0),
+                    status: (!group)
+                        .then(|| other.map(|user| store.user_status(user.id)))
+                        .flatten(),
+                    subtitle: if group {
+                        Some(format!("{} members", channel.recipients.len() + 1))
+                    } else {
+                        other
+                            .and_then(|user| store.presence(user.id))
+                            .and_then(|presence| presence.activities.first())
+                            .map(|activity| activity.summary())
+                            .filter(|summary| !summary.is_empty())
+                    },
+                    unread: store.is_unread(channel.id),
+                    mentions: store.mention_count(channel.id),
+                }
+            })
+            .collect();
+        let pending = store.relationships().iter().filter(|r| r.kind == 3).count() as u32;
+
+        let friends_selected = matches!(self.view, MainView::Friends(_));
+        let mut list = div()
+            .id("dm-list")
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pt_2()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .overflow_y_scroll()
+            .child(
+                row_base("friends", friends_selected)
+                    .h(px(42.0))
+                    .text_color(if friends_selected {
+                        theme::text_bright()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon(Icon::Friends, 22.0, theme::text_muted()))
+                    .child(div().flex_1().child("Friends"))
+                    .children((pending > 0).then(|| badge(pending)))
+                    .on_click(act(handle, Action::ShowFriends(FriendsTab::Online))),
+            )
+            .child(
+                div()
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .px_2()
+                    .pt_3()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .child("DIRECT MESSAGES"),
+            );
+
+        for entry in entries {
+            let id = entry.id;
+            let selected = self.selected_channel == Some(id) && !friends_selected;
+            let image = entry
+                .avatar
+                .as_deref()
+                .and_then(|url| self.image(url, 64, 64));
+            let face = match entry.status {
+                Some(status) => avatar_with_status(
+                    image,
+                    &entry.name,
+                    entry.seed,
+                    32.0,
+                    status,
+                    theme::bg_sidebar(),
+                ),
+                None => avatar(image, &entry.name, entry.seed, 32.0),
+            };
+            let bright = selected || entry.unread;
+            list = list.child(
+                row_base(("dm", id.0), selected)
+                    .h(px(42.0))
+                    .text_color(if bright {
+                        theme::text_bright()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .when(entry.unread, |row| row.font_weight(FontWeight::SEMIBOLD))
+                    .child(face)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_size(px(15.0)).child(entry.name))
+                            .children(entry.subtitle.map(|subtitle| {
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(theme::text_muted())
+                                    .child(subtitle)
+                            })),
+                    )
+                    .children((entry.mentions > 0).then(|| badge(entry.mentions)))
+                    .on_click(act(handle, Action::SelectChannel(id)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        menu(handle, move |this| {
+                            this.store
+                                .channel(id)
+                                .map(|c| this.channel_menu(c))
+                                .unwrap_or_default()
+                        }),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn render_user_panel(&mut self, handle: &Handle) -> AnyElement {
+        let me = self.store.me().cloned();
+        let name = me
+            .as_ref()
+            .map_or_else(String::new, |user| user.display_name().to_owned());
+        let seed = me.as_ref().map_or(0, |user| user.id.0);
+        let url = me
+            .as_ref()
+            .and_then(|user| cdn::avatar(&self.endpoints.cdn, user, 32));
+        let image = url.as_deref().and_then(|url| self.image(url, 64, 64));
+        let status = self.store.status();
+        let line: SharedString = match self.status {
+            Some(ConnStatus::Connected) => status_label(status).into(),
+            Some(ConnStatus::Reconnecting { .. }) => "Reconnecting…".into(),
+            _ => "Connecting…".into(),
+        };
+
+        div()
+            .h(px(52.0))
+            .flex_shrink_0()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .bg(theme::bg_user_panel())
+            .child(
+                div()
+                    .id("me")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(40.0))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child(avatar_with_status(
+                        image,
+                        &name,
+                        seed,
+                        32.0,
+                        status,
+                        theme::bg_user_panel(),
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_bright())
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme::text_muted())
+                                    .child(line),
+                            ),
+                    )
+                    .on_click(act(handle, Action::StatusMenu)),
+            )
+            .child(icon_button(
+                "open-settings",
+                Icon::Settings,
+                handle,
+                Action::OpenSettings,
+            ))
+            .into_any_element()
+    }
+}
+
+/// The frame of a server icon with its unread marker and mention badge.
+fn pill(selected: bool, unread: bool, mentions: u32) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .h(px(48.0))
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .cursor_pointer()
+        .children((selected || unread).then(|| {
+            // Tall when selected, a dot when only unread.
+            div()
+                .absolute()
+                .left_0()
+                .top(px(if selected { 4.0 } else { 20.0 }))
+                .w(px(4.0))
+                .h(px(if selected { 40.0 } else { 8.0 }))
+                .rounded_r_md()
+                .bg(theme::text_bright())
+        }))
+        .children((mentions > 0).then(|| {
+            div()
+                .absolute()
+                .right(px(10.0))
+                .bottom(px(-2.0))
+                .child(badge(mentions))
+        }))
+}
+
+fn tile(selected: bool) -> Div {
+    div()
+        .size(px(48.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .when(selected, |tile| tile.rounded_xl())
+        .when(!selected, |tile| tile.rounded_full())
+}
+
+/// A selectable line of the channel column.
+fn row_base(id: impl Into<gpui_kit::ElementId>, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .cursor_pointer()
+        .when(selected, |row| row.bg(theme::bg_selected()))
+        .when(!selected, |row| {
+            row.hover(|style| style.bg(theme::bg_hover()))
+        })
+}

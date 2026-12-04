@@ -16,17 +16,35 @@ use crate::theme;
 pub struct RichText {
     pub text: String,
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
+    /// Parts of the text that react to a click.
+    pub clicks: Vec<(Range<usize>, Click)>,
+}
+
+/// What clicking a part of a message does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    Url(String),
+    User(Id),
+    Channel(Id),
+    /// Reveals the spoilers of the message.
+    Spoiler,
 }
 
 /// Resolves ids found in mentions to names.
 pub trait Names {
     fn user(&self, id: Id) -> Option<String>;
     fn channel(&self, id: Id) -> Option<String>;
+    /// A role's name and color (0 for none).
+    fn role(&self, _id: Id) -> Option<(String, u32)> {
+        None
+    }
 }
 
-pub fn layout(nodes: &[Node], names: &dyn Names) -> RichText {
+/// `reveal` shows spoilers instead of hiding them.
+pub fn layout(nodes: &[Node], names: &dyn Names, reveal: bool) -> RichText {
     let mut out = RichText::default();
-    walk(nodes, HighlightStyle::default(), names, &mut out);
+    let mut walker = Walker { names, reveal };
+    walker.walk(nodes, HighlightStyle::default(), &mut out);
     // Blocks end with a line break; one at the very end would draw as an
     // empty line under the message.
     let trimmed = out.text.trim_end_matches('\n').len();
@@ -35,7 +53,24 @@ pub fn layout(nodes: &[Node], names: &dyn Names) -> RichText {
         range.end = range.end.min(trimmed);
         range.start < range.end
     });
+    out.clicks.retain_mut(|(range, _)| {
+        range.end = range.end.min(trimmed);
+        range.start < range.end
+    });
     out
+}
+
+fn push_click(out: &mut RichText, text: &str, style: HighlightStyle, click: Click) {
+    let start = out.text.len();
+    push(out, text, style);
+    if out.text.len() > start {
+        out.clicks.push((start..out.text.len(), click));
+    }
+}
+
+struct Walker<'a> {
+    names: &'a dyn Names,
+    reveal: bool,
 }
 
 fn push(out: &mut RichText, text: &str, style: HighlightStyle) {
@@ -49,110 +84,143 @@ fn push(out: &mut RichText, text: &str, style: HighlightStyle) {
     }
 }
 
-fn walk(nodes: &[Node], style: HighlightStyle, names: &dyn Names, out: &mut RichText) {
-    for node in nodes {
-        match node {
-            Node::Text(text) => push(out, text, style),
-            Node::Bold(children) => walk(
-                children,
-                HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..style
-                },
-                names,
-                out,
-            ),
-            Node::Italic(children) => walk(
-                children,
-                HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..style
-                },
-                names,
-                out,
-            ),
-            Node::Underline(children) => {
-                let underline = UnderlineStyle {
-                    thickness: px(1.0),
-                    color: None,
-                    wavy: false,
-                };
-                walk(
+impl Walker<'_> {
+    fn walk(&mut self, nodes: &[Node], style: HighlightStyle, out: &mut RichText) {
+        let names = self.names;
+        for node in nodes {
+            match node {
+                Node::Text(text) => push(out, text, style),
+                Node::Bold(children) => self.walk(
                     children,
                     HighlightStyle {
-                        underline: Some(underline),
+                        font_weight: Some(FontWeight::BOLD),
                         ..style
                     },
-                    names,
                     out,
-                )
-            }
-            Node::Strikethrough(children) => {
-                let strikethrough = StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: None,
-                };
-                walk(
+                ),
+                Node::Italic(children) => self.walk(
                     children,
                     HighlightStyle {
-                        strikethrough: Some(strikethrough),
+                        font_style: Some(FontStyle::Italic),
                         ..style
                     },
-                    names,
                     out,
-                )
-            }
-            Node::Spoiler(children) => {
-                // Hidden until revealing is implemented: text and background
-                // share one color.
-                let hidden: Hsla = theme::bg_darkest().into();
-                let style = HighlightStyle {
-                    color: Some(hidden),
-                    background_color: Some(hidden),
-                    ..style
-                };
-                walk(children, style, names, out)
-            }
-            Node::Code(code) => push(out, code, code_style(style)),
-            Node::CodeBlock { code, .. } => {
-                if !out.text.is_empty() && !out.text.ends_with('\n') {
+                ),
+                Node::Underline(children) => {
+                    let underline = UnderlineStyle {
+                        thickness: px(1.0),
+                        color: None,
+                        wavy: false,
+                    };
+                    self.walk(
+                        children,
+                        HighlightStyle {
+                            underline: Some(underline),
+                            ..style
+                        },
+                        out,
+                    )
+                }
+                Node::Strikethrough(children) => {
+                    let strikethrough = StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: None,
+                    };
+                    self.walk(
+                        children,
+                        HighlightStyle {
+                            strikethrough: Some(strikethrough),
+                            ..style
+                        },
+                        out,
+                    )
+                }
+                Node::Spoiler(children) => {
+                    // Hidden until revealing is implemented: text and background
+                    // share one color.
+                    let hidden: Hsla = theme::bg_darkest().into();
+                    let style = if self.reveal {
+                        HighlightStyle {
+                            background_color: Some(theme::bg_hover().into()),
+                            ..style
+                        }
+                    } else {
+                        HighlightStyle {
+                            color: Some(hidden),
+                            background_color: Some(hidden),
+                            ..style
+                        }
+                    };
+                    let start = out.text.len();
+                    self.walk(children, style, out);
+                    if !self.reveal && out.text.len() > start {
+                        out.clicks.push((start..out.text.len(), Click::Spoiler));
+                    }
+                }
+                Node::Code(code) => push(out, code, code_style(style)),
+                Node::CodeBlock { code, .. } => {
+                    if !out.text.is_empty() && !out.text.ends_with('\n') {
+                        push(out, "\n", style);
+                    }
+                    push(out, code, code_style(style));
                     push(out, "\n", style);
                 }
-                push(out, code, code_style(style));
-                push(out, "\n", style);
-            }
-            Node::Quote(children) => {
-                let quoted = HighlightStyle {
-                    color: Some(theme::text_muted().into()),
-                    ..style
-                };
-                if !out.text.is_empty() && !out.text.ends_with('\n') {
+                Node::Quote(children) => {
+                    let quoted = HighlightStyle {
+                        color: Some(theme::text_muted().into()),
+                        ..style
+                    };
+                    if !out.text.is_empty() && !out.text.ends_with('\n') {
+                        push(out, "\n", style);
+                    }
+                    push(out, "▎ ", quoted);
+                    self.walk(children, quoted, out);
                     push(out, "\n", style);
                 }
-                push(out, "▎ ", quoted);
-                walk(children, quoted, names, out);
-                push(out, "\n", style);
-            }
-            Node::Link { url } => push(
-                out,
-                url,
-                HighlightStyle {
-                    color: Some(theme::link().into()),
-                    ..style
+                Node::Link { url } => push_click(
+                    out,
+                    url,
+                    HighlightStyle {
+                        color: Some(theme::link().into()),
+                        ..style
+                    },
+                    Click::Url(url.clone()),
+                ),
+                Node::UserMention(id) => {
+                    let name = names.user(*id).unwrap_or_else(|| "unknown-user".into());
+                    push_click(
+                        out,
+                        &format!("@{name}"),
+                        mention_style(style),
+                        Click::User(*id),
+                    );
+                }
+                Node::ChannelMention(id) => {
+                    let name = names
+                        .channel(*id)
+                        .unwrap_or_else(|| "unknown-channel".into());
+                    push_click(
+                        out,
+                        &format!("#{name}"),
+                        mention_style(style),
+                        Click::Channel(*id),
+                    );
+                }
+                Node::RoleMention(id) => match names.role(*id) {
+                    Some((name, color)) if color != 0 => {
+                        let color: Hsla = gpui_kit::rgb(color).into();
+                        let style = HighlightStyle {
+                            color: Some(color),
+                            background_color: Some(color.opacity(0.15)),
+                            ..style
+                        };
+                        push(out, &format!("@{name}"), style);
+                    }
+                    Some((name, _)) => push(out, &format!("@{name}"), mention_style(style)),
+                    None => push(out, "@unknown-role", mention_style(style)),
                 },
-            ),
-            Node::UserMention(id) => {
-                let name = names.user(*id).unwrap_or_else(|| "unknown-user".into());
-                push(out, &format!("@{name}"), mention_style(style));
+                Node::Emoji { name, .. } => push(out, &format!(":{name}:"), style),
             }
-            Node::ChannelMention(id) => {
-                let name = names
-                    .channel(*id)
-                    .unwrap_or_else(|| "unknown-channel".into());
-                push(out, &format!("#{name}"), mention_style(style));
-            }
-            Node::RoleMention(_) => push(out, "@role", mention_style(style)),
-            Node::Emoji { name, .. } => push(out, &format!(":{name}:"), style),
         }
     }
 }
@@ -178,6 +246,10 @@ mod tests {
 
     use super::*;
 
+    fn layout_test(nodes: &[Node], names: &dyn Names) -> RichText {
+        layout(nodes, names, false)
+    }
+
     struct NoNames;
     impl Names for NoNames {
         fn user(&self, id: Id) -> Option<String> {
@@ -190,7 +262,7 @@ mod tests {
 
     #[test]
     fn plain_text_has_no_runs() {
-        let rich = layout(&parse("hello"), &NoNames);
+        let rich = layout_test(&parse("hello"), &NoNames);
         assert_eq!(rich.text, "hello");
         assert!(rich.runs.is_empty());
     }
@@ -200,6 +272,7 @@ mod tests {
         let rich = layout(
             &parse("a **b *c* d** <@1> <#9> `x` ~~y~~ https://e.example"),
             &NoNames,
+            false,
         );
         assert_eq!(
             rich.text,
@@ -222,16 +295,16 @@ mod tests {
 
     #[test]
     fn trailing_block_leaves_no_empty_line() {
-        let rich = layout(&parse("```\ncode\n```"), &NoNames);
+        let rich = layout_test(&parse("```\ncode\n```"), &NoNames);
         assert_eq!(rich.text, "code");
         assert_eq!(rich.runs.len(), 1);
         assert_eq!(rich.runs[0].0, 0..4);
-        assert_eq!(layout(&parse("> quoted"), &NoNames).text, "▎ quoted");
+        assert_eq!(layout_test(&parse("> quoted"), &NoNames).text, "▎ quoted");
     }
 
     #[test]
     fn nested_styles_combine() {
-        let rich = layout(&parse("***x***"), &NoNames);
+        let rich = layout_test(&parse("***x***"), &NoNames);
         assert_eq!(rich.runs.len(), 1);
         let style = rich.runs[0].1;
         assert_eq!(style.font_weight, Some(FontWeight::BOLD));
@@ -240,7 +313,7 @@ mod tests {
 
     #[test]
     fn quote_and_code_block_get_their_own_lines() {
-        let rich = layout(&parse("a\n> q\nb ```code``` c"), &NoNames);
+        let rich = layout_test(&parse("a\n> q\nb ```code``` c"), &NoNames);
         assert_eq!(rich.text, "a\n▎ q\nb \ncode\n c");
     }
 }

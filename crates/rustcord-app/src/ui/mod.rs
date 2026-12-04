@@ -1,0 +1,2009 @@
+//! The application window: its state, and what happens when something is
+//! clicked, typed or received. Drawing lives in the submodules.
+
+mod chat;
+mod login;
+mod overlays;
+mod panels;
+pub mod rows;
+mod sidebar;
+mod widgets;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, ClipboardItem, Context, Entity, FocusHandle, Focusable, Keystroke, ListAlignment,
+    ListScrollEvent, ListState, PathPromptOptions, Pixels, Point, RenderImage, SharedString,
+    Subscription, Task, Window, div, px,
+};
+use rustcord_proto::Id;
+use rustcord_proto::gateway::conn::{ConnStatus, GatewayUpdate};
+use rustcord_proto::gateway::{Event, FatalReason, GuildSubscription, Outgoing};
+use rustcord_proto::model::{Channel, ChannelKind, Emoji, Message, Status};
+use rustcord_proto::rest::SearchPage;
+use rustcord_state::{Change, Store};
+
+use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome};
+use crate::config::{self, Endpoints, Settings};
+use crate::images::ImageCache;
+use crate::theme;
+use rows::{Pending, Row, RowContext};
+
+/// Older history is requested when the first visible row is this close to
+/// the top of what is loaded.
+const LOAD_OLDER_THRESHOLD: usize = 5;
+
+/// How often a typing notice is sent while the user keeps typing.
+const TYPING_INTERVAL: Duration = Duration::from_secs(8);
+
+const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
+
+/// What the area right of the channel list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainView {
+    Chat,
+    Friends(FriendsTab),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FriendsTab {
+    Online,
+    All,
+    Pending,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginMode {
+    Password,
+    Token,
+}
+
+pub(crate) struct LoginForm {
+    mode: LoginMode,
+    email: Entity<InputState>,
+    password: Entity<InputState>,
+    token: Entity<InputState>,
+    code: Entity<InputState>,
+    /// Set while a second factor is being asked for.
+    ticket: Option<String>,
+    busy: bool,
+    error: Option<SharedString>,
+}
+
+/// Something drawn above everything else until dismissed.
+pub(crate) enum Overlay {
+    Menu {
+        position: Point<Pixels>,
+        items: Vec<MenuItem>,
+    },
+    EmojiPicker {
+        position: Point<Pixels>,
+        /// React to this message; `None` inserts into the composer.
+        message: Option<Id>,
+    },
+    ImageViewer {
+        url: String,
+        width: u32,
+        height: u32,
+    },
+    Profile {
+        user: Id,
+        position: Point<Pixels>,
+    },
+    Switcher,
+    Settings,
+    Confirm {
+        text: SharedString,
+        confirm_label: SharedString,
+        action: Action,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct MenuItem {
+    label: SharedString,
+    danger: bool,
+    action: Action,
+}
+
+impl MenuItem {
+    fn new(label: impl Into<SharedString>, action: Action) -> Self {
+        Self {
+            label: label.into(),
+            danger: false,
+            action,
+        }
+    }
+
+    fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+/// Everything a click can ask for. Keeping these as data lets menus, buttons
+/// and shortcuts share one implementation.
+#[derive(Clone, Debug)]
+pub(crate) enum Action {
+    SelectGuild(Option<Id>),
+    SelectChannel(Id),
+    ShowFriends(FriendsTab),
+    ToggleCategory(Id),
+    Reply(Id),
+    Edit(Id),
+    AskDelete(Id),
+    Delete(Id),
+    CopyText(SharedString),
+    OpenUrl(String),
+    React {
+        message: Id,
+        emoji: Emoji,
+        add: bool,
+    },
+    Pin {
+        message: Id,
+        pinned: bool,
+    },
+    MarkUnread(Id),
+    JumpTo(Id),
+    JumpToPresent,
+    RevealSpoilers(Id),
+    Retry(String),
+    Discard(String),
+    OpenDm(Id),
+    SetFriend {
+        user: Id,
+        friend: bool,
+    },
+    SetMuted {
+        guild: Option<Id>,
+        channel: Option<Id>,
+        muted: bool,
+    },
+    MarkGuildRead(Id),
+    AskLeaveGuild(Id),
+    LeaveGuild(Id),
+    SetStatus(Status),
+    ToggleMembers,
+    ShowPins,
+    ShowSearch,
+    ClosePanel,
+    AttachFiles,
+    RemoveAttachment(usize),
+    InsertEmoji(SharedString),
+    PickSuggestion(usize),
+    CancelCompose,
+    ToggleSetting(Setting),
+    LogOut,
+    ShowOverlayProfile(Id),
+    ViewImage {
+        url: String,
+        width: u32,
+        height: u32,
+    },
+    OpenSwitcher,
+    OpenSettings,
+    StatusMenu,
+    OpenEmojiPicker(Option<Id>),
+    MessageMenu(Id),
+    JumpToIn {
+        channel: Id,
+        message: Id,
+    },
+    InsertCustomEmoji(Emoji),
+    AskLogOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Setting {
+    DesktopNotifications,
+    NotificationSound,
+    SendTyping,
+    Compact,
+}
+
+/// A panel on the right side of the chat, in place of the member list.
+pub(crate) enum SidePanel {
+    Pins {
+        loading: bool,
+        rows: Rc<Vec<Row>>,
+    },
+    Search {
+        loading: bool,
+        total: u32,
+        rows: Rc<Vec<(Id, Row)>>,
+    },
+}
+
+/// A completion offered while typing `@`, `#` or `:` in the composer.
+#[derive(Clone, Debug)]
+pub(crate) struct Suggestion {
+    /// Shown in the list and inserted into the composer.
+    label: String,
+    /// What is sent in place of the label.
+    raw: String,
+    detail: SharedString,
+    avatar: Option<String>,
+}
+
+pub struct AppView {
+    endpoints: Endpoints,
+    settings: Settings,
+    login: LoginForm,
+    backend: Option<Backend>,
+    store: Store,
+    status: Option<ConnStatus>,
+    /// The latest problem worth telling the user about.
+    notice: Option<SharedString>,
+    /// `None` shows direct messages.
+    selected_guild: Option<Id>,
+    selected_channel: Option<Id>,
+    /// The channel last open in each server, to return to it.
+    last_channel: HashMap<Option<Id>, Id>,
+    view: MainView,
+    rows: Rc<Vec<Row>>,
+    list: ListState,
+    loading_channel: bool,
+    loading_older: bool,
+    /// The read marker as it was when the channel was opened; the "new"
+    /// divider stays there while the channel is open.
+    read_up_to: Option<Id>,
+    /// A message to scroll to and highlight once its page has loaded.
+    jump_target: Option<Id>,
+    highlighted: Option<Id>,
+    pending: Vec<Pending>,
+    composer: Entity<TextareaState>,
+    reply_to: Option<Id>,
+    editing: Option<Id>,
+    attachments: Vec<PathBuf>,
+    /// Labels inserted by completion and what to send for them.
+    replacements: Vec<(String, String)>,
+    suggestions: Vec<Suggestion>,
+    suggestion_selected: usize,
+    last_typing_sent: Option<Instant>,
+    collapsed: HashSet<Id>,
+    revealed: HashSet<Id>,
+    images: ImageCache,
+    overlay: Option<Overlay>,
+    panel: Option<SidePanel>,
+    search_input: Entity<InputState>,
+    switcher_input: Entity<InputState>,
+    focus: FocusHandle,
+    last_mouse: Point<Pixels>,
+    _subscriptions: Vec<Subscription>,
+    _events: Option<Task<()>>,
+    _ticker: Option<Task<()>>,
+}
+
+fn new_nonce() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    (ms.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string()
+}
+
+impl AppView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = |placeholder: &'static str,
+                     masked: bool,
+                     window: &mut Window,
+                     cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(masked)
+            })
+        };
+        let login = LoginForm {
+            mode: LoginMode::Password,
+            email: input("Email or phone number", false, window, cx),
+            password: input("Password", true, window, cx),
+            token: input("Account token", true, window, cx),
+            code: input("6-digit code", false, window, cx),
+            ticket: None,
+            busy: false,
+            error: None,
+        };
+        let composer = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx)
+                .auto_grow(1, 12)
+                .placeholder("Send a message");
+            state.set_submit_on_enter(true, cx);
+            state
+        });
+        let search_input = input("Search", false, window, cx);
+        let switcher_input = input("Where would you like to go?", false, window, cx);
+
+        let submit_login = |this: &mut Self,
+                            _: &Entity<InputState>,
+                            event: &InputEvent,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_login(window, cx);
+            }
+        };
+        let subscriptions = vec![
+            cx.subscribe_in(&login.email, window, submit_login),
+            cx.subscribe_in(&login.password, window, submit_login),
+            cx.subscribe_in(&login.token, window, submit_login),
+            cx.subscribe_in(&login.code, window, submit_login),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.submit_composer(window, cx),
+                    InputEvent::Change => this.on_composer_changed(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &search_input,
+                window,
+                |this, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.run_search(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &switcher_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.accept_switcher(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+        ];
+
+        let mut subscriptions = subscriptions;
+        let this = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = this
+                .update(cx, |this, cx| {
+                    this.intercept_key(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        }));
+
+        let list = ListState::new(0, ListAlignment::Bottom, px(800.0));
+        list.set_scroll_handler(cx.listener(|this, event: &ListScrollEvent, _window, cx| {
+            this.on_scrolled(event.visible_range.start, cx);
+        }));
+
+        let endpoints = Endpoints::from_env();
+        let mut view = Self {
+            endpoints,
+            settings: Settings::load(),
+            login,
+            backend: None,
+            store: Store::new(),
+            status: None,
+            notice: None,
+            selected_guild: None,
+            selected_channel: None,
+            last_channel: HashMap::new(),
+            view: MainView::Friends(FriendsTab::Online),
+            rows: Rc::new(Vec::new()),
+            list,
+            loading_channel: false,
+            loading_older: false,
+            read_up_to: None,
+            jump_target: None,
+            highlighted: None,
+            pending: Vec::new(),
+            composer,
+            reply_to: None,
+            editing: None,
+            attachments: Vec::new(),
+            replacements: Vec::new(),
+            suggestions: Vec::new(),
+            suggestion_selected: 0,
+            last_typing_sent: None,
+            collapsed: HashSet::new(),
+            revealed: HashSet::new(),
+            images: ImageCache::default(),
+            overlay: None,
+            panel: None,
+            search_input,
+            switcher_input,
+            focus: cx.focus_handle(),
+            last_mouse: Point::default(),
+            _subscriptions: subscriptions,
+            _events: None,
+            _ticker: None,
+        };
+
+        // A token in the environment is for development against the mock
+        // server; otherwise use the one remembered from the last login.
+        let token = std::env::var("RUSTCORD_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty())
+            .or_else(|| {
+                (!view.endpoints.is_custom())
+                    .then(config::token::load)
+                    .flatten()
+            });
+        if let Some(token) = token {
+            view.start_session(token, false, cx);
+        }
+        view
+    }
+
+    pub(crate) fn logged_in(&self) -> bool {
+        self.backend.is_some()
+    }
+
+    // ----- Logging in and out -----
+
+    fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.login.busy {
+            return;
+        }
+        let value = |input: &Entity<InputState>, cx: &Context<Self>| {
+            input.read(cx).value().trim().to_owned()
+        };
+        if let Some(ticket) = self.login.ticket.clone() {
+            let code = value(&self.login.code, cx);
+            if code.is_empty() {
+                return;
+            }
+            let outcome = backend::login_code(&self.endpoints, &self.settings, ticket, code);
+            self.await_login(outcome, window, cx);
+            return;
+        }
+        match self.login.mode {
+            LoginMode::Token => {
+                let token = value(&self.login.token, cx);
+                if token.is_empty() {
+                    self.login.error = Some("Enter your account token.".into());
+                } else {
+                    self.login
+                        .token
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.start_session(token, true, cx);
+                }
+                cx.notify();
+            }
+            LoginMode::Password => {
+                let (email, password) = (
+                    value(&self.login.email, cx),
+                    value(&self.login.password, cx),
+                );
+                if email.is_empty() || password.is_empty() {
+                    self.login.error = Some("Enter your email and password.".into());
+                    cx.notify();
+                    return;
+                }
+                let outcome = backend::login(&self.endpoints, &self.settings, email, password);
+                self.await_login(outcome, window, cx);
+            }
+        }
+    }
+
+    fn await_login(
+        &mut self,
+        outcome: tokio::sync::oneshot::Receiver<LoginOutcome>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.login.busy = true;
+        self.login.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = outcome
+                .await
+                .unwrap_or_else(|_| LoginOutcome::Failed("The login was interrupted.".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.login.busy = false;
+                match outcome {
+                    LoginOutcome::Token(token) => {
+                        this.login.ticket = None;
+                        for input in [&this.login.password, &this.login.code] {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        this.start_session(token, true, cx);
+                    }
+                    LoginOutcome::NeedsCode { ticket } => this.login.ticket = Some(ticket),
+                    LoginOutcome::Failed(error) => this.login.error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Connects with a token. `remember` stores it in the system keychain.
+    fn start_session(&mut self, token: String, remember: bool, cx: &mut Context<Self>) {
+        match backend::start(token.clone(), &self.endpoints, &self.settings) {
+            Ok((backend, mut events)) => {
+                if remember && !self.endpoints.is_custom() && !config::token::store(&token) {
+                    self.notice = Some(
+                        "The system keychain is not available, so you will have to log in again next time."
+                            .into(),
+                    );
+                }
+                self.backend = Some(backend);
+                self.status = Some(ConnStatus::Connecting);
+                self.login.error = None;
+                self._events = Some(cx.spawn(async move |this, cx| {
+                    while let Some(event) = events.recv().await {
+                        // Take everything that is already waiting, so a burst
+                        // of events costs one redraw.
+                        let mut batch = vec![event];
+                        while let Ok(event) = events.try_recv() {
+                            batch.push(event);
+                        }
+                        let alive = this.update(cx, |this, cx| {
+                            for event in batch {
+                                this.on_backend_event(event, cx);
+                            }
+                            cx.notify();
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                }));
+                self._ticker = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        let alive = this.update(cx, |this, cx| {
+                            // Typing notices expire without an event.
+                            let typing = this.selected_channel.is_some_and(|channel| {
+                                !this.store.typing_users(channel, Instant::now()).is_empty()
+                            });
+                            if typing || this.highlighted.is_some() {
+                                this.highlighted = None;
+                                cx.notify();
+                            }
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(error) => self.login.error = Some(error.into()),
+        }
+    }
+
+    fn log_out(&mut self, error: Option<SharedString>, forget: bool, cx: &mut Context<Self>) {
+        if forget && !self.endpoints.is_custom() {
+            config::token::forget();
+        }
+        self.backend = None;
+        self._events = None;
+        self._ticker = None;
+        self.store = Store::new();
+        self.status = None;
+        self.notice = None;
+        self.selected_guild = None;
+        self.selected_channel = None;
+        self.last_channel.clear();
+        self.view = MainView::Friends(FriendsTab::Online);
+        self.rows = Rc::new(Vec::new());
+        self.list.reset(0);
+        self.pending.clear();
+        self.overlay = None;
+        self.panel = None;
+        self.login.error = error;
+        self.login.ticket = None;
+        self.images.clear();
+        cx.notify();
+    }
+
+    // ----- Talking to the backend -----
+
+    fn command(&self, command: Command) {
+        if let Some(backend) = &self.backend {
+            backend.send(command);
+        }
+    }
+
+    /// The decoded picture for a URL, requesting it on first use.
+    pub(crate) fn image(
+        &mut self,
+        url: &str,
+        max_width: u32,
+        max_height: u32,
+    ) -> Option<Arc<RenderImage>> {
+        let (image, request) = self.images.get(url);
+        if request {
+            self.command(Command::FetchImage {
+                url: url.to_owned(),
+                max_width,
+                max_height,
+            });
+        }
+        image
+    }
+
+    fn on_backend_event(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
+        match event {
+            BackendEvent::Gateway(update) => match *update {
+                GatewayUpdate::Status(ConnStatus::Failed(reason)) => {
+                    let (message, forget) = match reason {
+                        FatalReason::AuthenticationFailed => {
+                            ("Your login is no longer valid. Log in again.", true)
+                        }
+                        _ => ("The connection was refused.", false),
+                    };
+                    self.log_out(Some(message.into()), forget, cx);
+                }
+                GatewayUpdate::Status(status) => {
+                    self.status = Some(status);
+                    if status == ConnStatus::Connected {
+                        self.subscribe_to_selected();
+                    }
+                }
+                GatewayUpdate::Event(event) => self.on_gateway_event(&event, cx),
+            },
+            BackendEvent::Latest { channel, result } => {
+                if self.selected_channel != Some(channel) {
+                    return;
+                }
+                self.loading_channel = false;
+                match result {
+                    Ok(messages) => {
+                        let full = messages.len() >= usize::from(backend::PAGE_SIZE);
+                        self.read_up_to = self.store.last_read(channel);
+                        self.store.load_latest(channel, messages);
+                        if !full {
+                            self.store.mark_history_start(channel);
+                        }
+                        self.sync_rows(true);
+                        self.mark_selected_read();
+                        if let Some(message) = self.jump_target.take() {
+                            self.jump_to(message, cx);
+                        }
+                    }
+                    Err(error) => self.notice = Some(error.into()),
+                }
+            }
+            BackendEvent::Older { channel, result } => {
+                if self.selected_channel != Some(channel) {
+                    return;
+                }
+                self.loading_older = false;
+                match result {
+                    Ok(messages) => {
+                        if messages.len() < usize::from(backend::PAGE_SIZE) {
+                            self.store.mark_history_start(channel);
+                        }
+                        self.store.prepend_older(channel, messages);
+                        self.sync_rows(false);
+                    }
+                    Err(error) => self.notice = Some(error.into()),
+                }
+            }
+            BackendEvent::Around {
+                channel,
+                message,
+                result,
+            } => {
+                if self.selected_channel != Some(channel) {
+                    return;
+                }
+                self.loading_channel = false;
+                match result {
+                    Ok(messages) => {
+                        self.store.load_window(channel, messages);
+                        self.sync_rows(true);
+                        self.scroll_to_message(message);
+                    }
+                    Err(error) => self.notice = Some(error.into()),
+                }
+            }
+            BackendEvent::Sent { nonce, error } => {
+                match error {
+                    Some(error) => {
+                        if let Some(pending) = self.pending.iter_mut().find(|p| p.nonce == nonce) {
+                            pending.failed = Some(error);
+                        }
+                    }
+                    None => self.pending.retain(|pending| pending.nonce != nonce),
+                }
+                self.sync_rows(false);
+            }
+            BackendEvent::Pins { channel, result } => {
+                if self.selected_channel != Some(channel) {
+                    return;
+                }
+                let built = match result {
+                    Ok(messages) => Some(self.detached_rows(channel, messages)),
+                    Err(error) => {
+                        self.notice = Some(error.into());
+                        None
+                    }
+                };
+                if let Some(SidePanel::Pins { loading, rows }) = &mut self.panel {
+                    *loading = false;
+                    if let Some(built) = built {
+                        *rows = Rc::new(built.into_iter().map(|(_, row)| row).collect());
+                    }
+                }
+            }
+            BackendEvent::SearchResults { query, result } => {
+                if self.search_input.read(cx).value().trim() != query {
+                    return;
+                }
+                let found = match result {
+                    Ok(SearchPage { total, messages }) => Some((total, messages)),
+                    Err(error) => {
+                        self.notice = Some(error.into());
+                        None
+                    }
+                };
+                let built = found.map(|(total, messages)| {
+                    let channel = self.selected_channel.unwrap_or(Id(0));
+                    (total, self.detached_rows(channel, messages))
+                });
+                if let Some(SidePanel::Search {
+                    loading,
+                    total,
+                    rows,
+                }) = &mut self.panel
+                {
+                    *loading = false;
+                    if let Some((count, built)) = built {
+                        *total = count;
+                        *rows = Rc::new(built);
+                    }
+                }
+            }
+            BackendEvent::DmOpened(result) => match result {
+                Ok(channel) => {
+                    let id = channel.id;
+                    self.store.apply(&Event::ChannelCreate(*channel));
+                    self.selected_guild = None;
+                    self.select_channel(id, cx);
+                }
+                Err(error) => self.notice = Some(error.into()),
+            },
+            BackendEvent::Image { url, image } => {
+                for evicted in self.images.insert(url, image) {
+                    cx.drop_image(evicted, None);
+                }
+            }
+            BackendEvent::ActionFailed(error) => self.notice = Some(error.into()),
+        }
+    }
+
+    /// Rows for messages that are not part of the open channel's buffer,
+    /// such as pins and search hits. Each comes with its channel.
+    fn detached_rows(&self, fallback_channel: Id, messages: Vec<Message>) -> Vec<(Id, Row)> {
+        // Reuse the row builder by running it over a scratch store that
+        // shares names and roles with the real one would be costly; instead
+        // build each message on its own through a one-message buffer.
+        let mut built = Vec::with_capacity(messages.len());
+        for message in messages {
+            let channel = if self.store.channel(message.channel_id).is_some() {
+                message.channel_id
+            } else {
+                fallback_channel
+            };
+            built.push((
+                message.channel_id,
+                rows::single(&self.store, &self.endpoints.cdn, channel, &message),
+            ));
+        }
+        built
+    }
+
+    fn on_gateway_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        if let Event::MessageCreate(message) = event {
+            if let Some(nonce) = &message.nonce {
+                self.pending.retain(|pending| &pending.nonce != nonce);
+            }
+            self.maybe_notify(message, cx);
+        }
+        let changes = self.store.apply(event);
+
+        if matches!(event, Event::Ready(_)) {
+            self.on_ready(cx);
+            return;
+        }
+        // The open channel may have been deleted or become invisible.
+        if let Some(channel) = self.selected_channel
+            && (self.store.channel(channel).is_none() || !self.store.can_view(channel))
+        {
+            self.selected_channel = None;
+            self.rows = Rc::new(Vec::new());
+            self.list.reset(0);
+        }
+        if let Some(guild) = self.selected_guild
+            && self.store.guild(guild).is_none()
+        {
+            self.selected_guild = None;
+            self.selected_channel = None;
+            self.view = MainView::Friends(FriendsTab::Online);
+        }
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        let people_changed = changes.contains(&Change::PeopleChanged);
+        if changes.contains(&Change::MessagesChanged(channel))
+            || (people_changed && self.rows.len() < 60)
+        {
+            self.sync_rows(false);
+        }
+        if changes.contains(&Change::UnreadChanged(channel))
+            && self.at_bottom()
+            && cx.active_window().is_some()
+        {
+            self.mark_selected_read();
+        }
+    }
+
+    fn on_ready(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        // Return to where the user was: after a reconnect, or last run.
+        let guild = self
+            .selected_guild
+            .or(self.settings.last_guild.map(Id))
+            .filter(|guild| self.store.guild(*guild).is_some());
+        let channel = self
+            .selected_channel
+            .or(self.settings.last_channel.map(Id))
+            .filter(|channel| {
+                self.store
+                    .channel(*channel)
+                    .is_some_and(|c| c.guild_id == guild && self.store.can_view(c.id))
+            });
+        self.selected_guild = guild;
+        self.selected_channel = None;
+        match channel {
+            Some(channel) => self.select_channel(channel, cx),
+            None if guild.is_some() => self.select_guild(guild, cx),
+            None => self.view = MainView::Friends(FriendsTab::Online),
+        }
+    }
+
+    fn maybe_notify(&mut self, message: &Message, cx: &mut Context<Self>) {
+        if !self.settings.desktop_notifications || !self.store.should_notify(message) {
+            return;
+        }
+        let watching = cx.active_window().is_some()
+            && self.selected_channel == Some(message.channel_id)
+            && self.at_bottom();
+        if watching {
+            return;
+        }
+        let channel = self.store.channel(message.channel_id);
+        let guild = channel.and_then(|c| c.guild_id);
+        let author = self
+            .store
+            .display_name(guild, message.author.id)
+            .unwrap_or(message.author.display_name())
+            .to_owned();
+        let title = match channel {
+            Some(c) if c.guild_id.is_some() => {
+                format!("{author} (#{})", c.name.as_deref().unwrap_or("channel"))
+            }
+            _ => author,
+        };
+        let body = if message.content.is_empty() {
+            "Sent an attachment".to_owned()
+        } else {
+            message.content.chars().take(200).collect()
+        };
+        crate::notify::show(title, body, self.settings.notification_sound);
+    }
+
+    // ----- Navigation -----
+
+    fn select_guild(&mut self, guild: Option<Id>, cx: &mut Context<Self>) {
+        self.selected_guild = guild;
+        self.overlay = None;
+        let channel = self
+            .last_channel
+            .get(&guild)
+            .copied()
+            .filter(|c| self.store.channel(*c).is_some())
+            .or_else(|| {
+                let guild = guild?;
+                self.store
+                    .channels_in(guild)
+                    .into_iter()
+                    .find(|c| is_text(c.kind) && self.store.can_view(c.id))
+                    .map(|c| c.id)
+            });
+        match channel {
+            Some(channel) => self.select_channel(channel, cx),
+            None => {
+                self.selected_channel = None;
+                self.rows = Rc::new(Vec::new());
+                self.list.reset(0);
+                self.view = if guild.is_none() {
+                    MainView::Friends(FriendsTab::Online)
+                } else {
+                    MainView::Chat
+                };
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_channel(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.view = MainView::Chat;
+        self.overlay = None;
+        if self.selected_channel == Some(channel) {
+            cx.notify();
+            return;
+        }
+        let guild = self.store.channel(channel).and_then(|c| c.guild_id);
+        self.selected_guild = guild;
+        self.selected_channel = Some(channel);
+        self.last_channel.insert(guild, channel);
+        self.settings.last_guild = guild.map(|id| id.0);
+        self.settings.last_channel = Some(channel.0);
+        self.settings.save();
+        self.notice = None;
+        self.panel = None;
+        self.reply_to = None;
+        self.editing = None;
+        self.attachments.clear();
+        self.suggestions.clear();
+        self.jump_target = None;
+        self.highlighted = None;
+        self.rows = Rc::new(Vec::new());
+        self.list.reset(0);
+        self.loading_channel = true;
+        self.loading_older = false;
+        self.read_up_to = self.store.last_read(channel);
+        self.command(Command::OpenChannel(channel));
+        self.subscribe_to_selected();
+        cx.notify();
+    }
+
+    /// Asks the gateway for live events of the open server: large servers
+    /// send messages, typing and the member list only on request.
+    fn subscribe_to_selected(&self) {
+        let (Some(guild), Some(channel)) = (self.selected_guild, self.selected_channel) else {
+            return;
+        };
+        let subscription = GuildSubscription {
+            typing: true,
+            activities: true,
+            threads: true,
+            channels: vec![(channel, vec![(0, 99)])],
+        };
+        self.command(Command::Gateway(Outgoing::GuildSubscriptions(vec![(
+            guild,
+            subscription,
+        )])));
+    }
+
+    fn jump_to(&mut self, message: Id, cx: &mut Context<Self>) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        if self.rows.iter().any(|row| row.id == message) {
+            self.scroll_to_message(message);
+        } else {
+            self.loading_channel = true;
+            self.rows = Rc::new(Vec::new());
+            self.list.reset(0);
+            self.command(Command::LoadAround { channel, message });
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_message(&mut self, message: Id) {
+        if let Some(index) = self.rows.iter().position(|row| row.id == message) {
+            self.list.scroll_to_reveal_item(index);
+            self.highlighted = Some(message);
+        }
+    }
+
+    fn at_bottom(&self) -> bool {
+        let count = self.rows.len();
+        count == 0 || self.list.logical_scroll_top().item_ix + 30 >= count
+    }
+
+    fn on_scrolled(&mut self, first_visible: usize, cx: &mut Context<Self>) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        let Some(oldest) = self.rows.first().map(|row| row.id) else {
+            return;
+        };
+        if first_visible >= LOAD_OLDER_THRESHOLD
+            || self.loading_older
+            || self.loading_channel
+            || !self.store.has_older(channel)
+        {
+            return;
+        }
+        self.loading_older = true;
+        self.command(Command::LoadOlder {
+            channel,
+            before: oldest,
+        });
+        cx.notify();
+    }
+
+    /// Tells Discord the open channel has been read, if it has not been yet.
+    fn mark_selected_read(&mut self) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        if !self.store.is_at_latest(channel) || !self.store.is_unread(channel) {
+            return;
+        }
+        let Some(message) = self.store.channel(channel).and_then(|c| c.last_message_id) else {
+            return;
+        };
+        self.command(Command::Ack { channel, message });
+        // Reflect it right away; the gateway confirms later.
+        self.store.apply(&Event::MessageAck {
+            channel_id: channel,
+            message_id: message,
+            mention_count: Some(0),
+        });
+    }
+
+    /// Rebuilds the drawn rows from the store and tells the list what moved,
+    /// so the scroll position survives.
+    fn sync_rows(&mut self, reset: bool) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        let rows = rows::build(&RowContext {
+            store: &self.store,
+            cdn: &self.endpoints.cdn,
+            channel,
+            read_up_to: self.read_up_to,
+            revealed: &self.revealed,
+            pending: &self.pending,
+        });
+        let old: Vec<Id> = self.rows.iter().map(|row| row.id).collect();
+        let new: Vec<Id> = rows.iter().map(|row| row.id).collect();
+
+        if reset || old.is_empty() {
+            self.list.reset(new.len());
+        } else if new == old {
+            // Same messages, possibly different content: measure them again
+            // without moving.
+            self.list.splice(0..old.len(), new.len());
+        } else if new.len() > old.len() && new.starts_with(&old) {
+            // The row before the new ones may lose or keep its grouping, so
+            // it is measured again too.
+            let from = old.len() - 1;
+            self.list.splice(from..old.len(), new.len() - from);
+        } else if new.len() > old.len() && new.ends_with(&old) {
+            let added = new.len() - old.len();
+            // The previously first row may now be grouped under a new one.
+            self.list.splice(0..1, added + 1);
+        } else {
+            self.list.splice(0..old.len(), new.len());
+        }
+        self.rows = Rc::new(rows);
+    }
+
+    // ----- Composing -----
+
+    fn composer_text(&self, cx: &Context<Self>) -> String {
+        self.composer.read(cx).value().to_string()
+    }
+
+    fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.composer.update(cx, |input, cx| {
+            // Inserting, unlike setting, leaves the cursor after the text.
+            input.set_value("", window, cx);
+            if !text.is_empty() {
+                input.insert(text, window, cx);
+            }
+            input.focus(window, cx);
+        });
+    }
+
+    fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        let mut content = self.composer_text(cx).trim().to_owned();
+        // Longest labels first, so `@Ann` does not clip `@Anna`.
+        self.replacements
+            .sort_by_key(|(label, _)| std::cmp::Reverse(label.len()));
+        for (label, raw) in &self.replacements {
+            content = content.replace(label.as_str(), raw);
+        }
+
+        if let Some(message) = self.editing.take() {
+            if content.is_empty() {
+                self.overlay = Some(Overlay::Confirm {
+                    text: "Delete this message?".into(),
+                    confirm_label: "Delete".into(),
+                    action: Action::Delete(message),
+                });
+            } else {
+                self.command(Command::Edit {
+                    channel,
+                    message,
+                    content,
+                });
+            }
+        } else {
+            if content.is_empty() && self.attachments.is_empty() {
+                return;
+            }
+            if content.chars().count() > 2000 {
+                self.notice = Some("Messages can be at most 2000 characters long.".into());
+                cx.notify();
+                return;
+            }
+            let pending = Pending {
+                nonce: new_nonce(),
+                channel,
+                content,
+                reply_to: self.reply_to.take(),
+                attachments: std::mem::take(&mut self.attachments),
+                failed: None,
+            };
+            self.send_pending(&pending);
+            self.pending.push(pending);
+            self.sync_rows(false);
+            self.list.scroll_to_end();
+        }
+        self.replacements.clear();
+        self.suggestions.clear();
+        self.last_typing_sent = None;
+        self.set_composer("", window, cx);
+        cx.notify();
+    }
+
+    fn send_pending(&self, pending: &Pending) {
+        self.command(Command::Send {
+            channel: pending.channel,
+            content: pending.content.clone(),
+            nonce: pending.nonce.clone(),
+            reply_to: pending.reply_to,
+            attachments: pending.attachments.clone(),
+        });
+    }
+
+    fn on_composer_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.composer_text(cx);
+        self.suggestions = self.suggest(&text);
+        self.suggestion_selected = 0;
+        if let Some(channel) = self.selected_channel
+            && self.settings.send_typing
+            && self.editing.is_none()
+            && !text.trim().is_empty()
+            && self
+                .last_typing_sent
+                .is_none_or(|sent| sent.elapsed() >= TYPING_INTERVAL)
+        {
+            self.last_typing_sent = Some(Instant::now());
+            self.command(Command::Typing(channel));
+        }
+        cx.notify();
+    }
+
+    /// Completions for the word being typed at the end of the composer.
+    fn suggest(&self, text: &str) -> Vec<Suggestion> {
+        let Some(start) = text
+            .rfind(|c: char| c.is_whitespace())
+            .map_or(Some(0), |i| Some(i + 1))
+        else {
+            return Vec::new();
+        };
+        let word = &text[start..];
+        let mut chars = word.chars();
+        let (Some(sigil), query) = (chars.next(), chars.as_str().to_lowercase()) else {
+            return Vec::new();
+        };
+        let guild = self.selected_guild;
+        let cdn = &self.endpoints.cdn;
+        let mut found = Vec::new();
+        match sigil {
+            '@' => {
+                let mut seen = HashSet::new();
+                let mut offer = |id: Id, found: &mut Vec<Suggestion>| {
+                    let Some(user) = self.store.user(id) else {
+                        return;
+                    };
+                    let name = self
+                        .store
+                        .display_name(guild, id)
+                        .unwrap_or(user.display_name());
+                    let matches = name.to_lowercase().contains(&query)
+                        || user.username.to_lowercase().contains(&query);
+                    if matches && seen.insert(id) {
+                        found.push(Suggestion {
+                            label: format!("@{name}"),
+                            raw: format!("<@{id}>"),
+                            detail: user.username.clone().into(),
+                            avatar: crate::cdn::avatar(cdn, user, 24),
+                        });
+                    }
+                };
+                // People seen in this conversation first, then the member list.
+                for row in self.rows.iter().rev() {
+                    offer(row.author_id, &mut found);
+                }
+                if let Some(list) = guild.and_then(|g| self.store.member_list(g)) {
+                    for row in &list.rows {
+                        if let rustcord_state::MemberRow::Member(id) = row {
+                            offer(*id, &mut found);
+                        }
+                    }
+                }
+                if let Some(channel) = self.selected_channel.and_then(|c| self.store.channel(c)) {
+                    for user in &channel.recipients {
+                        offer(user.id, &mut found);
+                    }
+                }
+                if let Some(guild) = guild.and_then(|g| self.store.guild(g)) {
+                    for role in &guild.roles {
+                        if role.id != guild.id && role.name.to_lowercase().contains(&query) {
+                            found.push(Suggestion {
+                                label: format!("@{}", role.name),
+                                raw: format!("<@&{}>", role.id),
+                                detail: "Role".into(),
+                                avatar: None,
+                            });
+                        }
+                    }
+                }
+            }
+            '#' => {
+                for channel in guild.into_iter().flat_map(|g| self.store.channels_in(g)) {
+                    let name = channel.name.as_deref().unwrap_or("");
+                    if is_text(channel.kind)
+                        && self.store.can_view(channel.id)
+                        && name.to_lowercase().contains(&query)
+                    {
+                        found.push(Suggestion {
+                            label: format!("#{name}"),
+                            raw: format!("<#{}>", channel.id),
+                            detail: "Channel".into(),
+                            avatar: None,
+                        });
+                    }
+                }
+            }
+            ':' if query.len() >= 2 => {
+                for guild in self.store.guilds() {
+                    for emoji in &guild.emojis {
+                        let name = emoji.name.as_deref().unwrap_or("");
+                        if name.to_lowercase().contains(&query) {
+                            let prefix = if emoji.animated { "a" } else { "" };
+                            found.push(Suggestion {
+                                label: format!(":{name}:"),
+                                raw: format!("<{prefix}:{name}:{}>", emoji.id.unwrap_or(Id(0))),
+                                detail: guild.name.clone().into(),
+                                avatar: crate::cdn::emoji(cdn, emoji, 24),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        found.truncate(8);
+        found
+    }
+
+    fn pick_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestion) = self.suggestions.get(index).cloned() else {
+            return;
+        };
+        let text = self.composer_text(cx);
+        let start = text.rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+        let completed = format!("{}{} ", &text[..start], suggestion.label);
+        self.replacements.push((suggestion.label, suggestion.raw));
+        self.suggestions.clear();
+        self.set_composer(&completed, window, cx);
+    }
+
+    fn insert_into_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.composer.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.insert(text, window, cx);
+        });
+    }
+
+    fn start_edit(&mut self, message: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|row| row.id == message && row.own) else {
+            return;
+        };
+        let raw = row.raw.to_string();
+        self.editing = Some(message);
+        self.reply_to = None;
+        self.set_composer(&raw, window, cx);
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update(cx, |this, cx| {
+                    for path in paths {
+                        if this.attachments.len() < 10 && !this.attachments.contains(&path) {
+                            this.attachments.push(path);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ----- Search and the quick switcher -----
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let channel = self.selected_channel;
+        self.panel = Some(SidePanel::Search {
+            loading: true,
+            total: 0,
+            rows: Rc::new(Vec::new()),
+        });
+        self.command(Command::Search {
+            guild: self.selected_guild,
+            // Servers are searched whole; private channels on their own.
+            channel: if self.selected_guild.is_some() {
+                None
+            } else {
+                channel
+            },
+            query,
+        });
+        cx.notify();
+    }
+
+    /// Channels and DMs matching the quick switcher's text, best first.
+    pub(crate) fn switcher_results(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Vec<(Id, SharedString, SharedString)> {
+        let query = self.switcher_input.read(cx).value().trim().to_lowercase();
+        let mut results = Vec::new();
+        for channel in self.store.private_channels() {
+            let name = dm_name(channel);
+            if query.is_empty() || name.to_lowercase().contains(&query) {
+                results.push((
+                    channel.id,
+                    format!("@ {name}").into(),
+                    SharedString::from("Direct message"),
+                ));
+            }
+        }
+        for guild in self.store.guilds() {
+            for channel in self.store.channels_in(guild.id) {
+                let name = channel.name.as_deref().unwrap_or("");
+                if is_text(channel.kind)
+                    && self.store.can_view(channel.id)
+                    && (query.is_empty() || name.to_lowercase().contains(&query))
+                {
+                    results.push((
+                        channel.id,
+                        format!("# {name}").into(),
+                        guild.name.clone().into(),
+                    ));
+                }
+            }
+        }
+        // Unread conversations first, as they are the likeliest destination.
+        results.sort_by_key(|(id, _, _)| !self.store.is_unread(*id));
+        results.truncate(12);
+        results
+    }
+
+    fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Switcher);
+        self.switcher_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn accept_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((channel, _, _)) = self.switcher_results(cx).first().cloned() {
+            self.switcher_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.select_channel(channel, cx);
+        }
+    }
+
+    // ----- Actions -----
+
+    pub(crate) fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let channel = self.selected_channel;
+        let mut close_overlay = true;
+        match action {
+            Action::SelectGuild(guild) => self.select_guild(guild, cx),
+            Action::SelectChannel(channel) => {
+                self.select_channel(channel, cx);
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Action::ShowFriends(tab) => {
+                self.selected_guild = None;
+                self.selected_channel = None;
+                self.rows = Rc::new(Vec::new());
+                self.view = MainView::Friends(tab);
+            }
+            Action::ToggleCategory(category) => {
+                if !self.collapsed.remove(&category) {
+                    self.collapsed.insert(category);
+                }
+            }
+            Action::Reply(message) => {
+                self.reply_to = Some(message);
+                self.editing = None;
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Action::Edit(message) => self.start_edit(message, window, cx),
+            Action::AskDelete(message) => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Confirm {
+                    text: "Delete this message? This cannot be undone.".into(),
+                    confirm_label: "Delete".into(),
+                    action: Action::Delete(message),
+                });
+            }
+            Action::Delete(message) => {
+                if let Some(channel) = channel {
+                    self.command(Command::Delete { channel, message });
+                }
+            }
+            Action::CopyText(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+            }
+            Action::OpenUrl(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    cx.open_url(&url);
+                }
+            }
+            Action::React {
+                message,
+                emoji,
+                add,
+            } => {
+                if let Some(channel) = channel {
+                    self.command(Command::React {
+                        channel,
+                        message,
+                        emoji,
+                        add,
+                    });
+                }
+            }
+            Action::Pin { message, pinned } => {
+                if let Some(channel) = channel {
+                    self.command(Command::Pin {
+                        channel,
+                        message,
+                        pinned,
+                    });
+                }
+            }
+            Action::MarkUnread(message) => {
+                if let Some(channel) = channel {
+                    // Reading "up to the message before" makes this one unread.
+                    let before = Id(message.0.saturating_sub(1));
+                    self.command(Command::Ack {
+                        channel,
+                        message: before,
+                    });
+                    self.store.apply(&Event::MessageAck {
+                        channel_id: channel,
+                        message_id: before,
+                        mention_count: None,
+                    });
+                    self.read_up_to = Some(before);
+                    self.sync_rows(false);
+                }
+            }
+            Action::JumpTo(message) => self.jump_to(message, cx),
+            Action::JumpToPresent => {
+                if let Some(channel) = channel {
+                    if self.store.is_at_latest(channel) {
+                        self.list.scroll_to_end();
+                    } else {
+                        self.selected_channel = None;
+                        self.select_channel(channel, cx);
+                    }
+                }
+            }
+            Action::RevealSpoilers(message) => {
+                self.revealed.insert(message);
+                self.sync_rows(false);
+            }
+            Action::Retry(nonce) => {
+                if let Some(pending) = self.pending.iter_mut().find(|p| p.nonce == nonce) {
+                    pending.failed = None;
+                    let pending = pending.clone();
+                    self.send_pending(&pending);
+                    self.sync_rows(false);
+                }
+            }
+            Action::Discard(nonce) => {
+                self.pending.retain(|pending| pending.nonce != nonce);
+                self.sync_rows(false);
+            }
+            Action::OpenDm(user) => {
+                let existing = self
+                    .store
+                    .private_channels()
+                    .into_iter()
+                    .find(|c| {
+                        c.kind == ChannelKind::Dm
+                            && c.recipients.first().is_some_and(|r| r.id == user)
+                    })
+                    .map(|c| c.id);
+                match existing {
+                    Some(channel) => {
+                        self.selected_guild = None;
+                        self.select_channel(channel, cx);
+                    }
+                    None => self.command(Command::OpenDm(user)),
+                }
+            }
+            Action::SetFriend { user, friend } => self.command(Command::SetFriend { user, friend }),
+            Action::SetMuted {
+                guild,
+                channel,
+                muted,
+            } => self.command(Command::SetMuted {
+                guild,
+                channel,
+                muted,
+            }),
+            Action::MarkGuildRead(guild) => {
+                let unread: Vec<(Id, Id)> = self
+                    .store
+                    .channels_in(guild)
+                    .into_iter()
+                    .filter(|c| self.store.is_unread(c.id))
+                    .filter_map(|c| Some((c.id, c.last_message_id?)))
+                    .collect();
+                for (channel, message) in unread {
+                    self.command(Command::Ack { channel, message });
+                    self.store.apply(&Event::MessageAck {
+                        channel_id: channel,
+                        message_id: message,
+                        mention_count: Some(0),
+                    });
+                }
+            }
+            Action::AskLeaveGuild(guild) => {
+                close_overlay = false;
+                let name = self
+                    .store
+                    .guild(guild)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_default();
+                self.overlay = Some(Overlay::Confirm {
+                    text: format!("Leave {name}? You will need an invite to come back.").into(),
+                    confirm_label: "Leave server".into(),
+                    action: Action::LeaveGuild(guild),
+                });
+            }
+            Action::LeaveGuild(guild) => self.command(Command::LeaveGuild(guild)),
+            Action::SetStatus(status) => {
+                self.command(Command::Gateway(Outgoing::UpdatePresence {
+                    status,
+                    afk: false,
+                }));
+                self.store.apply(&Event::SessionsReplace(status));
+            }
+            Action::ToggleMembers => {
+                if self.panel.is_some() {
+                    self.panel = None;
+                    self.settings.show_member_list = true;
+                } else {
+                    self.settings.show_member_list = !self.settings.show_member_list;
+                }
+                self.settings.save();
+            }
+            Action::ShowPins => {
+                if let Some(channel) = channel {
+                    self.panel = Some(SidePanel::Pins {
+                        loading: true,
+                        rows: Rc::new(Vec::new()),
+                    });
+                    self.command(Command::LoadPins(channel));
+                }
+            }
+            Action::ShowSearch => {
+                self.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Action::ClosePanel => self.panel = None,
+            Action::AttachFiles => self.pick_files(window, cx),
+            Action::RemoveAttachment(index) => {
+                if index < self.attachments.len() {
+                    self.attachments.remove(index);
+                }
+            }
+            Action::InsertEmoji(text) => self.insert_into_composer(&text, window, cx),
+            Action::PickSuggestion(index) => self.pick_suggestion(index, window, cx),
+            Action::CancelCompose => {
+                if self.editing.take().is_some() {
+                    self.set_composer("", window, cx);
+                }
+                self.reply_to = None;
+            }
+            Action::ToggleSetting(setting) => {
+                close_overlay = false;
+                let flag = match setting {
+                    Setting::DesktopNotifications => &mut self.settings.desktop_notifications,
+                    Setting::NotificationSound => &mut self.settings.notification_sound,
+                    Setting::SendTyping => &mut self.settings.send_typing,
+                    Setting::Compact => &mut self.settings.compact,
+                };
+                *flag = !*flag;
+                self.settings.save();
+                if setting == Setting::Compact {
+                    self.sync_rows(false);
+                }
+            }
+            Action::LogOut => self.log_out(None, true, cx),
+            Action::ShowOverlayProfile(user) => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Profile {
+                    user,
+                    position: self.last_mouse,
+                });
+            }
+            Action::ViewImage { url, width, height } => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::ImageViewer { url, width, height });
+            }
+            Action::OpenSwitcher => {
+                close_overlay = false;
+                self.open_switcher(window, cx);
+            }
+            Action::OpenSettings => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Settings);
+            }
+            Action::StatusMenu => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Menu {
+                    position: self.last_mouse,
+                    items: vec![
+                        MenuItem::new("Online", Action::SetStatus(Status::Online)),
+                        MenuItem::new("Idle", Action::SetStatus(Status::Idle)),
+                        MenuItem::new("Do Not Disturb", Action::SetStatus(Status::Dnd)),
+                        MenuItem::new("Invisible", Action::SetStatus(Status::Offline)),
+                        MenuItem::new("Settings", Action::OpenSettings),
+                    ],
+                });
+            }
+            Action::OpenEmojiPicker(message) => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::EmojiPicker {
+                    position: self.last_mouse,
+                    message,
+                });
+            }
+            Action::MessageMenu(message) => {
+                let items = self.message_menu(message);
+                if !items.is_empty() {
+                    close_overlay = false;
+                    self.overlay = Some(Overlay::Menu {
+                        position: self.last_mouse,
+                        items,
+                    });
+                }
+            }
+            Action::JumpToIn { channel, message } => {
+                if self.selected_channel == Some(channel) {
+                    self.jump_to(message, cx);
+                } else if self.store.channel(channel).is_some() {
+                    self.select_channel(channel, cx);
+                    self.jump_target = Some(message);
+                }
+            }
+            Action::InsertCustomEmoji(emoji) => {
+                let name = emoji.name.clone().unwrap_or_default();
+                let label = format!(":{name}:");
+                let prefix = if emoji.animated { "a" } else { "" };
+                let raw = format!("<{prefix}:{name}:{}>", emoji.id.unwrap_or(Id(0)));
+                self.replacements.push((label.clone(), raw));
+                self.insert_into_composer(&format!("{label} "), window, cx);
+            }
+            Action::AskLogOut => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Confirm {
+                    text: "Log out of this account?".into(),
+                    confirm_label: "Log Out".into(),
+                    action: Action::LogOut,
+                });
+            }
+        }
+        if close_overlay {
+            self.overlay = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        self.overlay = None;
+        cx.notify();
+    }
+
+    pub(crate) fn open_menu(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        self.overlay = Some(Overlay::Menu {
+            position: self.last_mouse,
+            items,
+        });
+        cx.notify();
+    }
+
+    fn message_menu(&self, message: Id) -> Vec<MenuItem> {
+        let Some(row) = self.rows.iter().find(|row| row.id == message) else {
+            return Vec::new();
+        };
+        if row.state != rows::SendState::Sent {
+            return Vec::new();
+        }
+        let channel = self.selected_channel.unwrap_or(Id(0));
+        let can_manage = self
+            .store
+            .permissions(channel)
+            .contains(rustcord_proto::model::Permissions::MANAGE_MESSAGES);
+        let private = self.selected_guild.is_none();
+        let mut items = vec![MenuItem::new("Reply", Action::Reply(message))];
+        if row.own {
+            items.push(MenuItem::new("Edit message", Action::Edit(message)));
+        }
+        items.push(MenuItem::new(
+            "Copy text",
+            Action::CopyText(row.raw.clone()),
+        ));
+        if can_manage || private {
+            items.push(MenuItem::new(
+                if row.pinned {
+                    "Unpin message"
+                } else {
+                    "Pin message"
+                },
+                Action::Pin {
+                    message,
+                    pinned: !row.pinned,
+                },
+            ));
+        }
+        items.push(MenuItem::new("Mark unread", Action::MarkUnread(message)));
+        let guild = self
+            .selected_guild
+            .map_or("@me".to_owned(), |id| id.to_string());
+        items.push(MenuItem::new(
+            "Copy message link",
+            Action::CopyText(
+                format!("https://discord.com/channels/{guild}/{channel}/{message}").into(),
+            ),
+        ));
+        items.push(MenuItem::new(
+            "Copy message ID",
+            Action::CopyText(message.to_string().into()),
+        ));
+        if row.own || (can_manage && !private) {
+            items.push(MenuItem::new("Delete message", Action::AskDelete(message)).danger());
+        }
+        items
+    }
+
+    fn channel_menu(&self, channel: &Channel) -> Vec<MenuItem> {
+        let muted = self.store.is_muted(channel.id);
+        let mut items = Vec::new();
+        if let Some(last) = channel
+            .last_message_id
+            .filter(|_| self.store.is_unread(channel.id))
+        {
+            let _ = last;
+            items.push(MenuItem::new(
+                "Mark as read",
+                Action::SelectChannel(channel.id),
+            ));
+        }
+        items.push(MenuItem::new(
+            if muted {
+                "Unmute channel"
+            } else {
+                "Mute channel"
+            },
+            Action::SetMuted {
+                guild: channel.guild_id,
+                channel: Some(channel.id),
+                muted: !muted,
+            },
+        ));
+        items.push(MenuItem::new(
+            "Copy channel ID",
+            Action::CopyText(channel.id.to_string().into()),
+        ));
+        items
+    }
+
+    fn guild_menu(&self, guild: Id) -> Vec<MenuItem> {
+        let muted = self.store.guild_is_muted(guild);
+        vec![
+            MenuItem::new("Mark as read", Action::MarkGuildRead(guild)),
+            MenuItem::new(
+                if muted {
+                    "Unmute server"
+                } else {
+                    "Mute server"
+                },
+                Action::SetMuted {
+                    guild: Some(guild),
+                    channel: None,
+                    muted: !muted,
+                },
+            ),
+            MenuItem::new("Copy server ID", Action::CopyText(guild.to_string().into())),
+            MenuItem::new("Leave server", Action::AskLeaveGuild(guild)).danger(),
+        ]
+    }
+
+    /// Handles a key before the focused input sees it. Returns whether the
+    /// key was used up.
+    fn intercept_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.logged_in() {
+            return false;
+        }
+        let modifiers = keystroke.modifiers;
+        let command = modifiers.platform || modifiers.control;
+        let plain = !command && !modifiers.alt && !modifiers.shift;
+        let composing = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let suggesting =
+            composing && plain && !self.suggestions.is_empty() && self.overlay.is_none();
+        match keystroke.key.as_str() {
+            "escape" => {
+                if self.overlay.take().is_some() {
+                    self.focus_composer(window, cx);
+                } else if !self.suggestions.is_empty() {
+                    self.suggestions.clear();
+                } else if self.editing.is_some() || self.reply_to.is_some() {
+                    self.run(Action::CancelCompose, window, cx);
+                } else if self.panel.take().is_some() {
+                } else if let Some(channel) = self.selected_channel {
+                    // Like the official client: Escape marks the channel read
+                    // and returns to the newest message.
+                    if self.store.is_at_latest(channel) {
+                        self.list.scroll_to_end();
+                        self.mark_selected_read();
+                    }
+                }
+            }
+            "k" if command => self.open_switcher(window, cx),
+            "f" if command => self.run(Action::ShowSearch, window, cx),
+            "tab" | "enter" if suggesting => {
+                self.pick_suggestion(self.suggestion_selected, window, cx)
+            }
+            "up" if suggesting => {
+                self.suggestion_selected = self
+                    .suggestion_selected
+                    .checked_sub(1)
+                    .unwrap_or(self.suggestions.len() - 1);
+            }
+            "down" if suggesting => {
+                self.suggestion_selected = (self.suggestion_selected + 1) % self.suggestions.len();
+            }
+            "up" if composing
+                && plain
+                && self.editing.is_none()
+                && self.composer_text(cx).is_empty() =>
+            {
+                let last_own = self
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|row| row.own && row.state == rows::SendState::Sent)
+                    .map(|row| row.id);
+                match last_own {
+                    Some(message) => self.start_edit(message, window, cx),
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_channel.is_some() && self.view == MainView::Chat {
+            self.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+}
+
+pub(crate) fn is_text(kind: ChannelKind) -> bool {
+    matches!(
+        kind,
+        ChannelKind::GuildText
+            | ChannelKind::GuildAnnouncement
+            | ChannelKind::Dm
+            | ChannelKind::GroupDm
+            | ChannelKind::PublicThread
+            | ChannelKind::PrivateThread
+            | ChannelKind::AnnouncementThread
+    ) || kind.is_voice()
+}
+
+pub(crate) fn dm_name(channel: &Channel) -> String {
+    if let Some(name) = channel.name.as_deref().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    let names: Vec<&str> = channel
+        .recipients
+        .iter()
+        .map(|user| user.display_name())
+        .collect();
+    if names.is_empty() {
+        "Direct message".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.logged_in() {
+            return self.render_login(cx);
+        }
+        let main: AnyElement = match self.view {
+            MainView::Chat => self.render_chat(window, cx),
+            MainView::Friends(tab) => self.render_friends(tab, cx),
+        };
+        div()
+            .id("rustcord")
+            .size_full()
+            .flex()
+            .relative()
+            .track_focus(&self.focus)
+            .text_color(theme::text())
+            .bg(theme::bg_chat())
+            .on_mouse_move(cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, _| {
+                this.last_mouse = event.position;
+            }))
+            .child(self.render_guild_bar(cx))
+            .child(self.render_channel_column(cx))
+            .child(main)
+            .children(self.render_overlay(window, cx))
+            .into_any_element()
+    }
+}

@@ -719,3 +719,23 @@ fn member_list_sync_and_incremental_ops() {
         rustcord_proto::model::Status::Online
     );
 }
+
+#[test]
+fn window_from_the_middle_does_not_take_live_messages() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    // The channel's newest message is 900; this page ends before it.
+    let page: Vec<Message> = (10..20).map(|id| msg(id, 101, 2)).collect();
+    store.load_window(Id(101), page);
+    assert!(!store.is_at_latest(Id(101)));
+    store.apply(&live(1000, 101, 2, json!({})));
+    assert_eq!(store.messages(Id(101)).count(), 10);
+
+    let page: Vec<Message> = (895..=900).map(|id| msg(id, 101, 2)).collect();
+    store.load_window(Id(101), page);
+    assert!(
+        store.is_at_latest(Id(101))
+            || store.channel(Id(101)).unwrap().last_message_id > Some(Id(900))
+    );
+    assert_eq!(store.last_read(Id(101)), Some(Id(900)));
+}

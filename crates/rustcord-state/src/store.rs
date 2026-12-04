@@ -430,6 +430,11 @@ impl Store {
         }
     }
 
+    /// The newest message the user has read in a channel.
+    pub fn last_read(&self, channel: Id) -> Option<Id> {
+        self.read.get(&channel).and_then(|marker| marker.last_read)
+    }
+
     pub fn mention_count(&self, channel: Id) -> u32 {
         self.read.get(&channel).map_or(0, |marker| marker.mentions)
     }
@@ -463,6 +468,19 @@ impl Store {
         }
         self.buffers
             .insert(channel, MessageBuffer::latest(messages));
+        vec![Change::MessagesChanged(channel)]
+    }
+
+    /// Opens a channel on a page from the middle of its history, as when
+    /// jumping to an old message. Live messages are not appended to it.
+    pub fn load_window(&mut self, channel: Id, messages: Vec<Message>) -> Vec<Change> {
+        if !self.channels.contains_key(&channel) {
+            return Vec::new();
+        }
+        let newest = messages.iter().map(|m| m.id).max();
+        let at_latest = newest >= self.channels.get(&channel).and_then(|c| c.last_message_id);
+        self.buffers
+            .insert(channel, MessageBuffer::window(messages, at_latest));
         vec![Change::MessagesChanged(channel)]
     }
 

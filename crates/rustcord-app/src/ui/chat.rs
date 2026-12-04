@@ -1,0 +1,982 @@
+//! The conversation: header, message list, typing line and composer.
+
+use std::ops::Range;
+use std::time::Instant;
+
+use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Context, Div, FontWeight, Hsla, InteractiveText, MouseButton, SharedString, Window,
+    div, list, px,
+};
+use rustcord_proto::Id;
+use rustcord_proto::gateway::conn::ConnStatus;
+use rustcord_proto::model::ChannelKind;
+
+use super::rows::{EmbedCard, Media, Row, SendState};
+use super::widgets::{Handle, act, avatar, icon, icon_button, menu, picture, placeholder, styled};
+use super::{Action, AppView, dm_name};
+use crate::icons::Icon;
+use crate::rich::{Click, RichText};
+use crate::theme;
+
+/// Width of the column holding avatars, left of the message text.
+const GUTTER: f32 = 56.0;
+
+impl AppView {
+    pub(super) fn render_chat(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handle = cx.weak_entity();
+        let Some(channel_id) = self.selected_channel else {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(theme::bg_chat())
+                .child(placeholder(if self.selected_guild.is_some() {
+                    "There are no text channels you can read in this server."
+                } else {
+                    "Pick a conversation to start reading."
+                }))
+                .into_any_element();
+        };
+
+        let body: AnyElement = if self.rows.is_empty() {
+            placeholder(if self.loading_channel {
+                "Loading messages…"
+            } else {
+                "No messages here yet. Say hello!"
+            })
+        } else {
+            list(
+                self.list.clone(),
+                cx.processor(|this, ix: usize, _window, cx| this.render_row(ix, cx)),
+            )
+            .size_full()
+            .into_any_element()
+        };
+
+        let banner: Option<(SharedString, gpui_kit::Rgba)> = match (&self.notice, self.status) {
+            (Some(notice), _) => Some((notice.clone(), theme::danger())),
+            (None, Some(ConnStatus::Reconnecting { attempt })) => Some((
+                format!("Connection lost. Reconnecting (attempt {attempt})…").into(),
+                theme::warning(),
+            )),
+            (None, Some(ConnStatus::Connecting)) => Some(("Connecting…".into(), theme::warning())),
+            _ => None,
+        };
+        let viewing_old = !self.store.is_at_latest(channel_id) && !self.loading_channel;
+
+        let conversation = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(banner.map(|(text, color)| {
+                div()
+                    .id("banner")
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .text_color(theme::bg_darkest())
+                    .bg(color)
+                    .cursor_pointer()
+                    .child(text)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    }))
+            }))
+            .children(self.loading_older.then(|| {
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child("Loading older messages…")
+            }))
+            .child(div().flex_1().min_h_0().child(body))
+            .children(viewing_old.then(|| {
+                div()
+                    .id("jump-present")
+                    .flex_shrink_0()
+                    .mx_4()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .justify_between()
+                    .rounded_t_md()
+                    .bg(theme::bg_selected())
+                    .text_sm()
+                    .cursor_pointer()
+                    .child("You are viewing older messages")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Jump to present"),
+                    )
+                    .on_click(act(&handle, Action::JumpToPresent))
+            }))
+            .child(self.render_composer(channel_id, &handle))
+            .child(self.render_typing(channel_id));
+
+        let header = self.render_header(channel_id, &handle);
+        let panel = self.render_side_panel(&handle, cx);
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_chat())
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(conversation)
+                    .children(panel),
+            )
+            .into_any_element()
+    }
+
+    fn render_header(&mut self, channel_id: Id, handle: &Handle) -> AnyElement {
+        let channel = self.store.channel(channel_id);
+        let private = channel.is_some_and(|c| c.kind.is_private());
+        let (shape, title): (Icon, SharedString) = match channel {
+            Some(c) if private => (Icon::At, dm_name(c).into()),
+            Some(c) => (
+                match c.kind {
+                    ChannelKind::GuildAnnouncement => Icon::Megaphone,
+                    kind if kind.is_voice() => Icon::Volume,
+                    kind if kind.is_thread() => Icon::Thread,
+                    _ => Icon::Hash,
+                },
+                c.name
+                    .clone()
+                    .unwrap_or_else(|| "channel".to_owned())
+                    .into(),
+            ),
+            None => (Icon::Hash, "channel".into()),
+        };
+        let topic: SharedString = channel
+            .and_then(|c| c.topic.as_deref())
+            .and_then(|topic| topic.lines().next())
+            .unwrap_or_default()
+            .to_owned()
+            .into();
+        let has_members = self.selected_guild.is_some()
+            || channel.is_some_and(|c| c.kind == ChannelKind::GroupDm);
+
+        div()
+            .h(px(48.0))
+            .flex_shrink_0()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme::bg_darkest())
+            .child(icon(shape, 22.0, theme::text_muted()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(320.0))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_bright())
+                    .child(title),
+            )
+            .children(
+                (!topic.is_empty())
+                    .then(|| div().w(px(1.0)).h(px(24.0)).mx_2().bg(theme::divider())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme::text_muted())
+                    .child(topic),
+            )
+            .child(icon_button(
+                "show-pins",
+                Icon::Pin,
+                handle,
+                Action::ShowPins,
+            ))
+            .children(
+                has_members.then(|| {
+                    icon_button("toggle-members", Icon::Users, handle, Action::ToggleMembers)
+                }),
+            )
+            .child(
+                div()
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .child(Input::new(&self.search_input).cleanable(true)),
+            )
+            .into_any_element()
+    }
+
+    fn render_typing(&self, channel_id: Id) -> AnyElement {
+        let me = self.store.me().map(|me| me.id);
+        let names: Vec<&str> = self
+            .store
+            .typing_users(channel_id, Instant::now())
+            .into_iter()
+            .filter(|user| Some(*user) != me)
+            .filter_map(|user| self.store.display_name(self.selected_guild, user))
+            .collect();
+        let text = match names.as_slice() {
+            [] => String::new(),
+            [one] => format!("{one} is typing…"),
+            [one, two] => format!("{one} and {two} are typing…"),
+            [one, two, three] => format!("{one}, {two} and {three} are typing…"),
+            _ => "Several people are typing…".to_owned(),
+        };
+        div()
+            .h(px(22.0))
+            .flex_shrink_0()
+            .px_4()
+            .text_xs()
+            .text_color(theme::text_muted())
+            .truncate()
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_composer(&mut self, channel_id: Id, handle: &Handle) -> AnyElement {
+        if !self.store.can_send(channel_id) {
+            return div()
+                .flex_shrink_0()
+                .mx_4()
+                .px_4()
+                .h(px(44.0))
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .bg(theme::bg_input())
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child("You do not have permission to send messages in this channel.")
+                .into_any_element();
+        }
+
+        let bar = |text: SharedString| {
+            div()
+                .h(px(32.0))
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded_t_lg()
+                .bg(theme::bg_sidebar())
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child(div().truncate().child(text))
+                .child(icon_button(
+                    "cancel-compose",
+                    Icon::Close,
+                    handle,
+                    Action::CancelCompose,
+                ))
+        };
+        let context_bar = if self.editing.is_some() {
+            Some(bar(
+                "Editing message. Press Escape to cancel, Enter to save.".into(),
+            ))
+        } else if let Some(reply) = self.reply_to {
+            let author = self
+                .rows
+                .iter()
+                .find(|row| row.id == reply)
+                .and_then(|row| self.store.display_name(self.selected_guild, row.author_id))
+                .unwrap_or("message");
+            Some(bar(format!("Replying to {author}").into()))
+        } else {
+            None
+        };
+        let has_bar = context_bar.is_some();
+
+        let attachments = (!self.attachments.is_empty()).then(|| {
+            div().px_3().pt_3().flex().flex_wrap().gap_2().children(
+                self.attachments.iter().enumerate().map(|(index, path)| {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    div()
+                        .h(px(32.0))
+                        .pl_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .bg(theme::bg_sidebar())
+                        .text_sm()
+                        .child(icon(Icon::File, 16.0, theme::text_muted()))
+                        .child(div().max_w(px(220.0)).truncate().child(name))
+                        .child(icon_button(
+                            ("remove-attachment", index),
+                            Icon::Close,
+                            handle,
+                            Action::RemoveAttachment(index),
+                        ))
+                }),
+            )
+        });
+
+        let suggestions = (!self.suggestions.is_empty()).then(|| {
+            let items: Vec<(usize, String, SharedString, Option<String>)> = self
+                .suggestions
+                .iter()
+                .enumerate()
+                .map(|(index, s)| (index, s.label.clone(), s.detail.clone(), s.avatar.clone()))
+                .collect();
+            let selected = self.suggestion_selected;
+            let mut popup = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_full()
+                .mb_2()
+                .p_2()
+                .flex()
+                .flex_col()
+                .rounded_lg()
+                .bg(theme::bg_sidebar())
+                .border_1()
+                .border_color(theme::bg_darkest())
+                .occlude();
+            for (index, label, detail, url) in items {
+                let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
+                popup = popup.child(
+                    div()
+                        .id(("suggestion", index))
+                        .h(px(32.0))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(index == selected, |row| row.bg(theme::bg_selected()))
+                        .hover(|style| style.bg(theme::bg_selected()))
+                        .children(image.map(|image| avatar(Some(image), &label, 0, 24.0)))
+                        .child(div().text_color(theme::text_bright()).child(label))
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme::text_muted())
+                                .child(detail),
+                        )
+                        .on_click(act(handle, Action::PickSuggestion(index))),
+                );
+            }
+            popup
+        });
+
+        div()
+            .relative()
+            .flex_shrink_0()
+            .mx_4()
+            .flex()
+            .flex_col()
+            .children(suggestions)
+            .children(context_bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .bg(theme::bg_input())
+                    .when(has_bar, |box_| box_.rounded_b_lg())
+                    .when(!has_bar, |box_| box_.rounded_lg())
+                    .children(attachments)
+                    .child(
+                        div()
+                            .min_h(px(44.0))
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_start()
+                            .gap_1()
+                            .child(div().pt(px(4.0)).child(icon_button(
+                                "attach",
+                                Icon::Paperclip,
+                                handle,
+                                Action::AttachFiles,
+                            )))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Textarea::new(&self.composer)
+                                        .appearance(false)
+                                        .bordered(false),
+                                ),
+                            )
+                            .child(div().pt(px(4.0)).child(icon_button(
+                                "emoji",
+                                Icon::Smile,
+                                handle,
+                                Action::OpenEmojiPicker(None),
+                            ))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One message of the open channel, drawn on demand as the list scrolls.
+    pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.rows.clone();
+        let Some(row) = rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let handle = cx.weak_entity();
+        let highlighted = self.highlighted == Some(row.id);
+        let compact = self.settings.compact;
+        let message =
+            self.render_message(row, ("row", ix).into(), true, compact, highlighted, &handle);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(
+                row.date
+                    .clone()
+                    .map(|date| divider(date, theme::text_muted().into(), theme::divider().into())),
+            )
+            .children(
+                row.new_divider
+                    .then(|| divider("NEW".into(), theme::danger().into(), theme::danger().into())),
+            )
+            .child(message)
+            // Room under the newest message, so it does not touch the composer.
+            .when(ix + 1 == rows.len(), |column| column.pb_4())
+            .into_any_element()
+    }
+
+    /// A message as drawn in the conversation and, without its tools, in the
+    /// pins and search panels.
+    pub(super) fn render_message(
+        &mut self,
+        row: &Row,
+        id: gpui_kit::ElementId,
+        interactive: bool,
+        compact: bool,
+        highlighted: bool,
+        handle: &Handle,
+    ) -> AnyElement {
+        let message = row.id;
+        let sent = row.state == SendState::Sent;
+
+        let gutter = match (&row.header, compact) {
+            (_, true) => div().w(px(16.0)).flex_shrink_0(),
+            (Some(header), false) => {
+                let image = header
+                    .avatar
+                    .as_deref()
+                    .and_then(|url| self.image(url, 80, 80));
+                div().w(px(GUTTER)).flex_shrink_0().pt(px(2.0)).child(
+                    avatar(image, &header.author, row.author_id.0, theme::AVATAR_SIZE)
+                        .id("avatar")
+                        .cursor_pointer()
+                        .on_click(act(handle, Action::ShowOverlayProfile(row.author_id))),
+                )
+            }
+            (None, false) => div()
+                .w(px(GUTTER))
+                .flex_shrink_0()
+                .pt(px(4.0))
+                .text_size(px(10.0))
+                .text_color(theme::text_muted())
+                .invisible()
+                .group_hover("message", |style| style.visible())
+                .child(row.time.clone()),
+        };
+
+        let mut content = div().min_w_0().flex_1().flex().flex_col().gap(px(2.0));
+        if let Some(header) = &row.header {
+            content = content.child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("author")
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(header.color.unwrap_or(theme::text_bright().into()))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .child(header.author.clone())
+                            .on_click(act(handle, Action::ShowOverlayProfile(row.author_id))),
+                    )
+                    .children(header.bot.then(|| {
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(theme::accent())
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_bright())
+                            .child("APP")
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_muted())
+                            .child(header.time.clone()),
+                    ),
+            );
+        }
+        if !row.body.text.is_empty() {
+            let body = rich_text("body", &row.body, message, handle);
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_1()
+                    .when(row.system, |body| body.text_color(theme::text_muted()))
+                    .when(row.state == SendState::Sending, |body| body.opacity(0.5))
+                    .when(row.state == SendState::Failed, |body| {
+                        body.text_color(theme::danger())
+                    })
+                    .child(div().min_w_0().child(body))
+                    .children(row.edited.then(|| {
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme::text_muted())
+                            .child("(edited)")
+                    })),
+            );
+        }
+        if row.state == SendState::Failed {
+            let nonce = self.pending_nonce(message);
+            content = content.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child("This message could not be sent.")
+                    .children(
+                        nonce
+                            .clone()
+                            .map(|nonce| link("retry", "Retry", handle, Action::Retry(nonce))),
+                    )
+                    .children(
+                        nonce
+                            .map(|nonce| link("discard", "Delete", handle, Action::Discard(nonce))),
+                    ),
+            );
+        }
+        for (index, media) in row.media.iter().enumerate() {
+            content = content.child(self.render_media(("media", index).into(), media, handle));
+        }
+        for (index, file) in row.files.iter().enumerate() {
+            content = content.child(
+                div()
+                    .id(("file", index))
+                    .w(px(400.0))
+                    .max_w_full()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_md()
+                    .bg(theme::bg_sidebar())
+                    .border_1()
+                    .border_color(theme::bg_darkest())
+                    .cursor_pointer()
+                    .child(icon(Icon::File, 28.0, theme::text_muted()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(theme::link())
+                                    .child(file.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::text_muted())
+                                    .child(file.size.clone()),
+                            ),
+                    )
+                    .child(icon(Icon::Download, 20.0, theme::text_muted()))
+                    .on_click(act(handle, Action::OpenUrl(file.url.clone()))),
+            );
+        }
+        for (index, embed) in row.embeds.iter().enumerate() {
+            content = content.child(self.render_embed(index, embed, message, handle));
+        }
+        if !row.reactions.is_empty() {
+            let mut chips = div().pt(px(2.0)).flex().flex_wrap().gap_1();
+            for (index, chip) in row.reactions.iter().enumerate() {
+                let image = chip
+                    .image
+                    .as_deref()
+                    .and_then(|url| self.image(url, 32, 32));
+                chips = chips.child(
+                    div()
+                        .id(("reaction", index))
+                        .h(px(24.0))
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .border_1()
+                        .cursor_pointer()
+                        .text_sm()
+                        .when(chip.me, |c| {
+                            c.bg(theme::mention_bg()).border_color(theme::accent())
+                        })
+                        .when(!chip.me, |c| {
+                            c.bg(theme::bg_sidebar()).border_color(theme::bg_sidebar())
+                        })
+                        .hover(|style| style.border_color(theme::text_muted()))
+                        .child(match image {
+                            Some(image) => picture(Some(image), 16.0, 16.0).into_any_element(),
+                            None => div().child(chip.label.clone()).into_any_element(),
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if chip.me {
+                                    theme::mention_text()
+                                } else {
+                                    theme::text_muted()
+                                })
+                                .child(chip.count.to_string()),
+                        )
+                        .when(interactive, |c| {
+                            c.on_click(act(
+                                handle,
+                                Action::React {
+                                    message,
+                                    emoji: chip.emoji.clone(),
+                                    add: !chip.me,
+                                },
+                            ))
+                        }),
+                );
+            }
+            content = content.child(chips);
+        }
+
+        let toolbar =
+            (interactive && sent).then(|| {
+                div()
+                    .absolute()
+                    .top(px(-14.0))
+                    .right_4()
+                    .p(px(2.0))
+                    .flex()
+                    .rounded_md()
+                    .bg(theme::bg_sidebar())
+                    .border_1()
+                    .border_color(theme::bg_darkest())
+                    .invisible()
+                    .group_hover("message", |style| style.visible())
+                    .child(icon_button(
+                        "tool-react",
+                        Icon::Smile,
+                        handle,
+                        Action::OpenEmojiPicker(Some(message)),
+                    ))
+                    .child(icon_button(
+                        "tool-reply",
+                        Icon::Reply,
+                        handle,
+                        Action::Reply(message),
+                    ))
+                    .children(row.own.then(|| {
+                        icon_button("tool-edit", Icon::Edit, handle, Action::Edit(message))
+                    }))
+                    .child(icon_button(
+                        "tool-more",
+                        Icon::More,
+                        handle,
+                        Action::MessageMenu(message),
+                    ))
+            });
+
+        let reply = row.reply.as_ref().map(|reply| {
+            div()
+                .id("reply")
+                .pl(px(if compact { 16.0 } else { GUTTER }))
+                .pr_4()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_sm()
+                .text_color(theme::text_muted())
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme::text_bright()))
+                .child(icon(Icon::Reply, 14.0, theme::text_muted()))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(reply.color.unwrap_or(theme::text().into()))
+                        .child(reply.author.clone()),
+                )
+                .child(div().min_w_0().truncate().child(reply.text.clone()))
+                .on_click(act(handle, Action::JumpTo(reply.message)))
+        });
+
+        let background: Option<Hsla> = if highlighted {
+            Some(theme::mention_bg().into())
+        } else if row.mentioned {
+            Some(theme::bg_mentioned().into())
+        } else {
+            None
+        };
+
+        div()
+            .id(id)
+            .group("message")
+            .relative()
+            .w_full()
+            .pl_4()
+            .pr_4()
+            .when(row.header.is_some() || row.system, |row| {
+                row.mt(px(if compact { 6.0 } else { 14.0 }))
+            })
+            .py(px(2.0))
+            .flex()
+            .flex_col()
+            .when_some(background, |row, color| row.bg(color))
+            .when(background.is_none(), |row| {
+                row.hover(|style| style.bg(theme::bg_message_hover()))
+            })
+            .when(row.mentioned, |row| {
+                row.border_l_2().border_color(theme::warning())
+            })
+            .children(reply)
+            .child(div().flex().child(gutter).child(content))
+            .children(toolbar)
+            .when(interactive && sent, |row| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    menu(handle, move |this| this.message_menu(message)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_media(
+        &mut self,
+        id: gpui_kit::ElementId,
+        media: &Media,
+        handle: &Handle,
+    ) -> AnyElement {
+        let image = self.image(
+            &media.preview,
+            media.width as u32 * 2,
+            media.height as u32 * 2,
+        );
+        picture(image, media.width, media.height)
+            .id(id)
+            .cursor_pointer()
+            .on_click(act(
+                handle,
+                Action::ViewImage {
+                    url: media.full.clone(),
+                    width: media.source_width,
+                    height: media.source_height,
+                },
+            ))
+            .into_any_element()
+    }
+
+    fn render_embed(
+        &mut self,
+        index: usize,
+        embed: &EmbedCard,
+        message: Id,
+        handle: &Handle,
+    ) -> AnyElement {
+        let mut text = div().min_w_0().flex_1().flex().flex_col().gap_1();
+        if let Some(provider) = &embed.provider {
+            text = text.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(provider.clone()),
+            );
+        }
+        if let Some(author) = &embed.author {
+            text = text.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_bright())
+                    .child(author.clone()),
+            );
+        }
+        if let Some(title) = &embed.title {
+            let title_box = div().font_weight(FontWeight::SEMIBOLD).child(title.clone());
+            text = text.child(match &embed.url {
+                Some(url) => title_box
+                    .id("embed-title")
+                    .text_color(theme::link())
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(act(handle, Action::OpenUrl(url.clone())))
+                    .into_any_element(),
+                None => title_box
+                    .text_color(theme::text_bright())
+                    .into_any_element(),
+            });
+        }
+        if let Some(description) = &embed.description {
+            text = text.child(div().text_sm().child(rich_text(
+                "embed-text",
+                description,
+                message,
+                handle,
+            )));
+        }
+        if !embed.fields.is_empty() {
+            let mut fields = div().flex().flex_wrap().gap_2();
+            for (name, value, inline) in &embed.fields {
+                fields = fields.child(
+                    div()
+                        .when(*inline, |field| field.w(px(150.0)))
+                        .when(!*inline, |field| field.w_full())
+                        .flex()
+                        .flex_col()
+                        .text_sm()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_bright())
+                                .child(name.clone()),
+                        )
+                        .child(div().child(value.clone())),
+                );
+            }
+            text = text.child(fields);
+        }
+        let image = embed
+            .image
+            .as_ref()
+            .map(|media| self.render_media("embed-image".into(), media, handle));
+        let thumbnail = embed
+            .thumbnail
+            .as_ref()
+            .map(|media| self.render_media("embed-thumb".into(), media, handle));
+        text = text.children(image);
+        if let Some(footer) = &embed.footer {
+            text = text.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(footer.clone()),
+            );
+        }
+
+        div()
+            .id(("embed", index))
+            .max_w(px(520.0))
+            .p_3()
+            .flex()
+            .gap_3()
+            .rounded_md()
+            .bg(theme::bg_sidebar())
+            .border_l_4()
+            .border_color(embed.color.unwrap_or(theme::bg_darkest().into()))
+            .child(text)
+            .children(thumbnail)
+            .into_any_element()
+    }
+
+    /// The nonce of the unsent message behind a pending row.
+    fn pending_nonce(&self, row: Id) -> Option<String> {
+        let channel = self.selected_channel?;
+        let index = usize::try_from(u64::MAX - row.0).ok()?;
+        self.pending
+            .iter()
+            .filter(|pending| pending.channel == channel)
+            .nth(index)
+            .map(|pending| pending.nonce.clone())
+    }
+}
+
+/// Message text whose links, mentions and spoilers react to clicks.
+fn rich_text(id: &'static str, text: &RichText, message: Id, handle: &Handle) -> AnyElement {
+    if text.clicks.is_empty() {
+        return styled(text).into_any_element();
+    }
+    let ranges: Vec<Range<usize>> = text.clicks.iter().map(|(range, _)| range.clone()).collect();
+    let clicks: Vec<Click> = text.clicks.iter().map(|(_, click)| click.clone()).collect();
+    let handle = handle.clone();
+    InteractiveText::new(id, styled(text))
+        .on_click(ranges, move |index, window, cx| {
+            let Some(click) = clicks.get(index) else {
+                return;
+            };
+            let action = match click {
+                Click::Url(url) => Action::OpenUrl(url.clone()),
+                Click::User(user) => Action::ShowOverlayProfile(*user),
+                Click::Channel(channel) => Action::SelectChannel(*channel),
+                Click::Spoiler => Action::RevealSpoilers(message),
+            };
+            let _ = handle.update(cx, |this, cx| this.run(action, window, cx));
+        })
+        .into_any_element()
+}
+
+fn link(
+    id: &'static str,
+    label: &'static str,
+    handle: &Handle,
+    action: Action,
+) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id)
+        .text_color(theme::link())
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .child(label)
+        .on_click(act(handle, action))
+}
+
+/// A horizontal rule with a label, between days and above unread messages.
+fn divider(label: SharedString, text: Hsla, line: Hsla) -> Div {
+    div()
+        .mt_3()
+        .mx_4()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().h(px(1.0)).bg(line))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text)
+                .child(label),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(line))
+}

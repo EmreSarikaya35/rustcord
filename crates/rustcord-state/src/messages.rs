@@ -33,6 +33,12 @@ impl MessageBuffer {
         buffer
     }
 
+    pub(crate) fn window(messages: Vec<Message>, at_latest: bool) -> Self {
+        let mut buffer = Self::latest(messages);
+        buffer.at_latest = at_latest;
+        buffer
+    }
+
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Message> + DoubleEndedIterator {
         self.messages.iter()
     }

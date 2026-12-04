@@ -44,6 +44,30 @@ pub fn mention_text() -> Rgba {
 pub fn danger() -> Rgba {
     rgb(0xf23f43)
 }
+pub fn online() -> Rgba {
+    rgb(0x23a55a)
+}
+pub fn offline() -> Rgba {
+    rgb(0x80848e)
+}
+pub fn bg_floating() -> Rgba {
+    rgb(0x111214)
+}
+pub fn bg_input() -> Rgba {
+    rgb(0x383a40)
+}
+pub fn bg_mentioned() -> Rgba {
+    rgb(0x444037)
+}
+pub fn divider() -> Rgba {
+    rgb(0x3f4147)
+}
+pub fn bg_user_panel() -> Rgba {
+    rgb(0x232428)
+}
+pub fn bg_message_hover() -> Rgba {
+    rgb(0x2e3035)
+}
 pub fn warning() -> Rgba {
     rgb(0xf0b232)
 }
@@ -61,3 +85,4 @@ pub fn avatar_color(seed: u64) -> Rgba {
 pub const GUILD_BAR_WIDTH: f32 = 72.0;
 pub const CHANNEL_LIST_WIDTH: f32 = 240.0;
 pub const AVATAR_SIZE: f32 = 40.0;
+pub const SIDE_PANEL_WIDTH: f32 = 240.0;
