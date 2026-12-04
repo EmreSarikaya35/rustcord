@@ -1,0 +1,663 @@
+//! The made-up account, servers and conversations the mock server serves.
+
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+pub const TOKEN: &str = "mock-token";
+pub const ME: &str = "1";
+
+const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
+
+const NAMES: [(&str, &str); 11] = [
+    ("2", "Ada"),
+    ("3", "Linus"),
+    ("4", "Grace"),
+    ("5", "Dennis"),
+    ("6", "Barbara"),
+    ("7", "Ken"),
+    ("8", "Margaret"),
+    ("9", "Bjarne"),
+    ("10", "Guido"),
+    ("11", "Anders"),
+    ("12", "Yukihiro"),
+];
+
+const LINES: [&str; 12] = [
+    "Has anyone tried the new borrow checker diagnostics?",
+    "I think the **trait solver** rewrite fixes that.",
+    "`cargo build --release` takes forever on my laptop 😅",
+    "Look at this: https://doc.rust-lang.org/book/",
+    "> zero-cost abstractions\nstill my favorite phrase",
+    "```rust\nfn main() {\n    println!(\"hello\");\n}\n```",
+    "lol",
+    "Can someone review my PR when they have a minute?",
+    "||spoiler: it was a lifetime issue||",
+    "Shipping it on Friday, what could go wrong",
+    "~~never mind~~ found it, the cache was stale",
+    "Anyone up for voice later tonight?",
+];
+
+pub struct World {
+    base: String,
+    counter: u64,
+    /// Messages per channel, oldest first.
+    messages: HashMap<String, Vec<Value>>,
+    dms: Vec<Value>,
+    settings: HashMap<String, Value>,
+}
+
+fn user(id: &str) -> Value {
+    if id == ME {
+        return json!({"id": ME, "username": "meyus", "global_name": "Meyus", "avatar": "me", "discriminator": "0"});
+    }
+    let name = NAMES
+        .iter()
+        .find(|(uid, _)| *uid == id)
+        .map_or("Someone", |(_, name)| name);
+    // Odd users have no avatar so the fallback initials are exercised too.
+    let avatar = if id.parse::<u64>().unwrap_or(0) % 2 == 0 {
+        json!(format!("a{id}"))
+    } else {
+        Value::Null
+    };
+    json!({"id": id, "username": name.to_lowercase(), "global_name": name, "avatar": avatar, "discriminator": "0",
+        "bot": id == "12"})
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn timestamp(ms: u64) -> String {
+    // ISO 8601 in UTC without pulling in a date library.
+    let secs = ms / 1000;
+    let days = secs / 86_400;
+    let (mut year, mut rest) = (1970u64, days);
+    loop {
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let len = if leap { 366 } else { 365 };
+        if rest < len {
+            break;
+        }
+        rest -= len;
+        year += 1;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0;
+    while rest >= months[month] {
+        rest -= months[month];
+        month += 1;
+    }
+    format!(
+        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}000+00:00",
+        month + 1,
+        rest + 1,
+        secs % 86_400 / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        ms % 1000
+    )
+}
+
+impl World {
+    pub fn new(base: &str) -> Self {
+        let mut world = Self {
+            base: base.to_owned(),
+            counter: 0,
+            messages: HashMap::new(),
+            dms: vec![
+                json!({"id": "50", "type": 1, "recipient_ids": ["2"], "last_message_id": null}),
+                json!({"id": "51", "type": 1, "recipient_ids": ["3"], "last_message_id": null}),
+                json!({"id": "52", "type": 3, "name": "Weekend plans", "recipient_ids": ["4", "5", "6"],
+                    "owner_id": ME, "last_message_id": null}),
+            ],
+            settings: HashMap::new(),
+        };
+        world.settings.insert(
+            "200".into(),
+            json!({"guild_id": "200", "muted": false, "message_notifications": 1, "suppress_everyone": false,
+                "suppress_roles": false, "channel_overrides": [{"channel_id": "203", "muted": true}], "version": 1}),
+        );
+        // History: one message every few minutes going back from now.
+        let now = now_ms();
+        for (channel, count) in [
+            ("101", 400),
+            ("102", 30),
+            ("106", 8),
+            ("201", 60),
+            ("50", 45),
+            ("51", 3),
+            ("52", 12),
+        ] {
+            for index in 0..count {
+                let age = (count - index) as u64;
+                // Bursts of messages a few seconds apart, then a longer gap.
+                let ms = now - age * 240_000 + (index as u64 % 3) * 20_000;
+                let pool: Vec<&str> = match channel {
+                    "50" => vec!["2", ME],
+                    "51" => vec!["3"],
+                    "52" => vec!["4", "5", "6", ME],
+                    _ => vec!["2", "3", "4", "5", "6", "7", "8", ME],
+                };
+                let author = pool[(index / 3) % pool.len()];
+                let content = LINES[(index * 7 + channel.len()) % LINES.len()];
+                let mut message = world.message_at(channel, author, content, ms);
+                world.decorate(&mut message, index, count);
+                world
+                    .messages
+                    .entry(channel.into())
+                    .or_default()
+                    .push(message);
+            }
+        }
+        world
+    }
+
+    fn snowflake(&mut self, ms: u64) -> String {
+        self.counter = (self.counter + 1) % 4096;
+        (((ms - DISCORD_EPOCH_MS) << 22) | self.counter).to_string()
+    }
+
+    fn guild_of(channel: &str) -> Option<&'static str> {
+        match channel.parse::<u64>().unwrap_or(0) {
+            100..200 => Some("100"),
+            200..300 => Some("200"),
+            _ => None,
+        }
+    }
+
+    fn message_at(&mut self, channel: &str, author: &str, content: &str, ms: u64) -> Value {
+        let mut message = json!({
+            "id": self.snowflake(ms), "channel_id": channel, "author": user(author), "content": content,
+            "timestamp": timestamp(ms), "edited_timestamp": null, "type": 0, "mentions": [], "mention_roles": [],
+            "mention_everyone": false, "attachments": [], "embeds": [], "pinned": false, "flags": 0, "tts": false
+        });
+        if let Some(guild) = Self::guild_of(channel) {
+            message["guild_id"] = json!(guild);
+            message["member"] = self.member(author);
+            message["member"]
+                .as_object_mut()
+                .map(|m| m.remove("user_id"));
+        }
+        message
+    }
+
+    /// Sprinkles the richer message features over the generated history.
+    fn decorate(&self, message: &mut Value, index: usize, count: usize) {
+        let from_end = count - index;
+        let base = &self.base;
+        match from_end {
+            4 => {
+                message["content"] = json!("Here is the screenshot from last night");
+                message["attachments"] = json!([{
+                    "id": "9001", "filename": "screenshot.png", "size": 482_113, "content_type": "image/png",
+                    "url": format!("{base}/cdn/attachments/9001/screenshot.png"),
+                    "proxy_url": format!("{base}/cdn/attachments/9001/screenshot.png"), "width": 800, "height": 600
+                }]);
+                message["reactions"] = json!([
+                    {"count": 3, "me": true, "emoji": {"id": null, "name": "🔥"}},
+                    {"count": 1, "me": false, "emoji": {"id": null, "name": "👀"}}
+                ]);
+            }
+            7 => {
+                message["content"] = json!("the design doc is attached");
+                message["attachments"] = json!([{
+                    "id": "9002", "filename": "design-notes.pdf", "size": 1_240_000, "content_type": "application/pdf",
+                    "url": format!("{base}/cdn/attachments/9002/design-notes.pdf")
+                }]);
+            }
+            9 => {
+                message["content"] = json!("https://github.com/rust-lang/rust");
+                message["embeds"] = json!([{
+                    "type": "article", "url": "https://github.com/rust-lang/rust", "color": 0x00de_a584,
+                    "provider": {"name": "GitHub"}, "title": "rust-lang/rust",
+                    "description": "Empowering everyone to build reliable and efficient software.",
+                    "thumbnail": {"url": format!("{base}/cdn/embed/rust.png"),
+                        "proxy_url": format!("{base}/cdn/embed/rust.png"), "width": 128, "height": 128}
+                }]);
+            }
+            11 => {
+                message["content"] =
+                    json!(format!("<@{ME}> can you take a look at <#102>? cc <@&7>"));
+                message["mentions"] = json!([user(ME)]);
+                message["mention_roles"] = json!(["7"]);
+            }
+            13 => {
+                message["edited_timestamp"] = message["timestamp"].clone();
+            }
+            _ => {}
+        }
+    }
+
+    fn member(&self, id: &str) -> Value {
+        let roles: Vec<&str> = match id {
+            ME | "2" => vec!["7"],
+            "3" | "4" => vec!["8"],
+            _ => vec![],
+        };
+        let nick = if id == "3" {
+            json!("Linus (kernel guy)")
+        } else {
+            Value::Null
+        };
+        json!({"user_id": id, "roles": roles, "nick": nick, "joined_at": "2024-01-01T00:00:00+00:00"})
+    }
+
+    fn channels_100(&self) -> Value {
+        let last = |channel: &str| {
+            self.messages
+                .get(channel)
+                .and_then(|m| m.last())
+                .map_or(Value::Null, |m| m["id"].clone())
+        };
+        json!([
+            {"id": "110", "type": 4, "name": "Text channels", "position": 0},
+            {"id": "101", "type": 0, "name": "general", "position": 0, "parent_id": "110",
+                "topic": "Anything Rust. Be kind.", "last_message_id": last("101")},
+            {"id": "102", "type": 0, "name": "help", "position": 1, "parent_id": "110", "last_message_id": last("102")},
+            {"id": "105", "type": 5, "name": "announcements", "position": 2, "parent_id": "110",
+                "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "2048"}]},
+            {"id": "106", "type": 0, "name": "mods-only", "position": 3, "parent_id": "110", "last_message_id": last("106"),
+                "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "1024"},
+                    {"id": "7", "type": 0, "allow": "1024", "deny": "0"}]},
+            {"id": "107", "type": 0, "name": "secret-admin", "position": 4, "parent_id": "110",
+                "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "1024"}]},
+            {"id": "120", "type": 4, "name": "Voice channels", "position": 1},
+            {"id": "121", "type": 2, "name": "Lounge", "position": 0, "parent_id": "120", "bitrate": 64000, "user_limit": 0},
+            {"id": "122", "type": 2, "name": "Pair programming", "position": 1, "parent_id": "120", "user_limit": 2}
+        ])
+    }
+
+    pub fn ready(&self) -> Value {
+        let last = |channel: &str| {
+            self.messages
+                .get(channel)
+                .and_then(|m| m.last())
+                .map_or(Value::Null, |m| m["id"].clone())
+        };
+        let mut users: Vec<Value> = NAMES.iter().map(|(id, _)| user(id)).collect();
+        users.push(user(ME));
+        let mut dms = self.dms.clone();
+        for dm in &mut dms {
+            dm["last_message_id"] = last(dm["id"].as_str().unwrap_or(""));
+        }
+        // Everything is read except #help, one DM and the second server.
+        let read: Vec<Value> = ["101", "106", "50", "52"]
+            .iter()
+            .map(|c| json!({"id": c, "last_message_id": last(c), "mention_count": 0, "flags": 0}))
+            .collect();
+        json!({
+            "v": 9,
+            "session_id": "mock-session",
+            "resume_gateway_url": Value::Null,
+            "user": user(ME),
+            "users": users,
+            "sessions": [{"session_id": "mock-session", "status": "online", "activities": []}],
+            "guilds": [
+                {
+                    "id": "100", "member_count": 12, "large": false, "data_mode": "full", "joined_at": "2024-01-01T00:00:00+00:00",
+                    "properties": {"id": "100", "name": "Rustaceans", "icon": "rusticon", "owner_id": "2"},
+                    "roles": [
+                        {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
+                        {"id": "7", "name": "Moderators", "permissions": "8192", "position": 2, "color": 0x00e6_7e22, "hoist": true},
+                        {"id": "8", "name": "Contributors", "permissions": "0", "position": 1, "color": 0x003b_a55d, "hoist": true}
+                    ],
+                    "emojis": [{"id": "7001", "name": "ferris", "animated": false}, {"id": "7002", "name": "partyferris", "animated": true}],
+                    "channels": self.channels_100(),
+                    "threads": [{"id": "130", "type": 11, "name": "Async traits megathread", "parent_id": "101",
+                        "thread_metadata": {"archived": false, "locked": false}, "last_message_id": null}],
+                    "stickers": [], "stage_instances": [], "guild_scheduled_events": []
+                },
+                {
+                    "id": "200", "member_count": 48213, "large": true, "data_mode": "full", "joined_at": "2025-01-01T00:00:00+00:00",
+                    "properties": {"id": "200", "name": "Gaming Hub", "icon": null, "owner_id": "9"},
+                    "roles": [{"id": "200", "name": "@everyone", "permissions": "1071698660929", "position": 0}],
+                    "emojis": [],
+                    "channels": [
+                        {"id": "201", "type": 0, "name": "lobby", "position": 0, "last_message_id": last("201")},
+                        {"id": "202", "type": 0, "name": "looking-for-group", "position": 1},
+                        {"id": "203", "type": 0, "name": "memes", "position": 2, "last_message_id": "9999999999999999999"},
+                        {"id": "204", "type": 15, "name": "guides", "position": 3},
+                        {"id": "221", "type": 2, "name": "Squad 1", "position": 0}
+                    ],
+                    "threads": []
+                }
+            ],
+            "merged_members": [[self.member(ME)], [json!({"user_id": ME, "roles": []})]],
+            "private_channels": dms,
+            "relationships": [
+                {"id": "2", "type": 1, "user_id": "2", "nickname": null},
+                {"id": "3", "type": 1, "user_id": "3", "nickname": null},
+                {"id": "4", "type": 1, "user_id": "4", "nickname": null},
+                {"id": "10", "type": 3, "user_id": "10", "nickname": null},
+                {"id": "11", "type": 4, "user_id": "11", "nickname": null},
+                {"id": "9", "type": 2, "user_id": "9", "nickname": null}
+            ],
+            "read_state": {"entries": read, "partial": false, "version": 1},
+            "user_guild_settings": {"entries": self.settings.values().cloned().collect::<Vec<_>>(), "partial": false, "version": 1},
+            "user_settings_proto": "",
+            "notes": {},
+            "country_code": "TR"
+        })
+    }
+
+    pub fn ready_supplemental(&self) -> Value {
+        json!({
+            "guilds": [
+                {"id": "100", "voice_states": [
+                    {"user_id": "5", "channel_id": "121", "session_id": "v5", "self_mute": false, "self_deaf": false},
+                    {"user_id": "6", "channel_id": "121", "session_id": "v6", "self_mute": true, "self_deaf": false,
+                        "self_stream": true}
+                ]},
+                {"id": "200", "voice_states": []}
+            ],
+            "merged_members": [[self.member("5"), self.member("6")], []],
+            "merged_presences": {
+                "friends": [
+                    {"user_id": "2", "status": "online", "activities": [{"name": "Visual Studio Code", "type": 0}]},
+                    {"user_id": "3", "status": "idle", "activities": []},
+                    {"user_id": "4", "status": "dnd", "activities": [{"name": "Custom Status", "type": 4, "state": "in a meeting"}]}
+                ],
+                "guilds": [[], []]
+            },
+            "lazy_private_channels": [],
+            "disclose": []
+        })
+    }
+
+    pub fn member_list(&self, guild: &str) -> Value {
+        let entry = |id: &str, status: &str| {
+            let mut member = self.member(id);
+            member["user"] = user(id);
+            member["presence"] = json!({"user": {"id": id}, "status": status, "activities": if id == "2" {
+                json!([{"name": "Visual Studio Code", "type": 0}])
+            } else {
+                json!([])
+            }});
+            json!({"member": member})
+        };
+        let items = if guild == "100" {
+            json!([
+                {"group": {"id": "7", "count": 2}}, entry(ME, "online"), entry("2", "online"),
+                {"group": {"id": "8", "count": 2}}, entry("3", "idle"), entry("4", "dnd"),
+                {"group": {"id": "online", "count": 3}}, entry("5", "online"), entry("6", "online"), entry("12", "online"),
+                {"group": {"id": "offline", "count": 5}}, entry("7", "offline"), entry("8", "offline"),
+                entry("9", "offline"), entry("10", "offline"), entry("11", "offline")
+            ])
+        } else {
+            json!([{"group": {"id": "online", "count": 2}}, entry(ME, "online"), entry("9", "online")])
+        };
+        json!({
+            "guild_id": guild, "id": "everyone", "member_count": if guild == "100" { 12 } else { 48213 },
+            "online_count": if guild == "100" { 7 } else { 2 },
+            "groups": [], "ops": [{"op": "SYNC", "range": [0, 99], "items": items}]
+        })
+    }
+
+    pub fn page(
+        &self,
+        channel: &str,
+        limit: usize,
+        before: Option<u64>,
+        around: Option<u64>,
+    ) -> Value {
+        let Some(all) = self.messages.get(channel) else {
+            return json!([]);
+        };
+        let id = |m: &Value| {
+            m["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let end = match (before, around) {
+            (Some(before), _) => all.partition_point(|m| id(m) < before),
+            (_, Some(around)) => {
+                (all.partition_point(|m| id(m) <= around) + limit / 2).min(all.len())
+            }
+            _ => all.len(),
+        };
+        let start = end.saturating_sub(limit);
+        // The API returns newest first.
+        Value::Array(all[start..end].iter().rev().cloned().collect())
+    }
+
+    pub fn create_message(
+        &mut self,
+        channel: &str,
+        author: &str,
+        content: &str,
+        body: &Value,
+        files: &[(String, usize)],
+    ) -> Value {
+        let mut message = self.message_at(channel, author, content, now_ms());
+        if !body["nonce"].is_null() {
+            message["nonce"] = body["nonce"].clone();
+        }
+        for key in [
+            "mentions",
+            "mention_everyone",
+            "mention_roles",
+            "embeds",
+            "attachments",
+        ] {
+            if !body[key].is_null() {
+                message[key] = body[key].clone();
+            }
+        }
+        if content.contains(&format!("<@{ME}>")) {
+            message["mentions"] = json!([user(ME)]);
+        }
+        if let Some(reference) = body["message_reference"]["message_id"].as_str() {
+            message["type"] = json!(19);
+            message["message_reference"] = json!({"message_id": reference, "channel_id": channel});
+            message["referenced_message"] = self
+                .messages
+                .get(channel)
+                .and_then(|all| all.iter().find(|m| m["id"] == reference))
+                .cloned()
+                .unwrap_or(Value::Null);
+        }
+        if !files.is_empty() {
+            let base = &self.base;
+            let attachments: Vec<Value> = files
+                .iter()
+                .map(|(name, size)| {
+                    let id = self.counter + 9100;
+                    let image = name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg");
+                    let mut attachment = json!({"id": id.to_string(), "filename": name, "size": size,
+                        "url": format!("{base}/cdn/attachments/{id}/{name}"),
+                        "proxy_url": format!("{base}/cdn/attachments/{id}/{name}")});
+                    if image {
+                        attachment["content_type"] = json!("image/png");
+                        attachment["width"] = json!(640);
+                        attachment["height"] = json!(480);
+                    }
+                    attachment
+                })
+                .collect();
+            message["attachments"] = Value::Array(attachments);
+        }
+        self.messages
+            .entry(channel.to_owned())
+            .or_default()
+            .push(message.clone());
+        message
+    }
+
+    fn find(&mut self, channel: &str, message: &str) -> Option<&mut Value> {
+        self.messages
+            .get_mut(channel)?
+            .iter_mut()
+            .find(|m| m["id"] == message)
+    }
+
+    pub fn edit_message(&mut self, channel: &str, message: &str, content: &str) -> Option<Value> {
+        let edited = timestamp(now_ms());
+        let found = self.find(channel, message)?;
+        found["content"] = json!(content);
+        found["edited_timestamp"] = json!(edited);
+        Some(found.clone())
+    }
+
+    pub fn delete_message(&mut self, channel: &str, message: &str) -> bool {
+        let Some(all) = self.messages.get_mut(channel) else {
+            return false;
+        };
+        let before = all.len();
+        all.retain(|m| m["id"] != message);
+        all.len() != before
+    }
+
+    pub fn set_pinned(&mut self, channel: &str, message: &str, pinned: bool) {
+        if let Some(found) = self.find(channel, message) {
+            found["pinned"] = json!(pinned);
+        }
+    }
+
+    pub fn pins(&self, channel: &str) -> Value {
+        let pinned = self
+            .messages
+            .get(channel)
+            .into_iter()
+            .flatten()
+            .filter(|m| m["pinned"] == true);
+        Value::Array(pinned.rev().cloned().collect())
+    }
+
+    pub fn react(&mut self, channel: &str, message: &str, emoji: &Value, add: bool) {
+        let Some(found) = self.find(channel, message) else {
+            return;
+        };
+        if !found["reactions"].is_array() {
+            found["reactions"] = json!([]);
+        }
+        let Some(list) = found["reactions"].as_array_mut() else {
+            return;
+        };
+        let position = list
+            .iter()
+            .position(|r| r["emoji"]["name"] == emoji["name"]);
+        match (position, add) {
+            (Some(index), true) => {
+                list[index]["count"] = json!(list[index]["count"].as_u64().unwrap_or(0) + 1);
+                list[index]["me"] = json!(true);
+            }
+            (None, true) => list.push(json!({"count": 1, "me": true, "emoji": emoji})),
+            (Some(index), false) => {
+                let count = list[index]["count"].as_u64().unwrap_or(1).saturating_sub(1);
+                if count == 0 {
+                    list.remove(index);
+                } else {
+                    list[index]["count"] = json!(count);
+                    list[index]["me"] = json!(false);
+                }
+            }
+            (None, false) => {}
+        }
+    }
+
+    pub fn search(&self, guild: Option<&str>, channel: Option<&str>, query: &str) -> Value {
+        let needle = query.to_lowercase();
+        let mut hits: Vec<Value> = Vec::new();
+        for (id, messages) in &self.messages {
+            let in_scope = match (guild, channel) {
+                (_, Some(channel)) => id == channel,
+                (Some(guild), None) => Self::guild_of(id) == Some(guild),
+                (None, None) => false,
+            };
+            if !in_scope {
+                continue;
+            }
+            for message in messages {
+                let matches = message["content"]
+                    .as_str()
+                    .is_some_and(|c| c.to_lowercase().contains(&needle));
+                if matches && !needle.is_empty() {
+                    let mut hit = message.clone();
+                    hit["hit"] = json!(true);
+                    hits.push(json!([hit]));
+                }
+            }
+        }
+        hits.sort_by_key(|hit| {
+            std::cmp::Reverse(
+                hit[0]["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            )
+        });
+        let total = hits.len();
+        hits.truncate(25);
+        json!({"total_results": total, "messages": hits, "analytics_id": "mock"})
+    }
+
+    pub fn dm_with(&mut self, user_id: &str) -> (Value, bool) {
+        let existing = self
+            .dms
+            .iter()
+            .find(|dm| dm["type"] == 1 && dm["recipient_ids"][0] == user_id);
+        let (mut channel, created) = match existing {
+            Some(dm) => (dm.clone(), false),
+            None => {
+                let dm = json!({"id": (60 + self.dms.len()).to_string(), "type": 1, "recipient_ids": [user_id],
+                    "last_message_id": null});
+                self.dms.push(dm.clone());
+                (dm, true)
+            }
+        };
+        channel["recipients"] = json!([user(user_id)]);
+        (channel, created)
+    }
+
+    pub fn update_settings(&mut self, guild: &str, patch: &Value) -> Value {
+        let key = guild.to_owned();
+        let guild_id = if guild == "@me" {
+            Value::Null
+        } else {
+            json!(guild)
+        };
+        let settings = self.settings.entry(key).or_insert_with(|| {
+            json!({"guild_id": guild_id, "muted": false, "message_notifications": 0, "suppress_everyone": false,
+                "suppress_roles": false, "channel_overrides": [], "version": 1})
+        });
+        if let Some(muted) = patch["muted"].as_bool() {
+            settings["muted"] = json!(muted);
+        }
+        if let Some(level) = patch["message_notifications"].as_u64() {
+            settings["message_notifications"] = json!(level);
+        }
+        if let (Some(overrides), Some(list)) = (
+            patch["channel_overrides"].as_object(),
+            settings["channel_overrides"].as_array_mut(),
+        ) {
+            for (channel, change) in overrides {
+                list.retain(|o| o["channel_id"] != channel.as_str());
+                let mut entry = change.clone();
+                entry["channel_id"] = json!(channel);
+                list.push(entry);
+            }
+        }
+        settings.clone()
+    }
+}

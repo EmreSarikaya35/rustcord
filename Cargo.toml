@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rustcord-proto", "crates/rustcord-state", "crates/rustcord-app"]
+members = ["crates/rustcord-proto", "crates/rustcord-state", "crates/rustcord-app", "crates/rustcord-mock"]
 # The application pulls in the whole UI stack; plain `cargo test` stays fast.
 default-members = ["crates/rustcord-proto", "crates/rustcord-state"]
 

@@ -1,0 +1,532 @@
+//! A fake Discord server: gateway, HTTP API and CDN on one local port.
+//!
+//! It exists so that rustcord can be developed, driven and screenshotted
+//! without touching the real service. Point the app at it with
+//!
+//! ```text
+//! RUSTCORD_API_URL=http://127.0.0.1:4100/api/v9 \
+//! RUSTCORD_GATEWAY_URL=ws://127.0.0.1:4100 \
+//! RUSTCORD_CDN_URL=http://127.0.0.1:4100/cdn rustcord
+//! ```
+//!
+//! and log in with the token `mock-token` (or any email with the password
+//! `mock`). `POST /mock/emit {"t": "...", "d": {...}}` injects a gateway
+//! event, which is how scripted scenarios are driven.
+
+mod world;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, delete, get, patch, post, put};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use world::{ME, TOKEN, World};
+
+#[derive(Clone)]
+struct App {
+    world: Arc<Mutex<World>>,
+    events: broadcast::Sender<(String, Value)>,
+}
+
+impl App {
+    fn emit(&self, name: &str, d: Value) {
+        let _ = self.events.send((name.to_owned(), d));
+    }
+
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.world
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+type Params = Query<HashMap<String, String>>;
+
+#[tokio::main]
+async fn main() {
+    let port: u16 = std::env::args()
+        .nth(1)
+        .and_then(|arg| arg.parse().ok())
+        .unwrap_or(4100);
+    let base = format!("http://127.0.0.1:{port}");
+    let app = App {
+        world: Arc::new(Mutex::new(World::new(&base))),
+        events: broadcast::channel(1024).0,
+    };
+
+    let api = Router::new()
+        .route("/auth/login", post(login))
+        .route("/auth/mfa/totp", post(login_totp))
+        .route(
+            "/channels/{channel}/messages",
+            get(get_messages).post(send_message),
+        )
+        .route("/channels/{channel}/messages/search", get(search_channel))
+        .route("/guilds/{guild}/messages/search", get(search_guild))
+        .route(
+            "/channels/{channel}/messages/{message}",
+            patch(edit_message).delete(delete_message),
+        )
+        .route("/channels/{channel}/messages/{message}/ack", post(ack))
+        .route("/channels/{channel}/typing", post(typing))
+        .route("/channels/{channel}/pins", get(pins))
+        .route("/channels/{channel}/pins/{message}", put(pin).delete(unpin))
+        .route(
+            "/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
+            put(add_reaction),
+        )
+        .route(
+            "/channels/{channel}/messages/{message}/reactions/{emoji}/{kind}/@me",
+            delete(remove_reaction),
+        )
+        .route("/channels/{channel}/call/ring", post(no_content))
+        .route("/users/@me/channels", post(create_dm))
+        .route("/users/@me/guilds/{guild}/settings", patch(guild_settings))
+        .route("/users/@me/guilds/{guild}", delete(leave_guild))
+        .route(
+            "/users/@me/relationships/{user}",
+            put(no_content).delete(no_content),
+        );
+
+    let router = Router::new()
+        .route("/", any(gateway))
+        .nest("/api/v9", api)
+        .route("/cdn/{*path}", get(cdn))
+        .route("/mock/emit", post(mock_emit))
+        .with_state(app);
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("port is free");
+    println!("mock server on {base}");
+    axum::serve(listener, router).await.expect("server runs");
+}
+
+// ----- Gateway -----
+
+async fn gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| session(app, socket))
+}
+
+async fn session(app: App, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let mut events = app.events.subscribe();
+    let mut seq = 0u64;
+    let mut identified = false;
+    let hello = json!({"op": 10, "d": {"heartbeat_interval": 41250}});
+    if sink.send(Message::text(hello.to_string())).await.is_err() {
+        return;
+    }
+    loop {
+        let mut out: Vec<Value> = Vec::new();
+        tokio::select! {
+            frame = stream.next() => {
+                let Some(Ok(Message::Text(text))) = frame else { return };
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                let d = &frame["d"];
+                match frame["op"].as_u64() {
+                    Some(1) => out.push(json!({"op": 11})),
+                    Some(2) => {
+                        if d["token"] != TOKEN {
+                            let _ = sink.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 4004,
+                                reason: "Authentication failed.".into(),
+                            }))).await;
+                            return;
+                        }
+                        identified = true;
+                        let world = app.world();
+                        out.push(dispatch(&mut seq, "READY", world.ready()));
+                        out.push(dispatch(&mut seq, "READY_SUPPLEMENTAL", world.ready_supplemental()));
+                    }
+                    Some(6) => {
+                        identified = true;
+                        seq = d["seq"].as_u64().unwrap_or(0);
+                        out.push(dispatch(&mut seq, "RESUMED", json!({})));
+                    }
+                    Some(37) => {
+                        let world = app.world();
+                        for (guild, sub) in d["subscriptions"].as_object().into_iter().flatten() {
+                            if sub["channels"].as_object().is_some_and(|c| !c.is_empty()) {
+                                out.push(dispatch(&mut seq, "GUILD_MEMBER_LIST_UPDATE", world.member_list(guild)));
+                            }
+                        }
+                    }
+                    Some(3) => {
+                        let status = d["status"].as_str().unwrap_or("online");
+                        out.push(dispatch(&mut seq, "SESSIONS_REPLACE", json!([{"session_id": "all", "status": status}])));
+                    }
+                    Some(4) => {
+                        let state = json!({
+                            "guild_id": d["guild_id"], "channel_id": d["channel_id"], "user_id": ME,
+                            "session_id": "mock-session", "self_mute": d["self_mute"], "self_deaf": d["self_deaf"],
+                            "self_video": d["self_video"], "mute": false, "deaf": false, "suppress": false
+                        });
+                        app.emit("VOICE_STATE_UPDATE", state);
+                        if !d["channel_id"].is_null() {
+                            app.emit("VOICE_SERVER_UPDATE", json!({
+                                "guild_id": d["guild_id"], "channel_id": d["channel_id"],
+                                "token": "mock-voice-token", "endpoint": Value::Null
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            event = events.recv() => {
+                match event {
+                    Ok((name, d)) if identified => out.push(dispatch(&mut seq, &name, d)),
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+        for frame in out {
+            if sink.send(Message::text(frame.to_string())).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn dispatch(seq: &mut u64, name: &str, d: Value) -> Value {
+    *seq += 1;
+    json!({"op": 0, "s": *seq, "t": name, "d": d})
+}
+
+// ----- HTTP API -----
+
+fn authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|value| value == TOKEN)
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"message": "401: Unauthorized", "code": 0})),
+    )
+        .into_response()
+}
+
+async fn login(Json(body): Json<Value>) -> Response {
+    let login = body["login"].as_str().unwrap_or("");
+    if body["password"] != "mock" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message": "Invalid Form Body", "code": 50035})),
+        )
+            .into_response();
+    }
+    if login.contains("captcha") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"captcha_key": ["captcha-required"]})),
+        )
+            .into_response();
+    }
+    if login.contains("mfa") {
+        return Json(json!({"mfa": true, "totp": true, "ticket": "mock-ticket", "user_id": ME}))
+            .into_response();
+    }
+    Json(json!({"token": TOKEN, "user_id": ME})).into_response()
+}
+
+async fn login_totp(Json(body): Json<Value>) -> Response {
+    if body["ticket"] == "mock-ticket" && body["code"] == "123456" {
+        Json(json!({"token": TOKEN})).into_response()
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message": "Invalid two-factor code", "code": 60008})),
+        )
+            .into_response()
+    }
+}
+
+async fn get_messages(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(channel): Path<String>,
+    Query(params): Params,
+) -> Response {
+    if !authorized(&headers) {
+        return unauthorized();
+    }
+    let limit = params
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(50usize);
+    let id = |key: &str| params.get(key).and_then(|v| v.parse::<u64>().ok());
+    Json(
+        app.world()
+            .page(&channel, limit, id("before"), id("around")),
+    )
+    .into_response()
+}
+
+async fn send_message(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(channel): Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    if !authorized(&headers) {
+        return unauthorized();
+    }
+    let multipart = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("multipart/"));
+    let (body, files) = if multipart {
+        let Ok(mut form) =
+            <Multipart as axum::extract::FromRequest<()>>::from_request(request, &()).await
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let mut body = Value::Null;
+        let mut files = Vec::new();
+        while let Ok(Some(field)) = form.next_field().await {
+            let name = field.name().unwrap_or("").to_owned();
+            let filename = field.file_name().map(str::to_owned);
+            let Ok(bytes) = field.bytes().await else {
+                continue;
+            };
+            if name == "payload_json" {
+                body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            } else if let Some(filename) = filename {
+                files.push((filename, bytes.len()));
+            }
+        }
+        (body, files)
+    } else {
+        let Ok(bytes) = axum::body::to_bytes(request.into_body(), 1 << 24).await else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        (
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            Vec::new(),
+        )
+    };
+    let content = body["content"].as_str().unwrap_or("");
+    if content.contains("/fail") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"message": "Missing Permissions", "code": 50013})),
+        )
+            .into_response();
+    }
+    let message = app
+        .world()
+        .create_message(&channel, ME, content, &body, &files);
+    app.emit("MESSAGE_CREATE", message.clone());
+    Json(message).into_response()
+}
+
+async fn edit_message(
+    State(app): State<App>,
+    Path((channel, message)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let edited =
+        app.world()
+            .edit_message(&channel, &message, body["content"].as_str().unwrap_or(""));
+    match edited {
+        Some(message) => {
+            app.emit("MESSAGE_UPDATE", message.clone());
+            Json(message).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn delete_message(
+    State(app): State<App>,
+    Path((channel, message)): Path<(String, String)>,
+) -> Response {
+    if app.world().delete_message(&channel, &message) {
+        app.emit(
+            "MESSAGE_DELETE",
+            json!({"id": message, "channel_id": channel}),
+        );
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn ack(State(app): State<App>, Path((channel, message)): Path<(String, String)>) -> Response {
+    app.emit(
+        "MESSAGE_ACK",
+        json!({"channel_id": channel, "message_id": message, "version": 1}),
+    );
+    Json(json!({"token": null})).into_response()
+}
+
+async fn typing() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn no_content() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn pins(State(app): State<App>, Path(channel): Path<String>) -> Response {
+    Json(app.world().pins(&channel)).into_response()
+}
+
+async fn pin(
+    State(app): State<App>,
+    Path((channel, message)): Path<(String, String)>,
+) -> StatusCode {
+    app.world().set_pinned(&channel, &message, true);
+    StatusCode::NO_CONTENT
+}
+
+async fn unpin(
+    State(app): State<App>,
+    Path((channel, message)): Path<(String, String)>,
+) -> StatusCode {
+    app.world().set_pinned(&channel, &message, false);
+    StatusCode::NO_CONTENT
+}
+
+fn parse_emoji(segment: &str) -> Value {
+    match segment.split_once(':') {
+        Some((name, id)) => json!({"id": id, "name": name}),
+        None => json!({"id": null, "name": segment}),
+    }
+}
+
+async fn add_reaction(
+    State(app): State<App>,
+    Path((channel, message, emoji)): Path<(String, String, String)>,
+) -> StatusCode {
+    let emoji = parse_emoji(&emoji);
+    app.world().react(&channel, &message, &emoji, true);
+    app.emit(
+        "MESSAGE_REACTION_ADD",
+        json!({"user_id": ME, "channel_id": channel, "message_id": message, "emoji": emoji, "type": 0}),
+    );
+    StatusCode::NO_CONTENT
+}
+
+async fn remove_reaction(
+    State(app): State<App>,
+    Path((channel, message, emoji, _kind)): Path<(String, String, String, String)>,
+) -> StatusCode {
+    let emoji = parse_emoji(&emoji);
+    app.world().react(&channel, &message, &emoji, false);
+    app.emit(
+        "MESSAGE_REACTION_REMOVE",
+        json!({"user_id": ME, "channel_id": channel, "message_id": message, "emoji": emoji, "type": 0}),
+    );
+    StatusCode::NO_CONTENT
+}
+
+async fn search_channel(
+    State(app): State<App>,
+    Path(channel): Path<String>,
+    Query(params): Params,
+) -> Response {
+    let query = params.get("content").cloned().unwrap_or_default();
+    Json(app.world().search(None, Some(&channel), &query)).into_response()
+}
+
+async fn search_guild(
+    State(app): State<App>,
+    Path(guild): Path<String>,
+    Query(params): Params,
+) -> Response {
+    let query = params.get("content").cloned().unwrap_or_default();
+    let channel = params.get("channel_id").map(String::as_str);
+    Json(app.world().search(Some(&guild), channel, &query)).into_response()
+}
+
+async fn create_dm(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let user = body["recipients"][0].as_str().unwrap_or("0").to_owned();
+    let (channel, created) = app.world().dm_with(&user);
+    if created {
+        app.emit("CHANNEL_CREATE", channel.clone());
+    }
+    Json(channel).into_response()
+}
+
+async fn guild_settings(
+    State(app): State<App>,
+    Path(guild): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let settings = app.world().update_settings(&guild, &body);
+    app.emit("USER_GUILD_SETTINGS_UPDATE", settings.clone());
+    Json(settings).into_response()
+}
+
+async fn leave_guild(State(app): State<App>, Path(guild): Path<String>) -> StatusCode {
+    app.emit("GUILD_DELETE", json!({"id": guild}));
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_emit(State(app): State<App>, Json(body): Json<Value>) -> StatusCode {
+    let name = body["t"].as_str().unwrap_or("");
+    let mut d = body["d"].clone();
+    if name == "MESSAGE_CREATE" {
+        // Scripts only say who writes what where; fill in the rest.
+        let channel = d["channel_id"].as_str().unwrap_or("").to_owned();
+        let author = d["author_id"].as_str().unwrap_or("2").to_owned();
+        let content = d["content"].as_str().unwrap_or("").to_owned();
+        d = app
+            .world()
+            .create_message(&channel, &author, &content, &d, &[]);
+    }
+    app.emit(name, d);
+    StatusCode::NO_CONTENT
+}
+
+// ----- CDN -----
+
+/// Serves a generated picture for any path; the color depends on the path.
+async fn cdn(Path(path): Path<String>, Query(params): Params) -> Response {
+    let seed = path.bytes().fold(7u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    let size: u32 = params
+        .get("size")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(128)
+        .clamp(16, 512);
+    let (width, height) = if path.starts_with("attachments") {
+        (size * 2, size * 3 / 2)
+    } else {
+        (size, size)
+    };
+    let color = [
+        (seed >> 16) as u8 | 0x40,
+        (seed >> 8) as u8 | 0x40,
+        seed as u8 | 0x40,
+    ];
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            // A diagonal gradient so scaling and cropping are visible.
+            let shade = ((x + y) * 96 / (width + height)) as u8;
+            pixels.extend(color.map(|c| c.saturating_sub(shade)));
+        }
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(&pixels).expect("pixels");
+    }
+    ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+}
