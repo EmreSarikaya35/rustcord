@@ -7,7 +7,8 @@ starts instantly, stays under 100 MB of memory when idle and scrolls without
 dropping frames. The interface follows the familiar four-column layout with far
 fewer animations.
 
-> **Status:** early development. Nothing is usable yet.
+> **Status:** early development. The protocol and state layers are in place; the
+> application window is not built yet.
 
 ## Warning
 

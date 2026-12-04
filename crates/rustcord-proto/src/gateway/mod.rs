@@ -1,5 +1,6 @@
 //! Gateway (WebSocket) protocol.
 
+pub mod conn;
 mod event;
 mod opcode;
 mod payload;
