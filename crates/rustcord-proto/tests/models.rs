@@ -153,3 +153,74 @@ fn dm_channel_with_recipients() {
     assert_eq!(ch.last_message_id, Some(Id(999)));
     assert_eq!(ch.recipients[0].username, "bob");
 }
+
+#[test]
+fn permissions_follow_discord_overwrite_order() {
+    use rustcord_proto::model::{Overwrite, OverwriteKind, Permissions, Role};
+    let guild = Id(1);
+    let role = |id: u64, permissions: u64| Role {
+        id: Id(id),
+        name: String::new(),
+        color: 0,
+        position: 0,
+        permissions: Permissions(permissions),
+        hoist: false,
+        icon: None,
+    };
+    let ow = |id: u64, kind, allow: u64, deny: u64| Overwrite {
+        id: Id(id),
+        kind,
+        allow: Permissions(allow),
+        deny: Permissions(deny),
+    };
+    let view = Permissions::VIEW_CHANNEL.0;
+    let send = Permissions::SEND_MESSAGES.0;
+    let roles = [
+        role(1, view | send),
+        role(5, 0),
+        role(6, Permissions::ADMINISTRATOR.0),
+    ];
+
+    // @everyone denied, role allows it back, member overwrite denies sending.
+    let overwrites = [
+        ow(1, OverwriteKind::Role, 0, view),
+        ow(5, OverwriteKind::Role, view, 0),
+        ow(42, OverwriteKind::Member, 0, send),
+    ];
+    let with_role = Permissions::compute(guild, None, Id(42), &[Id(5)], &roles, &overwrites);
+    assert!(with_role.contains(Permissions::VIEW_CHANNEL));
+    assert!(!with_role.contains(Permissions::SEND_MESSAGES));
+
+    let without_role = Permissions::compute(guild, None, Id(43), &[], &roles, &overwrites);
+    assert!(!without_role.contains(Permissions::VIEW_CHANNEL));
+
+    // Administrators and the owner bypass overwrites.
+    let admin = Permissions::compute(guild, None, Id(43), &[Id(6)], &roles, &overwrites);
+    assert!(admin.contains(Permissions::VIEW_CHANNEL));
+    let owner = Permissions::compute(guild, Some(Id(43)), Id(43), &[], &roles, &overwrites);
+    assert_eq!(owner, Permissions::ALL);
+}
+
+#[test]
+fn message_with_reactions_embeds_and_integer_nonce() {
+    let message: Message = serde_json::from_value(json!({
+        "id": "1", "channel_id": "2", "author": {"id": "3", "username": "u"},
+        "nonce": 12345,
+        "member": {"nick": "N", "roles": ["9"]},
+        "reactions": [{"count": 2, "me": true, "emoji": {"id": "7", "name": "blob", "animated": true}}, {"broken": 1}],
+        "embeds": [{"type": "rich", "title": "T", "color": 255, "fields": [{"name": "a", "value": "b", "inline": true}],
+            "thumbnail": {"url": "https://x/y.png", "width": 10, "height": 20}}],
+        "message_reference": {"message_id": "8", "channel_id": "2"}
+    }))
+    .unwrap();
+    assert_eq!(message.nonce.as_deref(), Some("12345"));
+    assert_eq!(message.member.unwrap().nick.as_deref(), Some("N"));
+    assert_eq!(message.reactions.len(), 1);
+    assert!(message.reactions[0].emoji.animated);
+    assert_eq!(message.embeds[0].fields[0].value, "b");
+    assert_eq!(
+        message.embeds[0].thumbnail.as_ref().unwrap().height,
+        Some(20)
+    );
+    assert_eq!(message.message_reference.unwrap().message_id, Some(Id(8)));
+}

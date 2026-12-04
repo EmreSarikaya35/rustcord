@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use rustcord_proto::client::ClientProperties;
 use rustcord_proto::gateway::conn::{
     Backoff, ConnStatus, GatewayConfig, GatewayUpdate, backoff_delay, connect,
 };
-use rustcord_proto::gateway::{Event, FatalReason, Identify, IdentifyProperties};
+use rustcord_proto::gateway::{Event, FatalReason, Identify};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::Receiver;
@@ -21,16 +22,7 @@ type Socket = WebSocketStream<TcpStream>;
 fn config(url: &str) -> GatewayConfig {
     GatewayConfig {
         url: url.to_owned(),
-        identify: Identify {
-            token: "tok".into(),
-            properties: IdentifyProperties {
-                os: "os".into(),
-                browser: "b".into(),
-                device: "".into(),
-            },
-            capabilities: None,
-            compress: false,
-        },
+        identify: Identify::new("tok", ClientProperties::default()),
         backoff: Backoff {
             initial: Duration::from_millis(10),
             max: Duration::from_millis(40),

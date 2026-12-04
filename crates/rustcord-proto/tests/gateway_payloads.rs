@@ -1,18 +1,10 @@
 use rustcord_proto::Id;
-use rustcord_proto::gateway::{Event, Identify, IdentifyProperties, Incoming, Opcode, Outgoing};
+use rustcord_proto::client::ClientProperties;
+use rustcord_proto::gateway::{Event, Identify, Incoming, Opcode, Outgoing};
 use serde_json::{Value, json};
 
 fn identify() -> Identify {
-    Identify {
-        token: "secret-token".into(),
-        properties: IdentifyProperties {
-            os: "Mac OS X".into(),
-            browser: "rustcord".into(),
-            device: "".into(),
-        },
-        capabilities: None,
-        compress: false,
-    }
+    Identify::new("secret-token", ClientProperties::default())
 }
 
 #[test]
@@ -45,24 +37,73 @@ fn malformed_frame_is_an_error_not_a_panic() {
 }
 
 #[test]
-fn identify_serializes_expected_shape() {
+fn identify_looks_like_the_official_web_client() {
     let json: Value = serde_json::from_str(&Outgoing::Identify(identify()).to_json()).unwrap();
+    assert_eq!(json["op"], 2);
+    let d = &json["d"];
+    assert_eq!(d["token"], "secret-token");
+    assert_eq!(d["capabilities"], 1_734_653);
+    assert_eq!(d["compress"], false);
+    assert_eq!(d["presence"]["status"], "unknown");
+    assert_eq!(d["client_state"]["guild_versions"], json!({}));
+    assert_eq!(d["properties"]["browser"], "Chrome");
+    assert_eq!(d["properties"]["release_channel"], "stable");
+    assert!(d["properties"]["client_build_number"].as_u64().unwrap() > 400_000);
+    assert!(
+        d["properties"]["browser_user_agent"]
+            .as_str()
+            .unwrap()
+            .contains("Chrome/")
+    );
+}
+
+#[test]
+fn super_properties_is_base64_json_of_the_properties() {
+    use base64::Engine;
+    let props = ClientProperties::default();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(props.super_properties())
+        .unwrap();
+    let json: Value = serde_json::from_slice(&decoded).unwrap();
+    assert_eq!(json["client_build_number"], props.client_build_number);
+    assert_eq!(json["client_event_source"], Value::Null);
+}
+
+#[test]
+fn guild_subscription_frame() {
+    use rustcord_proto::gateway::GuildSubscription;
+    let frame = Outgoing::GuildSubscriptions(vec![(
+        Id(10),
+        GuildSubscription {
+            typing: true,
+            activities: true,
+            threads: true,
+            channels: vec![(Id(20), vec![(0, 99)])],
+        },
+    )]);
+    let json: Value = serde_json::from_str(&frame.to_json()).unwrap();
     assert_eq!(
         json,
-        json!({
-            "op": 2,
-            "d": {
-                "token": "secret-token",
-                "properties": {"os": "Mac OS X", "browser": "rustcord", "device": ""},
-                "compress": false
-            }
-        })
+        json!({"op": 37, "d": {"subscriptions": {"10": {
+            "typing": true, "activities": true, "threads": true,
+            "channels": {"20": [[0, 99]]}
+        }}}})
     );
+}
 
-    let mut with_caps = identify();
-    with_caps.capabilities = Some(30717);
-    let json: Value = serde_json::from_str(&Outgoing::Identify(with_caps).to_json()).unwrap();
-    assert_eq!(json["d"]["capabilities"], json!(30717));
+#[test]
+fn voice_state_frame_leaves_with_null_channel() {
+    let frame = Outgoing::UpdateVoiceState {
+        guild_id: Some(Id(1)),
+        channel_id: None,
+        self_mute: false,
+        self_deaf: false,
+        self_video: false,
+    };
+    let json: Value = serde_json::from_str(&frame.to_json()).unwrap();
+    assert_eq!(json["op"], 4);
+    assert_eq!(json["d"]["guild_id"], "1");
+    assert_eq!(json["d"]["channel_id"], Value::Null);
 }
 
 #[test]
@@ -167,7 +208,8 @@ fn dispatch_message_delete_and_ack() {
         ),
         Event::MessageAck {
             channel_id: Id(20),
-            message_id: Id(10)
+            message_id: Id(10),
+            mention_count: None,
         }
     );
 }
@@ -291,4 +333,161 @@ fn read_state_both_shapes() {
         panic!("not ready")
     };
     assert!(ready.read_state.is_empty());
+}
+
+#[test]
+fn deduplicated_ready_is_rehydrated() {
+    let ready = Event::from_dispatch(
+        "READY",
+        json!({
+            "session_id": "s",
+            "user": {"id": "1", "username": "me"},
+            "users": [
+                {"id": "2", "username": "friend", "global_name": "Friend"},
+                {"id": "1", "username": "me"}
+            ],
+            "private_channels": [{"id": "50", "type": 1, "recipient_ids": ["2"]}],
+            "relationships": [{"id": "2", "type": 1, "user_id": "2"}],
+            "guilds": [{
+                "id": "100",
+                "properties": {"name": "G", "owner_id": "9"},
+                "roles": [{"id": "100", "name": "@everyone", "permissions": "1024"}],
+                "channels": [{"id": "101", "type": 0, "name": "general",
+                    "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "1024"}]}]
+            }],
+            "merged_members": [[{"user_id": "1", "roles": ["7"], "nick": "Nick"}]],
+            "read_state": {"entries": [{"id": "101", "last_message_id": "5", "mention_count": 2}], "partial": false, "version": 1},
+            "user_guild_settings": {"entries": [{"guild_id": "100", "muted": true,
+                "channel_overrides": [{"channel_id": "101", "muted": true}]}], "version": 1},
+            "sessions": [{"status": "dnd", "session_id": "x"}]
+        }),
+    );
+    let Event::Ready(ready) = ready else {
+        panic!("not ready: {ready:?}")
+    };
+    assert_eq!(
+        ready.private_channels[0].recipients[0].display_name(),
+        "Friend"
+    );
+    assert_eq!(
+        ready.relationships[0].user.as_ref().unwrap().username,
+        "friend"
+    );
+    let guild = &ready.guilds[0];
+    assert_eq!(guild.owner_id, Some(Id(9)));
+    assert_eq!(guild.members[0].nick.as_deref(), Some("Nick"));
+    assert_eq!(guild.members[0].user.as_ref().unwrap().username, "me");
+    assert_eq!(guild.roles[0].permissions.0, 1024);
+    assert_eq!(guild.channels[0].permission_overwrites[0].deny.0, 1024);
+    assert_eq!(ready.read_state[0].mention_count, 2);
+    assert!(ready.user_guild_settings[0].muted);
+    assert!(ready.user_guild_settings[0].channel_overrides[0].muted);
+    assert_eq!(ready.status, rustcord_proto::model::Status::Dnd);
+}
+
+#[test]
+fn ready_supplemental_flattens_per_guild_arrays() {
+    let event = Event::from_dispatch(
+        "READY_SUPPLEMENTAL",
+        json!({
+            "guilds": [{"id": "100", "voice_states": [{"user_id": "2", "channel_id": "7", "session_id": "a"}]}],
+            "merged_members": [[{"user_id": "2", "roles": []}]],
+            "merged_presences": {"friends": [{"user_id": "3", "status": "idle"}],
+                "guilds": [[{"user_id": "2", "status": "online"}]]}
+        }),
+    );
+    let Event::ReadySupplemental(sup) = event else {
+        panic!()
+    };
+    assert_eq!(sup.voice_states[0].guild_id, Some(Id(100)));
+    assert_eq!(sup.members[0].0, Id(100));
+    assert_eq!(sup.presences.len(), 2);
+    assert_eq!(sup.presences[1].guild_id, Some(Id(100)));
+}
+
+#[test]
+fn member_list_update_ops() {
+    let event = Event::from_dispatch(
+        "GUILD_MEMBER_LIST_UPDATE",
+        json!({
+            "guild_id": "100", "id": "everyone", "member_count": 10, "online_count": 2,
+            "groups": [{"id": "online", "count": 2}, {"id": "offline", "count": 8}],
+            "ops": [
+                {"op": "SYNC", "range": [0, 99], "items": [
+                    {"group": {"id": "online", "count": 2}},
+                    {"member": {"user": {"id": "2", "username": "a"}, "roles": [],
+                        "presence": {"user": {"id": "2"}, "status": "online", "activities": [{"name": "Chess", "type": 0}]}}}
+                ]},
+                {"op": "DELETE", "index": 1},
+                {"op": "INSERT", "index": 1, "item": {"member": {"user": {"id": "3", "username": "b"}, "roles": []}}},
+                {"op": "WHATEVER"}
+            ]
+        }),
+    );
+    let Event::GuildMemberListUpdate(update) = event else {
+        panic!()
+    };
+    use rustcord_proto::gateway::{MemberListItem, MemberListOp};
+    assert_eq!(update.list_id, "everyone");
+    assert_eq!(update.ops.len(), 3);
+    let MemberListOp::Sync { start: 0, items } = &update.ops[0] else {
+        panic!()
+    };
+    let MemberListItem::Member { presence, .. } = &items[1] else {
+        panic!()
+    };
+    assert_eq!(
+        presence.as_ref().unwrap().activities[0].summary(),
+        "Playing Chess"
+    );
+    assert_eq!(update.ops[1], MemberListOp::Delete { index: 1 });
+}
+
+#[test]
+fn passive_update_and_reactions_and_typing() {
+    let Event::PassiveUpdate(update) = Event::from_dispatch(
+        "PASSIVE_UPDATE_V2",
+        json!({"guild_id": "1", "updated_channels": [{"id": "2", "last_message_id": "9"}],
+            "updated_voice_states": [], "removed_voice_states": ["4"], "updated_members": []}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(update.channels[0].last_message_id, Some(Id(9)));
+    assert_eq!(update.removed_voice_states, vec![Id(4)]);
+
+    let Event::ReactionAdd(reaction) = Event::from_dispatch(
+        "MESSAGE_REACTION_ADD",
+        json!({"user_id": "1", "channel_id": "2", "message_id": "3", "emoji": {"id": null, "name": "👍"}}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(reaction.emoji.name.as_deref(), Some("👍"));
+
+    assert!(matches!(
+        Event::from_dispatch(
+            "TYPING_START",
+            json!({"channel_id": "2", "user_id": "1", "timestamp": 1})
+        ),
+        Event::TypingStart {
+            channel_id: Id(2),
+            user_id: Id(1),
+            member: None
+        }
+    ));
+    assert!(matches!(
+        Event::from_dispatch(
+            "SESSIONS_REPLACE",
+            json!([{"session_id": "all", "status": "idle"}])
+        ),
+        Event::SessionsReplace(rustcord_proto::model::Status::Idle)
+    ));
+}
+
+#[test]
+fn voice_server_debug_hides_token() {
+    let event = Event::from_dispatch(
+        "VOICE_SERVER_UPDATE",
+        json!({"guild_id": "1", "token": "voice-secret", "endpoint": "x.discord.media:443"}),
+    );
+    assert!(!format!("{event:?}").contains("voice-secret"));
 }

@@ -121,7 +121,30 @@ impl MessageBuffer {
         if let Some(embeds) = &update.embeds {
             message.embeds.clone_from(embeds);
         }
+        if let Some(reactions) = &update.reactions {
+            message.reactions.clone_from(reactions);
+        }
+        if let Some(pinned) = update.pinned {
+            message.pinned = pinned;
+        }
+        if let Some(flags) = update.flags {
+            message.flags = flags;
+        }
         true
+    }
+
+    pub(crate) fn edit_reactions(
+        &mut self,
+        id: Id,
+        edit: impl FnOnce(&mut Vec<rustcord_proto::model::Reaction>),
+    ) -> bool {
+        match self.position(id) {
+            Ok(index) => {
+                edit(&mut self.messages[index].reactions);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     pub(crate) fn remove(&mut self, id: Id) -> bool {

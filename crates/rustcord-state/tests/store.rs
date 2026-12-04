@@ -481,3 +481,241 @@ fn guild_lifecycle() {
     assert!(store.channel(Id(GENERAL)).is_none());
     assert!(ids(&store, GENERAL).is_empty());
 }
+
+// ----- People, permissions, reactions, typing, voice -----
+
+fn rich_ready() -> Event {
+    ev(
+        "READY",
+        json!({
+            "session_id": "s",
+            "user": {"id": ME.to_string(), "username": "me"},
+            "users": [{"id": "2", "username": "bob", "global_name": "Bob"}],
+            "guilds": [{
+                "id": "100", "properties": {"name": "Guild", "owner_id": "9"},
+                "roles": [
+                    {"id": "100", "name": "@everyone", "permissions": "3072", "position": 0},
+                    {"id": "7", "name": "Mods", "permissions": "0", "position": 2, "color": 255, "hoist": true},
+                    {"id": "8", "name": "Red", "permissions": "0", "position": 1, "color": 16711680}
+                ],
+                "channels": [
+                    {"id": "101", "type": 0, "name": "general", "last_message_id": "900"},
+                    {"id": "102", "type": 0, "name": "mods-only", "last_message_id": "900", "permission_overwrites": [
+                        {"id": "100", "type": 0, "allow": "0", "deny": "1024"},
+                        {"id": "7", "type": 0, "allow": "1024", "deny": "0"}]},
+                    {"id": "105", "type": 0, "name": "read-only", "permission_overwrites": [
+                        {"id": "100", "type": 0, "allow": "0", "deny": "2048"}]}
+                ],
+                "threads": [{"id": "201", "type": 11, "name": "a thread", "parent_id": "101"}]
+            }],
+            "merged_members": [[{"user_id": "1", "roles": []}]],
+            "private_channels": [{"id": "50", "type": 1, "recipient_ids": ["2"], "last_message_id": "800"}],
+            "relationships": [{"id": "2", "type": 1, "user_id": "2"}],
+            "user_guild_settings": {"entries": [{"guild_id": "100", "message_notifications": 1,
+                "channel_overrides": [{"channel_id": "105", "muted": true}]}]},
+            "read_state": {"entries": [
+                {"id": "101", "last_message_id": "900"}, {"id": "102", "last_message_id": "1"},
+                {"id": "50", "last_message_id": "800"}]}
+        }),
+    )
+}
+
+fn live(id: u64, channel: u64, author: u64, extra: Value) -> Event {
+    let mut d = json!({
+        "id": id.to_string(), "channel_id": channel.to_string(),
+        "author": {"id": author.to_string(), "username": format!("user{author}")},
+        "content": "hi", "timestamp": "2026-01-01T00:00:00Z"
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        d[key] = value.clone();
+    }
+    ev("MESSAGE_CREATE", d)
+}
+
+#[test]
+fn channel_visibility_follows_own_roles() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    assert!(store.can_view(Id(101)));
+    assert!(!store.can_view(Id(102)));
+    assert!(store.can_send(Id(101)));
+    assert!(!store.can_send(Id(105)));
+    // A hidden channel must not light up the server.
+    assert!(!store.guild_is_unread(Id(100)));
+
+    let changes = store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "1", "username": "me"}, "roles": ["7"], "nick": "Boss"}),
+    ));
+    assert!(changes.contains(&Change::ChannelsChanged(Some(Id(100)))));
+    assert!(store.can_view(Id(102)));
+    assert!(store.guild_is_unread(Id(100)));
+    assert_eq!(store.display_name(Some(Id(100)), Id(1)), Some("Boss"));
+    assert_eq!(store.member_color(Id(100), Id(1)), Some(255));
+}
+
+#[test]
+fn dedupe_ready_resolves_dm_recipient_and_threads() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let dms = store.private_channels();
+    assert_eq!(dms[0].recipients[0].display_name(), "Bob");
+    assert_eq!(store.relationships().len(), 1);
+    assert_eq!(
+        store.threads_in(Id(101))[0].name.as_deref(),
+        Some("a thread")
+    );
+    // Threads are not listed as ordinary channels.
+    assert!(store.channels_in(Id(100)).iter().all(|c| c.id != Id(201)));
+    // Threads inherit permissions from their parent.
+    assert!(store.can_view(Id(201)));
+}
+
+#[test]
+fn reactions_are_tracked_on_buffered_messages() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    store.load_latest(Id(101), Vec::new());
+    store.apply(&live(1000, 101, 2, json!({})));
+    let react = |name: &str, user: u64, emoji: &str| {
+        ev(
+            name,
+            json!({"user_id": user.to_string(), "channel_id": "101", "message_id": "1000",
+                "emoji": {"id": null, "name": emoji}}),
+        )
+    };
+    store.apply(&react("MESSAGE_REACTION_ADD", 2, "👍"));
+    let changes = store.apply(&react("MESSAGE_REACTION_ADD", 1, "👍"));
+    assert_eq!(changes, vec![Change::MessagesChanged(Id(101))]);
+    let reactions = store.messages(Id(101)).next().unwrap().reactions.clone();
+    assert_eq!((reactions[0].count, reactions[0].me), (2, true));
+
+    store.apply(&react("MESSAGE_REACTION_REMOVE", 1, "👍"));
+    store.apply(&react("MESSAGE_REACTION_REMOVE", 2, "👍"));
+    assert!(store.messages(Id(101)).next().unwrap().reactions.is_empty());
+}
+
+#[test]
+fn typing_expires_and_ends_when_the_user_sends() {
+    use std::time::{Duration, Instant};
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let typing = |user: u64| {
+        ev(
+            "TYPING_START",
+            json!({"channel_id": "101", "user_id": user.to_string(), "timestamp": 1}),
+        )
+    };
+    assert_eq!(
+        store.apply(&typing(2)),
+        vec![Change::TypingChanged(Id(101))]
+    );
+    store.apply(&typing(1));
+    let now = Instant::now();
+    assert_eq!(
+        store.typing_users(Id(101), now),
+        vec![Id(2)],
+        "own typing is hidden"
+    );
+    assert!(
+        store
+            .typing_users(Id(101), now + Duration::from_secs(11))
+            .is_empty()
+    );
+
+    let changes = store.apply(&live(1001, 101, 2, json!({})));
+    assert!(changes.contains(&Change::TypingChanged(Id(101))));
+    assert!(store.typing_users(Id(101), Instant::now()).is_empty());
+}
+
+#[test]
+fn notifications_respect_settings_mentions_and_dms() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let message = |event: Event| match event {
+        Event::MessageCreate(message) => *message,
+        _ => unreachable!(),
+    };
+    // Server is set to mentions only.
+    assert!(!store.should_notify(&message(live(1, 101, 2, json!({})))));
+    assert!(store.should_notify(&message(live(
+        2,
+        101,
+        2,
+        json!({"mentions": [{"id": "1", "username": "me"}]})
+    ))));
+    // Muted channel stays silent even when mentioned.
+    assert!(!store.should_notify(&message(live(3, 105, 2, json!({"mention_everyone": true})))));
+    // DMs always notify, own messages never.
+    assert!(store.should_notify(&message(live(4, 50, 2, json!({})))));
+    assert!(!store.should_notify(&message(live(5, 50, 1, json!({})))));
+
+    // A DM counts as a mention for the badge.
+    store.apply(&live(1002, 50, 2, json!({})));
+    assert_eq!(store.mention_count(Id(50)), 1);
+}
+
+#[test]
+fn passive_update_marks_channels_unread() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    assert!(!store.is_unread(Id(101)));
+    let changes = store.apply(&ev(
+        "PASSIVE_UPDATE_V2",
+        json!({"guild_id": "100", "updated_channels": [{"id": "101", "last_message_id": "950"}],
+            "updated_voice_states": [{"user_id": "2", "channel_id": "101", "session_id": "x"}],
+            "removed_voice_states": [], "updated_members": []}),
+    ));
+    assert!(changes.contains(&Change::UnreadChanged(Id(101))));
+    assert!(store.is_unread(Id(101)));
+    assert_eq!(store.voice_states_in(Id(101)).len(), 1);
+
+    store.apply(&ev(
+        "VOICE_STATE_UPDATE",
+        json!({"guild_id": "100", "user_id": "2", "channel_id": null, "session_id": "x"}),
+    ));
+    assert!(store.voice_states_in(Id(101)).is_empty());
+}
+
+#[test]
+fn member_list_sync_and_incremental_ops() {
+    use rustcord_state::MemberRow;
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let member = |id: u64| {
+        json!({"member": {"user": {"id": id.to_string(), "username": format!("u{id}")}, "roles": [],
+        "presence": {"user": {"id": id.to_string()}, "status": "online"}}})
+    };
+    store.apply(&ev(
+        "GUILD_MEMBER_LIST_UPDATE",
+        json!({"guild_id": "100", "id": "everyone", "member_count": 3, "online_count": 2,
+            "groups": [{"id": "online", "count": 2}],
+            "ops": [{"op": "SYNC", "range": [0, 99], "items": [
+                {"group": {"id": "online", "count": 2}}, member(2), member(3)]}]}),
+    ));
+    let changes = store.apply(&ev(
+        "GUILD_MEMBER_LIST_UPDATE",
+        json!({"guild_id": "100", "id": "everyone", "member_count": 3, "online_count": 2, "groups": [],
+            "ops": [{"op": "DELETE", "index": 1}, {"op": "INSERT", "index": 2, "item": member(4)},
+                {"op": "UPDATE", "index": 0, "item": {"group": {"id": "online", "count": 2}}},
+                {"op": "DELETE", "index": 99}]}),
+    ));
+    assert_eq!(changes, vec![Change::MemberListChanged(Id(100))]);
+    let list = store.member_list(Id(100)).unwrap();
+    assert_eq!(
+        list.rows,
+        vec![
+            MemberRow::Group {
+                id: "online".into(),
+                count: 2
+            },
+            MemberRow::Member(Id(3)),
+            MemberRow::Member(Id(4)),
+        ]
+    );
+    assert_eq!(store.display_name(Some(Id(100)), Id(4)), Some("u4"));
+    assert_eq!(
+        store.user_status(Id(4)),
+        rustcord_proto::model::Status::Online
+    );
+}

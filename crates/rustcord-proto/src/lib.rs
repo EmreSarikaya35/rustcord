@@ -4,6 +4,7 @@
 //! tolerant of unknown fields, unknown enum values and unknown events, because
 //! the user-account API is undocumented and changes without notice.
 
+pub mod client;
 pub mod error;
 pub mod gateway;
 pub mod id;

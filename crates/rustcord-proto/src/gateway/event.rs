@@ -1,14 +1,20 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use std::collections::HashMap;
+
 use crate::Id;
-use crate::model::lenient::{lenient_option, lenient_vec};
-use crate::model::{Attachment, Channel, Embed, Guild, Message, User};
+use crate::model::lenient::{lenient_option, lenient_vec, null_default};
+use crate::model::{
+    Attachment, Channel, Embed, Emoji, Guild, Member, Message, Presence, Reaction, Relationship,
+    Role, Status, User, UserGuildSettings, VoiceState,
+};
 
 /// A dispatch event, decoded as far as this client understands it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Ready(Box<Ready>),
+    ReadySupplemental(Box<ReadySupplemental>),
     Resumed,
     MessageCreate(Box<Message>),
     MessageUpdate(Box<MessageUpdate>),
@@ -16,25 +22,322 @@ pub enum Event {
         id: Id,
         channel_id: Id,
     },
+    MessageDeleteBulk {
+        ids: Vec<Id>,
+        channel_id: Id,
+    },
     MessageAck {
         channel_id: Id,
         message_id: Id,
+        /// `None` keeps the current count.
+        mention_count: Option<u32>,
     },
+    ReactionAdd(ReactionEvent),
+    ReactionRemove(ReactionEvent),
+    ReactionAddMany {
+        channel_id: Id,
+        message_id: Id,
+        reactions: Vec<(Emoji, Vec<Id>)>,
+    },
+    ReactionRemoveAll {
+        channel_id: Id,
+        message_id: Id,
+    },
+    ReactionRemoveEmoji {
+        channel_id: Id,
+        message_id: Id,
+        emoji: Emoji,
+    },
+    TypingStart {
+        channel_id: Id,
+        user_id: Id,
+        member: Option<Box<Member>>,
+    },
+    PresenceUpdate(Box<Presence>),
     ChannelCreate(Channel),
     ChannelUpdate(Channel),
     ChannelDelete(Channel),
+    ThreadCreate(Channel),
+    ThreadUpdate(Channel),
+    ThreadDelete {
+        id: Id,
+    },
+    /// New last-message ids, and for unsubscribed servers voice changes, sent
+    /// in place of individual message events.
+    PassiveUpdate(Box<PassiveUpdate>),
+    ChannelRecipientAdd {
+        channel_id: Id,
+        user: User,
+    },
+    ChannelRecipientRemove {
+        channel_id: Id,
+        user: User,
+    },
     GuildCreate(Box<Guild>),
+    GuildUpdate(Box<Guild>),
     /// `unavailable` is true for an outage and false when the user left or
     /// was removed.
     GuildDelete {
         id: Id,
         unavailable: bool,
     },
+    GuildRoleUpsert {
+        guild_id: Id,
+        role: Role,
+    },
+    GuildRoleDelete {
+        guild_id: Id,
+        role_id: Id,
+    },
+    GuildEmojisUpdate {
+        guild_id: Id,
+        emojis: Vec<Emoji>,
+    },
+    GuildMemberUpdate {
+        guild_id: Id,
+        member: Box<Member>,
+    },
+    GuildMembersChunk {
+        guild_id: Id,
+        members: Vec<Member>,
+        presences: Vec<Presence>,
+    },
+    GuildMemberListUpdate(Box<MemberListUpdate>),
+    VoiceStateUpdate {
+        state: Box<VoiceState>,
+        member: Option<Box<Member>>,
+    },
+    VoiceServerUpdate(VoiceServer),
+    CallCreate(Box<Call>),
+    CallUpdate(Box<Call>),
+    CallDelete {
+        channel_id: Id,
+    },
+    UserUpdate(Box<User>),
+    RelationshipAdd(Box<Relationship>),
+    RelationshipRemove {
+        id: Id,
+    },
+    UserGuildSettingsUpdate(Box<UserGuildSettings>),
+    /// The account's own status changed, possibly from another device.
+    SessionsReplace(Status),
     /// An event this client does not handle, or a known event whose body did
     /// not parse.
     Unknown {
         name: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ReactionEvent {
+    pub user_id: Id,
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub emoji: Emoji,
+}
+
+/// Connection details for a voice server, sent after joining a channel.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct VoiceServer {
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub guild_id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub channel_id: Option<Id>,
+    pub token: String,
+    /// `None` while Discord is still allocating a server.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for VoiceServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceServer")
+            .field("guild_id", &self.guild_id)
+            .field("channel_id", &self.channel_id)
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A call in a DM or group DM.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Call {
+    pub channel_id: Id,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub ringing: Vec<Id>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub voice_states: Vec<VoiceState>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ChannelUnread {
+    pub id: Id,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub last_message_id: Option<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassiveUpdate {
+    pub guild_id: Id,
+    pub channels: Vec<ChannelUnread>,
+    pub voice_states: Vec<VoiceState>,
+    /// Users who left voice.
+    pub removed_voice_states: Vec<Id>,
+    pub members: Vec<Member>,
+}
+
+/// A change to the member sidebar of a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemberListUpdate {
+    pub guild_id: Id,
+    /// Identifies which list this is; channels with the same visibility
+    /// share one list.
+    pub list_id: String,
+    pub ops: Vec<MemberListOp>,
+    pub groups: Vec<MemberListGroup>,
+    pub member_count: u32,
+    pub online_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberListOp {
+    Sync {
+        start: usize,
+        items: Vec<MemberListItem>,
+    },
+    Insert {
+        index: usize,
+        item: MemberListItem,
+    },
+    Update {
+        index: usize,
+        item: MemberListItem,
+    },
+    Delete {
+        index: usize,
+    },
+    Invalidate {
+        start: usize,
+        end: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberListItem {
+    /// A heading: a hoisted role id, `online` or `offline`.
+    Group(MemberListGroup),
+    Member {
+        member: Box<Member>,
+        presence: Option<Box<Presence>>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct MemberListGroup {
+    pub id: String,
+    #[serde(default)]
+    pub count: u32,
+}
+
+fn member_list_item(value: Value) -> Option<MemberListItem> {
+    let Value::Object(mut map) = value else {
+        return None;
+    };
+    if let Some(group) = map.remove("group") {
+        return serde_json::from_value(group)
+            .ok()
+            .map(MemberListItem::Group);
+    }
+    let mut raw = map.remove("member")?;
+    let presence = raw
+        .get_mut("presence")
+        .map(Value::take)
+        .and_then(|p| serde_json::from_value(p).ok());
+    Some(MemberListItem::Member {
+        member: serde_json::from_value(raw).ok()?,
+        presence,
+    })
+}
+
+fn member_list_update(mut d: Value) -> Option<MemberListUpdate> {
+    fn index(op: &Value) -> Option<usize> {
+        Some(op.get("index")?.as_u64()? as usize)
+    }
+    fn range(op: &Value) -> Option<(usize, usize)> {
+        let range = op.get("range")?.as_array()?;
+        Some((
+            range.first()?.as_u64()? as usize,
+            range.get(1)?.as_u64()? as usize,
+        ))
+    }
+
+    let mut ops = Vec::new();
+    for mut op in d.get_mut("ops").map(Value::take)?.as_array_mut()?.drain(..) {
+        let kind = op
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let parsed = match kind.as_str() {
+            "SYNC" => {
+                let (start, _) = range(&op)?;
+                let items = match op.get_mut("items").map(Value::take) {
+                    Some(Value::Array(items)) => {
+                        items.into_iter().filter_map(member_list_item).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                MemberListOp::Sync { start, items }
+            }
+            "INSERT" | "UPDATE" => {
+                let index = index(&op)?;
+                let Some(item) = op
+                    .get_mut("item")
+                    .map(Value::take)
+                    .and_then(member_list_item)
+                else {
+                    continue;
+                };
+                if kind == "INSERT" {
+                    MemberListOp::Insert { index, item }
+                } else {
+                    MemberListOp::Update { index, item }
+                }
+            }
+            "DELETE" => MemberListOp::Delete { index: index(&op)? },
+            "INVALIDATE" => {
+                let (start, end) = range(&op)?;
+                MemberListOp::Invalidate { start, end }
+            }
+            _ => continue,
+        };
+        ops.push(parsed);
+    }
+
+    #[derive(Deserialize)]
+    struct Head {
+        guild_id: Id,
+        #[serde(default)]
+        id: Value,
+        #[serde(default, deserialize_with = "lenient_vec")]
+        groups: Vec<MemberListGroup>,
+        #[serde(default)]
+        member_count: u32,
+        #[serde(default)]
+        online_count: u32,
+    }
+    let head: Head = serde_json::from_value(d).ok()?;
+    Some(MemberListUpdate {
+        guild_id: head.guild_id,
+        list_id: match head.id {
+            Value::String(text) => text,
+            other => other.to_string(),
+        },
+        ops,
+        groups: head.groups,
+        member_count: head.member_count,
+        online_count: head.online_count,
+    })
 }
 
 impl Event {
@@ -46,75 +349,351 @@ impl Event {
         })
     }
 
-    fn decode(name: &str, d: Value) -> Option<Event> {
+    fn decode(name: &str, mut d: Value) -> Option<Event> {
         fn parse<T: serde::de::DeserializeOwned>(d: Value) -> Option<T> {
             serde_json::from_value(d).ok()
         }
-
-        #[derive(Deserialize)]
-        struct Delete {
-            id: Id,
-            channel_id: Id,
+        fn id(d: &Value, key: &str) -> Option<Id> {
+            serde_json::from_value(d.get(key)?.clone()).ok()
         }
-        #[derive(Deserialize)]
-        struct Ack {
-            channel_id: Id,
-            message_id: Id,
+        fn take<T: serde::de::DeserializeOwned>(d: &mut Value, key: &str) -> Option<T> {
+            serde_json::from_value(d.get_mut(key)?.take()).ok()
         }
-        #[derive(Deserialize)]
-        struct GuildDelete {
-            id: Id,
-            #[serde(default)]
-            unavailable: Option<bool>,
+        fn take_vec<T: serde::de::DeserializeOwned>(d: &mut Value, key: &str) -> Vec<T> {
+            match d.get_mut(key).map(Value::take) {
+                Some(Value::Array(items)) => items
+                    .into_iter()
+                    .filter_map(|item| serde_json::from_value(item).ok())
+                    .collect(),
+                _ => Vec::new(),
+            }
         }
 
         Some(match name {
             "READY" => Event::Ready(parse(d)?),
+            "READY_SUPPLEMENTAL" => Event::ReadySupplemental(parse(d)?),
             "RESUMED" => Event::Resumed,
             "MESSAGE_CREATE" => Event::MessageCreate(parse(d)?),
             "MESSAGE_UPDATE" => Event::MessageUpdate(parse(d)?),
-            "MESSAGE_DELETE" => {
-                let Delete { id, channel_id } = parse(d)?;
-                Event::MessageDelete { id, channel_id }
-            }
-            "MESSAGE_ACK" => {
-                let Ack {
-                    channel_id,
-                    message_id,
-                } = parse(d)?;
-                Event::MessageAck {
-                    channel_id,
-                    message_id,
+            "MESSAGE_DELETE" => Event::MessageDelete {
+                id: id(&d, "id")?,
+                channel_id: id(&d, "channel_id")?,
+            },
+            "MESSAGE_DELETE_BULK" => Event::MessageDeleteBulk {
+                channel_id: id(&d, "channel_id")?,
+                ids: take_vec(&mut d, "ids"),
+            },
+            "MESSAGE_ACK" => Event::MessageAck {
+                channel_id: id(&d, "channel_id")?,
+                message_id: id(&d, "message_id")?,
+                mention_count: d
+                    .get("mention_count")
+                    .and_then(Value::as_u64)
+                    .map(|count| count as u32),
+            },
+            "MESSAGE_REACTION_ADD" => Event::ReactionAdd(parse(d)?),
+            "MESSAGE_REACTION_REMOVE" => Event::ReactionRemove(parse(d)?),
+            "MESSAGE_REACTION_ADD_MANY" => {
+                #[derive(Deserialize)]
+                struct Debounced {
+                    #[serde(default, deserialize_with = "lenient_vec")]
+                    users: Vec<Id>,
+                    emoji: Emoji,
+                }
+                Event::ReactionAddMany {
+                    channel_id: id(&d, "channel_id")?,
+                    message_id: id(&d, "message_id")?,
+                    reactions: take_vec::<Debounced>(&mut d, "reactions")
+                        .into_iter()
+                        .map(|reaction| (reaction.emoji, reaction.users))
+                        .collect(),
                 }
             }
+            "MESSAGE_REACTION_REMOVE_ALL" => Event::ReactionRemoveAll {
+                channel_id: id(&d, "channel_id")?,
+                message_id: id(&d, "message_id")?,
+            },
+            "MESSAGE_REACTION_REMOVE_EMOJI" => Event::ReactionRemoveEmoji {
+                channel_id: id(&d, "channel_id")?,
+                message_id: id(&d, "message_id")?,
+                emoji: take(&mut d, "emoji")?,
+            },
+            "TYPING_START" => Event::TypingStart {
+                channel_id: id(&d, "channel_id")?,
+                user_id: id(&d, "user_id")?,
+                member: take(&mut d, "member").map(Box::new),
+            },
+            "PRESENCE_UPDATE" => Event::PresenceUpdate(parse(d)?),
             "CHANNEL_CREATE" => Event::ChannelCreate(parse(d)?),
             "CHANNEL_UPDATE" => Event::ChannelUpdate(parse(d)?),
             "CHANNEL_DELETE" => Event::ChannelDelete(parse(d)?),
+            "THREAD_CREATE" => Event::ThreadCreate(parse(d)?),
+            "THREAD_UPDATE" => Event::ThreadUpdate(parse(d)?),
+            "THREAD_DELETE" => Event::ThreadDelete { id: id(&d, "id")? },
+            "CHANNEL_UNREAD_UPDATE" => Event::PassiveUpdate(Box::new(PassiveUpdate {
+                guild_id: id(&d, "guild_id")?,
+                channels: take_vec(&mut d, "channel_unread_updates"),
+                ..PassiveUpdate::default()
+            })),
+            "PASSIVE_UPDATE_V1" => Event::PassiveUpdate(Box::new(PassiveUpdate {
+                guild_id: id(&d, "guild_id")?,
+                channels: take_vec(&mut d, "channels"),
+                voice_states: take_vec(&mut d, "voice_states"),
+                removed_voice_states: Vec::new(),
+                members: take_vec(&mut d, "members"),
+            })),
+            "PASSIVE_UPDATE_V2" => Event::PassiveUpdate(Box::new(PassiveUpdate {
+                guild_id: id(&d, "guild_id")?,
+                channels: take_vec(&mut d, "updated_channels"),
+                voice_states: take_vec(&mut d, "updated_voice_states"),
+                removed_voice_states: take_vec(&mut d, "removed_voice_states"),
+                members: take_vec(&mut d, "updated_members"),
+            })),
+            "CHANNEL_RECIPIENT_ADD" => Event::ChannelRecipientAdd {
+                channel_id: id(&d, "channel_id")?,
+                user: take(&mut d, "user")?,
+            },
+            "CHANNEL_RECIPIENT_REMOVE" => Event::ChannelRecipientRemove {
+                channel_id: id(&d, "channel_id")?,
+                user: take(&mut d, "user")?,
+            },
             "GUILD_CREATE" => Event::GuildCreate(parse(d)?),
-            "GUILD_DELETE" => {
-                let GuildDelete { id, unavailable } = parse(d)?;
-                Event::GuildDelete {
-                    id,
-                    unavailable: unavailable.unwrap_or(false),
+            "GUILD_UPDATE" => Event::GuildUpdate(parse(d)?),
+            "GUILD_DELETE" => Event::GuildDelete {
+                id: id(&d, "id")?,
+                unavailable: d.get("unavailable").and_then(Value::as_bool) == Some(true),
+            },
+            "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => Event::GuildRoleUpsert {
+                guild_id: id(&d, "guild_id")?,
+                role: take(&mut d, "role")?,
+            },
+            "GUILD_ROLE_DELETE" => Event::GuildRoleDelete {
+                guild_id: id(&d, "guild_id")?,
+                role_id: id(&d, "role_id")?,
+            },
+            "GUILD_EMOJIS_UPDATE" => Event::GuildEmojisUpdate {
+                guild_id: id(&d, "guild_id")?,
+                emojis: take_vec(&mut d, "emojis"),
+            },
+            "GUILD_MEMBER_UPDATE" => Event::GuildMemberUpdate {
+                guild_id: id(&d, "guild_id")?,
+                member: parse(d)?,
+            },
+            "GUILD_MEMBERS_CHUNK" => Event::GuildMembersChunk {
+                guild_id: id(&d, "guild_id")?,
+                members: take_vec(&mut d, "members"),
+                presences: take_vec(&mut d, "presences"),
+            },
+            "GUILD_MEMBER_LIST_UPDATE" => {
+                Event::GuildMemberListUpdate(Box::new(member_list_update(d)?))
+            }
+            "VOICE_STATE_UPDATE" => {
+                let member = take(&mut d, "member").map(Box::new);
+                Event::VoiceStateUpdate {
+                    state: parse(d)?,
+                    member,
                 }
+            }
+            "VOICE_SERVER_UPDATE" => Event::VoiceServerUpdate(parse(d)?),
+            "CALL_CREATE" => Event::CallCreate(parse(d)?),
+            "CALL_UPDATE" => Event::CallUpdate(parse(d)?),
+            "CALL_DELETE" => Event::CallDelete {
+                channel_id: id(&d, "channel_id")?,
+            },
+            "USER_UPDATE" => Event::UserUpdate(parse(d)?),
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => Event::RelationshipAdd(parse(d)?),
+            "RELATIONSHIP_REMOVE" => Event::RelationshipRemove { id: id(&d, "id")? },
+            "USER_GUILD_SETTINGS_UPDATE" => Event::UserGuildSettingsUpdate(parse(d)?),
+            "SESSIONS_REPLACE" => {
+                let sessions = d.as_array()?;
+                // The `all` pseudo-session, when present, is the merged status.
+                let session = sessions
+                    .iter()
+                    .find(|s| s.get("session_id").and_then(Value::as_str) == Some("all"))
+                    .or(sessions.first())?;
+                Event::SessionsReplace(Status::parse(session.get("status")?.as_str()?))
             }
             _ => return None,
         })
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+/// Everything needed to start: the account, its servers, DMs and read state.
+///
+/// Deduplicated payloads (see the `DEDUPE_USER_OBJECTS` capability) are
+/// rehydrated while decoding, so consumers always see full objects.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ready {
     pub session_id: String,
-    #[serde(default)]
     pub resume_gateway_url: Option<String>,
     pub user: User,
-    #[serde(default, deserialize_with = "lenient_vec")]
     pub guilds: Vec<Guild>,
-    #[serde(default, deserialize_with = "lenient_vec")]
     pub private_channels: Vec<Channel>,
-    #[serde(default, deserialize_with = "read_states")]
     pub read_state: Vec<ReadState>,
+    pub relationships: Vec<Relationship>,
+    pub user_guild_settings: Vec<UserGuildSettings>,
+    pub presences: Vec<Presence>,
+    /// The account's current status across its sessions.
+    pub status: Status,
+}
+
+impl<'de> Deserialize<'de> for Ready {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Session {
+            #[serde(default)]
+            status: Status,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            session_id: String,
+            #[serde(default)]
+            resume_gateway_url: Option<String>,
+            user: User,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            guilds: Vec<Guild>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            private_channels: Vec<Channel>,
+            #[serde(default, deserialize_with = "read_states")]
+            read_state: Vec<ReadState>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            relationships: Vec<Relationship>,
+            #[serde(default, deserialize_with = "versioned")]
+            user_guild_settings: Vec<UserGuildSettings>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            users: Vec<User>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            merged_members: Vec<Vec<Member>>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            presences: Vec<Presence>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            sessions: Vec<Session>,
+        }
+
+        let mut raw = Raw::deserialize(deserializer)?;
+        let users: HashMap<Id, User> = raw.users.drain(..).map(|u| (u.id, u)).collect();
+        let user = |id: Id| {
+            users.get(&id).cloned().unwrap_or(User {
+                id,
+                ..User::default()
+            })
+        };
+        for channel in &mut raw.private_channels {
+            if channel.recipients.is_empty() {
+                channel.recipients = channel.recipient_ids.iter().map(|id| user(*id)).collect();
+            }
+        }
+        for relationship in &mut raw.relationships {
+            if relationship.user.is_none() {
+                relationship.user = Some(user(relationship.id));
+            }
+        }
+        for (guild, members) in raw.guilds.iter_mut().zip(raw.merged_members) {
+            guild.members.extend(members);
+        }
+        for guild in &mut raw.guilds {
+            for member in &mut guild.members {
+                if member.user.is_none()
+                    && let Some(id) = member.user_id
+                {
+                    member.user = users.get(&id).cloned();
+                }
+            }
+        }
+        Ok(Ready {
+            session_id: raw.session_id,
+            resume_gateway_url: raw.resume_gateway_url,
+            user: raw.user,
+            guilds: raw.guilds,
+            private_channels: raw.private_channels,
+            read_state: raw.read_state,
+            relationships: raw.relationships,
+            user_guild_settings: raw.user_guild_settings,
+            presences: raw.presences,
+            status: raw.sessions.first().map(|s| s.status).unwrap_or_default(),
+        })
+    }
+}
+
+/// The less urgent half of the startup data, sent right after [`Ready`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReadySupplemental {
+    pub presences: Vec<Presence>,
+    pub voice_states: Vec<VoiceState>,
+    pub members: Vec<(Id, Vec<Member>)>,
+    pub private_channels: Vec<Channel>,
+}
+
+impl<'de> Deserialize<'de> for ReadySupplemental {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SupplementalGuild {
+            id: Id,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            voice_states: Vec<VoiceState>,
+        }
+        #[derive(Deserialize, Default)]
+        struct Merged {
+            #[serde(default, deserialize_with = "lenient_vec")]
+            friends: Vec<Presence>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            guilds: Vec<Vec<Presence>>,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default, deserialize_with = "lenient_vec")]
+            guilds: Vec<SupplementalGuild>,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            merged_members: Vec<Vec<Member>>,
+            #[serde(default, deserialize_with = "null_default")]
+            merged_presences: Merged,
+            #[serde(default, deserialize_with = "lenient_vec")]
+            lazy_private_channels: Vec<Channel>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let ids: Vec<Id> = raw.guilds.iter().map(|g| g.id).collect();
+        let mut presences = raw.merged_presences.friends;
+        for (guild, list) in ids.iter().zip(raw.merged_presences.guilds) {
+            presences.extend(list.into_iter().map(|mut presence| {
+                presence.guild_id = Some(*guild);
+                presence
+            }));
+        }
+        let mut voice_states = Vec::new();
+        for guild in raw.guilds {
+            voice_states.extend(guild.voice_states.into_iter().map(|mut state| {
+                state.guild_id = Some(guild.id);
+                state
+            }));
+        }
+        Ok(ReadySupplemental {
+            presences,
+            voice_states,
+            members: ids.into_iter().zip(raw.merged_members).collect(),
+            private_channels: raw.lazy_private_channels,
+        })
+    }
+}
+
+/// Accepts both a bare array and the versioned `{"entries": [...]}` form.
+fn versioned<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let entries = match Value::deserialize(deserializer)? {
+        Value::Array(items) => items,
+        Value::Object(mut map) => match map.remove("entries") {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
 }
 
 /// How far the user has read in one channel.
@@ -179,6 +758,12 @@ pub struct MessageUpdate {
     pub attachments: Option<Vec<Attachment>>,
     #[serde(default, deserialize_with = "optional_lenient_vec")]
     pub embeds: Option<Vec<Embed>>,
+    #[serde(default, deserialize_with = "optional_lenient_vec")]
+    pub reactions: Option<Vec<Reaction>>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub flags: Option<u64>,
 }
 
 /// Like `lenient_vec`, but distinguishes an absent or null field (`None`)

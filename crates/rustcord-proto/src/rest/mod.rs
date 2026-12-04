@@ -4,7 +4,7 @@ mod client;
 mod error;
 mod ratelimit;
 
-pub use client::{Client, CreateMessage};
+pub use client::{Client, CreateMessage, Login, SearchPage, Upload, login, login_totp};
 pub use error::RestError;
 
 /// Base URL of the HTTP API.

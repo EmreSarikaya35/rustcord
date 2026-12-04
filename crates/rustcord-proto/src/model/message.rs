@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Id;
-use crate::model::User;
 use crate::model::lenient::{int_enum, lenient_option, lenient_vec, null_default};
+use crate::model::{Emoji, Member, User};
 
 int_enum! {
     pub enum MessageKind: u16 {
@@ -21,6 +21,7 @@ int_enum! {
         ThreadStarterMessage = 21,
         ContextMenuCommand = 23,
         AutoModerationAction = 24,
+        PollResult = 46,
     }
 }
 
@@ -60,8 +61,54 @@ pub struct Message {
     pub sticker_items: Vec<StickerItem>,
     /// Client-chosen value echoed back by the gateway, used to match an
     /// optimistic local message with its confirmed copy.
-    #[serde(default, deserialize_with = "lenient_option")]
+    #[serde(default, deserialize_with = "nonce")]
     pub nonce: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub guild_id: Option<Id>,
+    /// The author's membership, sent with live messages in servers.
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub member: Option<Member>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub mention_roles: Vec<Id>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub reactions: Vec<Reaction>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub pinned: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub flags: u64,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub message_reference: Option<MessageReference>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub webhook_id: Option<Id>,
+}
+
+/// The nonce is a string for user clients but bots may send an integer.
+fn nonce<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MessageReference {
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub message_id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub channel_id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub guild_id: Option<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Reaction {
+    #[serde(default, deserialize_with = "null_default")]
+    pub count: u32,
+    /// Whether the logged-in user reacted with this emoji.
+    #[serde(default, deserialize_with = "null_default")]
+    pub me: bool,
+    pub emoji: Emoji,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -74,6 +121,8 @@ pub struct Attachment {
     #[serde(default, deserialize_with = "null_default")]
     pub url: String,
     #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
     pub content_type: Option<String>,
     #[serde(default)]
     pub width: Option<u32>,
@@ -81,7 +130,7 @@ pub struct Attachment {
     pub height: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Embed {
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
@@ -89,6 +138,69 @@ pub struct Embed {
     pub url: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// RGB color of the left border.
+    #[serde(default)]
+    pub color: Option<u32>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub author: Option<EmbedAuthor>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub footer: Option<EmbedFooter>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub provider: Option<EmbedProvider>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub image: Option<EmbedMedia>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub thumbnail: Option<EmbedMedia>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub video: Option<EmbedMedia>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub fields: Vec<EmbedField>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EmbedAuthor {
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub proxy_icon_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EmbedFooter {
+    #[serde(default, deserialize_with = "null_default")]
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EmbedProvider {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EmbedMedia {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EmbedField {
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub value: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub inline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

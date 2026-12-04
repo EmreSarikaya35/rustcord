@@ -264,6 +264,7 @@ impl AppView {
         self.store.apply(&Event::MessageAck {
             channel_id: channel,
             message_id: message,
+            mention_count: Some(0),
         });
     }
 

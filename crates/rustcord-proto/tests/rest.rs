@@ -99,6 +99,7 @@ async fn send_message_with_reply() {
                 content: "hi".into(),
                 nonce: Some("n1".into()),
                 reply_to: Some(Id(10)),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -123,6 +124,7 @@ async fn send_message_plain_omits_optional_keys() {
                 content: "hi".into(),
                 nonce: None,
                 reply_to: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -185,6 +187,7 @@ async fn retries_after_429() {
                 content: "hi".into(),
                 nonce: None,
                 reply_to: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -213,6 +216,7 @@ async fn gives_up_after_three_retries() {
                 content: "hi".into(),
                 nonce: None,
                 reply_to: None,
+                attachments: Vec::new(),
             },
         )
         .await
@@ -363,6 +367,7 @@ async fn captcha_response_maps_to_error() {
                 content: "hi".into(),
                 nonce: None,
                 reply_to: None,
+                attachments: Vec::new(),
             },
         )
         .await

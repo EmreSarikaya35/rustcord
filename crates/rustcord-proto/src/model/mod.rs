@@ -4,9 +4,18 @@ mod channel;
 mod guild;
 pub(crate) mod lenient;
 mod message;
+mod permissions;
+mod presence;
 mod user;
 
-pub use channel::{Channel, ChannelKind};
-pub use guild::Guild;
-pub use message::{Attachment, Embed, Message, MessageKind, StickerItem};
+pub use channel::{Channel, ChannelKind, ThreadMetadata};
+pub use guild::{Emoji, Guild, Member};
+pub use message::{
+    Attachment, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider, Message,
+    MessageKind, MessageReference, Reaction, StickerItem,
+};
+pub use permissions::{Overwrite, OverwriteKind, Permissions, Role};
+pub use presence::{
+    Activity, ChannelOverride, Presence, Relationship, Status, UserGuildSettings, VoiceState,
+};
 pub use user::User;

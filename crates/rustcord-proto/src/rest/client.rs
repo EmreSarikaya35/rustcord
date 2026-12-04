@@ -7,7 +7,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::Id;
-use crate::model::Message;
+use crate::client::ClientProperties;
+use crate::model::{Channel, Emoji, Message};
 use crate::rest::RestError;
 use crate::rest::ratelimit::{Limiter, seconds};
 
@@ -21,10 +22,10 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
 
-const USER_AGENT: &str = concat!("rustcord/", env!("CARGO_PKG_VERSION"));
-
 pub struct Client {
     http: reqwest::Client,
+    /// For the CDN and other hosts that must not see the token.
+    plain: reqwest::Client,
     base_url: String,
     limiter: Limiter,
 }
@@ -45,26 +46,414 @@ pub struct CreateMessage {
     /// the one shown optimistically.
     pub nonce: Option<String>,
     pub reply_to: Option<Id>,
+    pub attachments: Vec<Upload>,
+}
+
+/// A file to attach to a message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for Upload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Upload({}, {} bytes)", self.filename, self.bytes.len())
+    }
+}
+
+/// The outcome of a password login.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Login {
+    Token(String),
+    /// A second factor is required; pass the ticket to [`login_totp`].
+    MfaRequired {
+        ticket: String,
+    },
+}
+
+impl fmt::Debug for Login {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Token(_) => "Login::Token(<redacted>)",
+            Self::MfaRequired { .. } => "Login::MfaRequired",
+        })
+    }
+}
+
+/// One page of search results.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchPage {
+    pub total: u32,
+    pub messages: Vec<Message>,
+}
+
+fn base_headers(properties: &ClientProperties) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let mut put = |name: &'static str, value: &str| {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            headers.insert(name, value);
+        }
+    };
+    put("x-super-properties", &properties.super_properties());
+    put("x-discord-locale", &properties.system_locale);
+    put(
+        "accept-language",
+        &format!("{},en;q=0.9", properties.system_locale),
+    );
+    put("origin", "https://discord.com");
+    put("referer", "https://discord.com/channels/@me");
+    headers
+}
+
+fn http_client(
+    properties: &ClientProperties,
+    headers: HeaderMap,
+) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .user_agent(&properties.browser_user_agent)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .build()
+}
+
+async fn login_request(
+    base_url: &str,
+    properties: &ClientProperties,
+    path: &str,
+    body: Value,
+) -> Result<Login, RestError> {
+    let http = http_client(properties, base_headers(properties))?;
+    let url = format!("{}{path}", base_url.trim_end_matches('/'));
+    let response = http.post(url).json(&body).send().await?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if let Some(token) = body.get("token").and_then(Value::as_str) {
+        return Ok(Login::Token(token.to_owned()));
+    }
+    if let Some(ticket) = body.get("ticket").and_then(Value::as_str) {
+        return Ok(Login::MfaRequired {
+            ticket: ticket.to_owned(),
+        });
+    }
+    Err(if body.get("captcha_key").is_some() {
+        RestError::CaptchaRequired
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
+        RestError::RateLimited {
+            retry_after: seconds(body["retry_after"].as_f64().unwrap_or(1.0)),
+        }
+    } else if status.is_client_error() {
+        RestError::Unauthorized
+    } else {
+        RestError::Http(status.as_u16())
+    })
+}
+
+/// Logs in with an email address (or phone number) and password.
+pub async fn login(
+    base_url: &str,
+    properties: &ClientProperties,
+    login: &str,
+    password: &str,
+) -> Result<Login, RestError> {
+    let body = json!({
+        "login": login,
+        "password": password,
+        "undelete": false,
+        "login_source": null,
+        "gift_code_sku_id": null,
+    });
+    login_request(base_url, properties, "/auth/login", body).await
+}
+
+/// Completes a login with a code from an authenticator app.
+pub async fn login_totp(
+    base_url: &str,
+    properties: &ClientProperties,
+    ticket: &str,
+    code: &str,
+) -> Result<Login, RestError> {
+    let body =
+        json!({"code": code, "ticket": ticket, "login_source": null, "gift_code_sku_id": null});
+    login_request(base_url, properties, "/auth/mfa/totp", body).await
+}
+
+/// Percent-encodes one path segment.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// How an emoji is spelled in a reaction route.
+fn reaction_segment(emoji: &Emoji) -> String {
+    let name = emoji.name.as_deref().unwrap_or("");
+    match emoji.id {
+        Some(id) => encode(&format!("{name}:{id}")),
+        None => encode(name),
+    }
 }
 
 impl Client {
     pub fn new(token: &str, base_url: &str) -> Result<Self, RestError> {
+        Self::with_properties(token, base_url, &ClientProperties::default(), None)
+    }
+
+    /// `timezone` is an IANA name such as `Europe/Istanbul`.
+    pub fn with_properties(
+        token: &str,
+        base_url: &str,
+        properties: &ClientProperties,
+        timezone: Option<&str>,
+    ) -> Result<Self, RestError> {
         let mut authorization =
             HeaderValue::from_str(token).map_err(|_| RestError::InvalidToken)?;
         authorization.set_sensitive(true);
-        let mut headers = HeaderMap::new();
+        let mut headers = base_headers(properties);
         headers.insert(AUTHORIZATION, authorization);
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        if let Some(timezone) = timezone.and_then(|tz| HeaderValue::from_str(tz).ok()) {
+            headers.insert("x-discord-timezone", timezone);
+        }
         Ok(Self {
-            http,
+            http: http_client(properties, headers)?,
+            plain: http_client(properties, HeaderMap::new())?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             limiter: Limiter::default(),
         })
+    }
+
+    /// Downloads a file from the CDN or any other URL, without credentials.
+    /// Fails for bodies larger than `max_bytes`.
+    pub async fn download(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, RestError> {
+        let mut response = self.plain.get(url).send().await?;
+        if !response.status().is_success() {
+            return Err(RestError::Http(response.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > max_bytes {
+                return Err(RestError::Decode("file too large".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        route: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Response, RestError> {
+        self.execute(route, || {
+            let request = self.request(method.clone(), path);
+            match body {
+                Some(body) => request.json(body),
+                None => request,
+            }
+        })
+        .await
+    }
+
+    async fn messages_from(response: Response) -> Result<Vec<Message>, RestError> {
+        match response.json::<Value>().await? {
+            Value::Array(items) => Ok(items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect()),
+            _ => Err(RestError::Decode("expected an array of messages".into())),
+        }
+    }
+
+    /// Fetches the messages surrounding `around`, newest first.
+    pub async fn get_messages_around(
+        &self,
+        channel: Id,
+        around: Id,
+        limit: u8,
+    ) -> Result<Vec<Message>, RestError> {
+        let route = format!("GET /channels/{channel}/messages");
+        let path = format!("/channels/{channel}/messages?around={around}&limit={limit}");
+        Self::messages_from(self.call(Method::GET, &route, &path, None).await?).await
+    }
+
+    pub async fn get_pins(&self, channel: Id) -> Result<Vec<Message>, RestError> {
+        let route = format!("GET /channels/{channel}/pins");
+        let path = format!("/channels/{channel}/pins");
+        Self::messages_from(self.call(Method::GET, &route, &path, None).await?).await
+    }
+
+    pub async fn set_pinned(
+        &self,
+        channel: Id,
+        message: Id,
+        pinned: bool,
+    ) -> Result<(), RestError> {
+        let route = format!("PUT /channels/{channel}/pins/:id");
+        let path = format!("/channels/{channel}/pins/{message}");
+        let method = if pinned { Method::PUT } else { Method::DELETE };
+        self.call(method, &route, &path, None).await.map(drop)
+    }
+
+    /// Shows the user as typing for the next ten seconds.
+    pub async fn trigger_typing(&self, channel: Id) -> Result<(), RestError> {
+        let route = format!("POST /channels/{channel}/typing");
+        let path = format!("/channels/{channel}/typing");
+        self.call(Method::POST, &route, &path, None).await.map(drop)
+    }
+
+    pub async fn add_reaction(
+        &self,
+        channel: Id,
+        message: Id,
+        emoji: &Emoji,
+    ) -> Result<(), RestError> {
+        let route = format!("PUT /channels/{channel}/messages/:id/reactions");
+        let path = format!(
+            "/channels/{channel}/messages/{message}/reactions/{}/@me?location=Message&type=0",
+            reaction_segment(emoji)
+        );
+        self.call(Method::PUT, &route, &path, None).await.map(drop)
+    }
+
+    pub async fn remove_reaction(
+        &self,
+        channel: Id,
+        message: Id,
+        emoji: &Emoji,
+    ) -> Result<(), RestError> {
+        let route = format!("DELETE /channels/{channel}/messages/:id/reactions");
+        let path = format!(
+            "/channels/{channel}/messages/{message}/reactions/{}/0/@me?location=Message&burst=false",
+            reaction_segment(emoji)
+        );
+        self.call(Method::DELETE, &route, &path, None)
+            .await
+            .map(drop)
+    }
+
+    /// Opens (or returns the existing) DM with a user.
+    pub async fn create_dm(&self, user: Id) -> Result<Channel, RestError> {
+        let body = json!({"recipients": [user]});
+        let response = self
+            .call(
+                Method::POST,
+                "POST /users/@me/channels",
+                "/users/@me/channels",
+                Some(&body),
+            )
+            .await?;
+        Ok(response.json().await?)
+    }
+
+    /// Searches a server (`guild`) or a private channel for messages.
+    pub async fn search(
+        &self,
+        guild: Option<Id>,
+        channel: Option<Id>,
+        query: &str,
+        offset: u32,
+    ) -> Result<SearchPage, RestError> {
+        let base = match (guild, channel) {
+            (Some(guild), _) => format!("/guilds/{guild}/messages/search"),
+            (None, Some(channel)) => format!("/channels/{channel}/messages/search"),
+            (None, None) => return Ok(SearchPage::default()),
+        };
+        let mut path = format!("{base}?content={}&offset={offset}", encode(query));
+        if let (Some(_), Some(channel)) = (guild, channel) {
+            path.push_str(&format!("&channel_id={channel}"));
+        }
+        let route = format!("GET {base}");
+        let mut body: Value = self
+            .call(Method::GET, &route, &path, None)
+            .await?
+            .json()
+            .await?;
+        let total = body["total_results"].as_u64().unwrap_or(0) as u32;
+        // Each hit is an array of context messages; the hit itself comes first.
+        let messages = match body["messages"].take() {
+            Value::Array(groups) => groups
+                .into_iter()
+                .filter_map(|mut group| match group.get_mut(0).map(Value::take) {
+                    Some(hit) => serde_json::from_value(hit).ok(),
+                    None => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Ok(SearchPage { total, messages })
+    }
+
+    /// Sends, accepts (`PUT`) or removes a friend request or friendship.
+    pub async fn set_relationship(&self, user: Id, friend: bool) -> Result<(), RestError> {
+        let path = format!("/users/@me/relationships/{user}");
+        let (method, body) = if friend {
+            (Method::PUT, Some(json!({})))
+        } else {
+            (Method::DELETE, None)
+        };
+        self.call(method, "/users/@me/relationships/:id", &path, body.as_ref())
+            .await
+            .map(drop)
+    }
+
+    /// Leaves a server.
+    pub async fn leave_guild(&self, guild: Id) -> Result<(), RestError> {
+        let path = format!("/users/@me/guilds/{guild}");
+        let body = json!({"lurking": false});
+        self.call(
+            Method::DELETE,
+            "DELETE /users/@me/guilds/:id",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Mutes or unmutes a server, or one channel of it.
+    pub async fn set_muted(
+        &self,
+        guild: Option<Id>,
+        channel: Option<Id>,
+        muted: bool,
+    ) -> Result<(), RestError> {
+        let guild = guild.map_or("@me".to_owned(), |id| id.to_string());
+        let path = format!("/users/@me/guilds/{guild}/settings");
+        let body = match channel {
+            Some(channel) => json!({"channel_overrides": {channel.to_string(): {"muted": muted}}}),
+            None => json!({"muted": muted}),
+        };
+        self.call(
+            Method::PATCH,
+            "PATCH /users/@me/guilds/:id/settings",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Starts ringing the other participants of a private channel.
+    pub async fn ring(&self, channel: Id) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}/call/ring");
+        let body = json!({"recipients": null});
+        self.call(
+            Method::POST,
+            "POST /channels/:id/call/ring",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
     }
 
     /// Fetches up to `limit` messages, newest first, optionally only those
@@ -88,13 +477,7 @@ impl Client {
                 request
             })
             .await?;
-        match response.json::<Value>().await? {
-            Value::Array(items) => Ok(items
-                .into_iter()
-                .filter_map(|item| serde_json::from_value(item).ok())
-                .collect()),
-            _ => Err(RestError::Decode("expected an array of messages".into())),
-        }
+        Self::messages_from(response).await
     }
 
     pub async fn send_message(
@@ -116,12 +499,26 @@ impl Client {
             message_reference: message.reply_to.map(|id| json!({"message_id": id})),
         };
         let route = format!("POST /channels/{channel}/messages");
-        let response = self
-            .execute(&route, || {
-                self.request(Method::POST, &format!("/channels/{channel}/messages"))
-                    .json(&body)
+        let path = format!("/channels/{channel}/messages");
+        let response = if message.attachments.is_empty() {
+            self.execute(&route, || self.request(Method::POST, &path).json(&body))
+                .await?
+        } else {
+            let payload = serde_json::to_string(&body).unwrap_or_default();
+            self.execute(&route, || {
+                let mut form =
+                    reqwest::multipart::Form::new().text("payload_json", payload.clone());
+                for (index, upload) in message.attachments.iter().enumerate() {
+                    let part = reqwest::multipart::Part::bytes(upload.bytes.clone())
+                        .file_name(upload.filename.clone());
+                    form = form.part(format!("files[{index}]"), part);
+                }
+                self.request(Method::POST, &path)
+                    .timeout(Duration::from_secs(600))
+                    .multipart(form)
             })
-            .await?;
+            .await?
+        };
         Ok(response.json().await?)
     }
 

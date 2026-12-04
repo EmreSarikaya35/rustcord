@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::gateway::{Action, Event, FatalReason, Identify, Incoming, Session};
+use crate::gateway::{Action, Event, FatalReason, Identify, Incoming, Outgoing, Session};
 
 /// Default gateway address.
 pub const DEFAULT_GATEWAY_URL: &str = "wss://gateway.discord.gg";
@@ -63,6 +63,9 @@ pub fn backoff_delay(backoff: &Backoff, attempt: u32) -> Duration {
         .map_or(backoff.max, |delay| delay.min(backoff.max))
 }
 
+// Events vastly outnumber status changes, so boxing them would only add an
+// allocation per event.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum GatewayUpdate {
     Event(Event),
@@ -84,11 +87,18 @@ pub enum ConnStatus {
 /// Keeps the gateway connection alive. Dropping it closes the connection.
 #[derive(Debug)]
 pub struct GatewayHandle {
+    commands: mpsc::UnboundedSender<Outgoing>,
     shutdown: Arc<Notify>,
     task: Option<JoinHandle<()>>,
 }
 
 impl GatewayHandle {
+    /// Queues a frame. It is sent once the session is established; frames
+    /// queued while disconnected go out after the next READY or RESUMED.
+    pub fn send(&self, frame: Outgoing) {
+        let _ = self.commands.send(frame);
+    }
+
     /// Asks the driver to close the connection and stop.
     pub fn shutdown(&self) {
         self.shutdown.notify_one();
@@ -116,7 +126,10 @@ impl Drop for GatewayHandle {
 pub fn connect(config: GatewayConfig) -> (mpsc::Receiver<GatewayUpdate>, GatewayHandle) {
     let (updates, receiver) = mpsc::channel(UPDATE_BUFFER);
     let shutdown = Arc::new(Notify::new());
+    let (commands, command_receiver) = mpsc::unbounded_channel();
     let driver = Driver {
+        commands: command_receiver,
+        established: false,
         session: Session::new(config.identify.clone()).with_jitter(random_fraction()),
         config,
         updates,
@@ -134,6 +147,7 @@ pub fn connect(config: GatewayConfig) -> (mpsc::Receiver<GatewayUpdate>, Gateway
     (
         receiver,
         GatewayHandle {
+            commands,
             shutdown,
             task: Some(task),
         },
@@ -152,6 +166,9 @@ struct Driver {
     config: GatewayConfig,
     session: Session,
     updates: mpsc::Sender<GatewayUpdate>,
+    commands: mpsc::UnboundedReceiver<Outgoing>,
+    /// Whether the current connection has an identified or resumed session.
+    established: bool,
     /// Consecutive failed attempts since the session was last established.
     attempt: u32,
 }
@@ -188,6 +205,7 @@ impl Driver {
 
     async fn run_connection(&mut self, mut socket: Socket) -> Outcome {
         let mut wake: Option<Instant> = None;
+        self.established = false;
         loop {
             let tick = async {
                 match wake {
@@ -212,6 +230,9 @@ impl Driver {
                     wake = None;
                     self.session.on_tick(Instant::now())
                 }
+                Some(frame) = self.commands.recv(), if self.established => {
+                    vec![Action::Send(frame)]
+                }
             };
 
             for action in actions {
@@ -225,6 +246,7 @@ impl Driver {
                     Action::Emit(event) => {
                         if matches!(event, Event::Ready(_) | Event::Resumed) {
                             self.attempt = 0;
+                            self.established = true;
                             if !self
                                 .send(GatewayUpdate::Status(ConnStatus::Connected))
                                 .await

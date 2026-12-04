@@ -1,24 +1,14 @@
 use std::time::{Duration, Instant};
 
 use rustcord_proto::Id;
-use rustcord_proto::gateway::{
-    Action, Event, FatalReason, Identify, IdentifyProperties, Incoming, Outgoing, Session,
-};
+use rustcord_proto::client::ClientProperties;
+use rustcord_proto::gateway::{Action, Event, FatalReason, Identify, Incoming, Outgoing, Session};
 use serde_json::json;
 
 const INTERVAL: Duration = Duration::from_millis(40_000);
 
 fn identify() -> Identify {
-    Identify {
-        token: "tok".into(),
-        properties: IdentifyProperties {
-            os: "os".into(),
-            browser: "b".into(),
-            device: "".into(),
-        },
-        capabilities: None,
-        compress: false,
-    }
+    Identify::new("tok", ClientProperties::default())
 }
 
 fn frame(value: serde_json::Value) -> Incoming {

@@ -6,7 +6,10 @@ mod opcode;
 mod payload;
 mod session;
 
-pub use event::{Event, MessageUpdate, ReadState, Ready};
+pub use event::{
+    Call, ChannelUnread, Event, MemberListGroup, MemberListItem, MemberListOp, MemberListUpdate,
+    MessageUpdate, PassiveUpdate, ReactionEvent, ReadState, Ready, ReadySupplemental, VoiceServer,
+};
 pub use opcode::Opcode;
-pub use payload::{Identify, IdentifyProperties, Incoming, Outgoing};
+pub use payload::{GuildSubscription, Identify, Incoming, Outgoing};
 pub use session::{Action, FatalReason, Session};

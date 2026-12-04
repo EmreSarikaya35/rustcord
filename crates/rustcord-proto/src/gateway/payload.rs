@@ -1,10 +1,12 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ProtoError;
+use crate::client::ClientProperties;
 use crate::gateway::Opcode;
+use crate::model::Status;
+use crate::{Id, ProtoError};
 
 /// A frame received from the gateway.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -33,34 +35,66 @@ impl Incoming {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+/// The handshake that starts a session.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Identify {
     pub token: String,
-    pub properties: IdentifyProperties,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<u32>,
-    pub compress: bool,
+    pub properties: ClientProperties,
+    pub capabilities: u32,
+    /// The status to start with. Discord restores the last known status of
+    /// the account when this is `None`.
+    pub status: Option<Status>,
+}
+
+impl Identify {
+    pub fn new(token: impl Into<String>, properties: ClientProperties) -> Self {
+        Self {
+            token: token.into(),
+            properties,
+            capabilities: crate::client::CAPABILITIES,
+            status: None,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "token": self.token,
+            "capabilities": self.capabilities,
+            "properties": self.properties,
+            "presence": {
+                "status": self.status.map_or("unknown", Status::as_str),
+                "since": 0,
+                "activities": [],
+                "afk": false,
+            },
+            "compress": false,
+            "client_state": {"guild_versions": {}},
+        })
+    }
 }
 
 impl fmt::Debug for Identify {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Identify")
             .field("token", &"<redacted>")
-            .field("properties", &self.properties)
             .field("capabilities", &self.capabilities)
-            .field("compress", &self.compress)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct IdentifyProperties {
-    pub os: String,
-    pub browser: String,
-    pub device: String,
+/// Which live data of a server the gateway should send.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuildSubscription {
+    pub typing: bool,
+    pub activities: bool,
+    pub threads: bool,
+    /// Member list ranges to keep in sync, per channel.
+    pub channels: Vec<(Id, Vec<(u32, u32)>)>,
 }
 
 /// A frame sent to the gateway.
+// Frames are built once and serialized right away; their size is irrelevant.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq)]
 pub enum Outgoing {
     Heartbeat(Option<u64>),
@@ -70,25 +104,99 @@ pub enum Outgoing {
         session_id: String,
         seq: u64,
     },
+    /// Subscribes to live events of servers. Large servers send messages,
+    /// typing and member updates only to subscribed sessions.
+    GuildSubscriptions(Vec<(Id, GuildSubscription)>),
+    RequestGuildMembers {
+        guild_id: Id,
+        user_ids: Vec<Id>,
+        presences: bool,
+    },
+    UpdatePresence {
+        status: Status,
+        afk: bool,
+    },
+    /// Joins, moves between or (with no channel) leaves voice channels.
+    UpdateVoiceState {
+        guild_id: Option<Id>,
+        channel_id: Option<Id>,
+        self_mute: bool,
+        self_deaf: bool,
+        self_video: bool,
+    },
+    /// Asks for the ongoing call of a private channel.
+    RequestCallConnect {
+        channel_id: Id,
+    },
 }
 
 impl Outgoing {
     pub fn to_json(&self) -> String {
         let (op, d) = match self {
-            Self::Heartbeat(seq) => (Opcode::Heartbeat, json!(seq)),
-            Self::Identify(identify) => (Opcode::Identify, json!(identify)),
+            Self::Heartbeat(seq) => (1, json!(seq)),
+            Self::Identify(identify) => (2, identify.to_value()),
             Self::Resume {
                 token,
                 session_id,
                 seq,
             } => (
-                Opcode::Resume,
+                6,
                 json!({"token": token, "session_id": session_id, "seq": seq}),
             ),
+            Self::GuildSubscriptions(guilds) => {
+                let mut subscriptions = serde_json::Map::new();
+                for (guild, sub) in guilds {
+                    let mut channels = serde_json::Map::new();
+                    for (channel, ranges) in &sub.channels {
+                        let ranges: Vec<[u32; 2]> = ranges.iter().map(|r| [r.0, r.1]).collect();
+                        channels.insert(channel.to_string(), json!(ranges));
+                    }
+                    subscriptions.insert(
+                        guild.to_string(),
+                        json!({
+                            "typing": sub.typing,
+                            "activities": sub.activities,
+                            "threads": sub.threads,
+                            "channels": channels,
+                        }),
+                    );
+                }
+                (37, json!({"subscriptions": subscriptions}))
+            }
+            Self::RequestGuildMembers {
+                guild_id,
+                user_ids,
+                presences,
+            } => (
+                8,
+                json!({"guild_id": [guild_id], "user_ids": user_ids, "presences": presences}),
+            ),
+            Self::UpdatePresence { status, afk } => (
+                3,
+                json!({"status": status.as_str(), "since": 0, "activities": [], "afk": afk}),
+            ),
+            Self::UpdateVoiceState {
+                guild_id,
+                channel_id,
+                self_mute,
+                self_deaf,
+                self_video,
+            } => (
+                4,
+                json!({
+                    "guild_id": guild_id,
+                    "channel_id": channel_id,
+                    "self_mute": self_mute,
+                    "self_deaf": self_deaf,
+                    "self_video": self_video,
+                    "flags": 2,
+                }),
+            ),
+            Self::RequestCallConnect { channel_id } => (13, json!({"channel_id": channel_id})),
         };
         // Built by hand so that `op` always comes first, which keeps frames
         // easy to read in logs and stable in tests.
-        format!(r#"{{"op":{},"d":{}}}"#, op.raw(), d)
+        format!(r#"{{"op":{op},"d":{d}}}"#)
     }
 }
 
@@ -105,6 +213,8 @@ impl fmt::Debug for Outgoing {
                 .field("session_id", session_id)
                 .field("seq", seq)
                 .finish(),
+            // None of the remaining frames carries a secret.
+            other => f.write_str(&other.to_json()),
         }
     }
 }

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::Id;
 use crate::model::lenient::null_default;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct User {
     pub id: Id,
     #[serde(default, deserialize_with = "null_default")]
@@ -14,6 +14,9 @@ pub struct User {
     pub avatar: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub bot: bool,
+    /// Legacy four-digit tag; `"0"` or absent for migrated accounts.
+    #[serde(default)]
+    pub discriminator: Option<String>,
 }
 
 impl User {

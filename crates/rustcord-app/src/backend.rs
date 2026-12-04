@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::thread;
 
 use rustcord_proto::Id;
+use rustcord_proto::client::ClientProperties;
+use rustcord_proto::gateway::Identify;
 use rustcord_proto::gateway::conn::{
     Backoff, DEFAULT_GATEWAY_URL, GatewayConfig, GatewayUpdate, connect,
 };
-use rustcord_proto::gateway::{Identify, IdentifyProperties};
 use rustcord_proto::model::Message;
 use rustcord_proto::rest::{Client, CreateMessage, DEFAULT_BASE_URL, RestError};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -79,16 +80,7 @@ pub fn start(token: String) -> Result<(Backend, UnboundedReceiver<BackendEvent>)
     let (events, event_rx) = unbounded_channel::<BackendEvent>();
     let config = GatewayConfig {
         url: DEFAULT_GATEWAY_URL.to_owned(),
-        identify: Identify {
-            token,
-            properties: IdentifyProperties {
-                os: std::env::consts::OS.to_owned(),
-                browser: "rustcord".to_owned(),
-                device: String::new(),
-            },
-            capabilities: None,
-            compress: false,
-        },
+        identify: Identify::new(token, ClientProperties::default()),
         backoff: Backoff::default(),
     };
 
@@ -150,6 +142,7 @@ fn run(command: Command, rest: &Arc<Client>, events: &UnboundedSender<BackendEve
                     content,
                     nonce: None,
                     reply_to: None,
+                    attachments: Vec::new(),
                 };
                 match rest.send_message(channel, &message).await {
                     // The message itself arrives over the gateway.
