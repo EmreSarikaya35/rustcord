@@ -1,0 +1,12 @@
+[package]
+name = "rustcord-proto"
+description = "Discord gateway, REST and data models for rustcord"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

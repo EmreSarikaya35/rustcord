@@ -1,0 +1,10 @@
+[package]
+name = "rustcord-state"
+description = "In-memory client state for rustcord"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustcord-proto = { path = "../rustcord-proto" }
