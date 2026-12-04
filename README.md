@@ -7,8 +7,7 @@ starts instantly, stays under 100 MB of memory when idle and scrolls without
 dropping frames. The interface follows the familiar four-column layout with far
 fewer animations.
 
-> **Status:** early development. The protocol and state layers are in place; the
-> application window is not built yet.
+> **Status:** early development. Text chat works in a first, rough form.
 
 ## Warning
 
@@ -30,11 +29,56 @@ See [docs/design.md](docs/design.md) for the design and
 
 ## Building
 
+You need a recent stable Rust (1.100 or newer; run `rustup update stable`).
+On macOS you also need Xcode. If the build stops with an error that mentions
+`metal`, install the full Xcode app and select it:
+
 ```sh
-cargo test --workspace
+sudo xcode-select -s /Applications/Xcode.app
 ```
 
-The first target platform is macOS on Apple Silicon.
+Build and run the app:
+
+```sh
+cargo run --release -p rustcord-app
+```
+
+Try the interface with made-up data and no network or account:
+
+```sh
+cargo run --release -p rustcord-app -- --demo
+```
+
+Run the scrolling benchmark (50,000 messages in one list):
+
+```sh
+cargo run --release -p rustcord-app --example scroll_spike
+```
+
+Run the tests of the protocol and state layers:
+
+```sh
+cargo test
+```
+
+The first target platform is macOS on Apple Silicon. The app also builds on
+Linux, which needs the development packages for xkbcommon, Wayland, XCB,
+Vulkan, fontconfig and ALSA.
+
+## What works
+
+- Logging in with an account token (kept in memory only for now)
+- Server list, channel list with categories, direct messages
+- Reading messages, loading older ones while scrolling up
+- Sending messages
+- Unread markers and mention counts; opening a channel marks it read
+- Bold, italic, underline, strikethrough, code, quotes, links and mentions
+- Automatic reconnection
+
+Not there yet: avatars and images (initials are shown instead), editing and
+deleting from the interface, replies, emoji pictures, saving the token in the
+keychain, channel permissions (channels you cannot read are listed and show an
+error when opened), voice and video.
 
 ## Layout
 
@@ -42,7 +86,7 @@ The first target platform is macOS on Apple Silicon.
 | --- | --- |
 | `rustcord-proto` | Gateway, REST and data models. No UI dependencies. |
 | `rustcord-state` | In-memory cache that applies gateway events. |
-| `rustcord-app` | The GPUI application (not yet added). |
+| `rustcord-app` | The GPUI application. |
 
 ## License
 

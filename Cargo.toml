@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/rustcord-proto", "crates/rustcord-state"]
+members = ["crates/rustcord-proto", "crates/rustcord-state", "crates/rustcord-app"]
+# The application pulls in the whole UI stack; plain `cargo test` stays fast.
+default-members = ["crates/rustcord-proto", "crates/rustcord-state"]
 
 [workspace.package]
 version = "0.1.0"
