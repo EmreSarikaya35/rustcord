@@ -1,0 +1,26 @@
+[package]
+name = "rustcord-voice"
+description = "Voice connections for rustcord: signaling, transport, codecs and audio devices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustcord-proto = { path = "../rustcord-proto" }
+# End-to-end encryption of calls (the DAVE protocol).
+davey = "0.1.5"
+# libopus translated to Rust: no C toolchain is needed to build.
+unsafe-libopus = "0.2.0"
+cpal = "0.18.2"
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.54.1", features = ["time", "sync", "rt", "net", "macros"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net"] }
