@@ -43,6 +43,9 @@ pub enum Effect {
     Joining(Target),
     /// Tell the UI the call is over.
     Ended(EndReason),
+    /// The voice server let go of the client without the gateway saying
+    /// why yet. Call `on_wait_over` in a few seconds.
+    Wait,
 }
 
 pub struct Coordinator {
@@ -58,6 +61,10 @@ pub struct Coordinator {
     muted: bool,
     deafened: bool,
     rejoins: u32,
+    /// Leaves this client sent itself and whose echo is still to come.
+    own_leaves: u32,
+    /// Set while waiting for the gateway to explain a removal.
+    waiting: bool,
     pub prefs: VoicePrefs,
 }
 
@@ -73,6 +80,8 @@ impl Coordinator {
             muted: false,
             deafened: false,
             rejoins: 0,
+            own_leaves: 0,
+            waiting: false,
             prefs,
         }
     }
@@ -100,6 +109,8 @@ impl Coordinator {
         let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
         self.target = Some(target);
         self.rejoins = 0;
+        self.own_leaves = 0;
+        self.waiting = false;
         effects.push(self.state_frame(Some(target), target.guild));
         effects.push(Effect::Joining(target));
         effects
@@ -109,6 +120,7 @@ impl Coordinator {
         let Some(target) = self.target.take() else {
             return Vec::new();
         };
+        self.waiting = false;
         let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
         effects.push(self.state_frame(None, target.guild));
         effects.push(Effect::Ended(EndReason::Left));
@@ -142,6 +154,16 @@ impl Coordinator {
                 let Some(target) = self.target else {
                     return Vec::new();
                 };
+                if state.guild_id != target.guild {
+                    // The goodbye of the server a call was just moved away
+                    // from, or news about another device of the account.
+                    return Vec::new();
+                }
+                if state.channel_id.is_none() && self.own_leaves > 0 {
+                    // The echo of a leave this client sent to join anew.
+                    self.own_leaves -= 1;
+                    return Vec::new();
+                }
                 let elsewhere = self
                     .gateway_session
                     .as_ref()
@@ -150,6 +172,7 @@ impl Coordinator {
                     // Disconnected by someone, or the account joined from
                     // another device, which takes the call over.
                     self.target = None;
+                    self.waiting = false;
                     let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
                     effects.push(Effect::Ended(EndReason::Removed));
                     return effects;
@@ -203,6 +226,7 @@ impl Coordinator {
         let session_id = self.session_id.clone()?;
         let (endpoint, token) = self.server.clone()?;
         self.connected = true;
+        self.waiting = false;
         Some(Effect::Connect(Box::new(VoiceParams {
             endpoint,
             server_id: target.guild.unwrap_or(target.channel),
@@ -234,16 +258,40 @@ impl Coordinator {
             self.rejoins += 1;
             self.session_id = None;
             self.server = None;
+            self.own_leaves += 1;
             // Leaving and joining makes the gateway hand out a new session.
             return vec![
                 self.state_frame(None, target.guild),
                 self.state_frame(Some(target), target.guild),
             ];
         }
-        self.target = None;
         self.session_id = None;
         self.server = None;
+        if reason == EndReason::Removed {
+            // A move to another channel looks like this when the voice
+            // server is quicker than the gateway. Give the gateway a moment
+            // to say where the user is now before treating it as a kick.
+            self.waiting = true;
+            return vec![Effect::Wait];
+        }
+        self.target = None;
         vec![self.state_frame(None, target.guild), Effect::Ended(reason)]
+    }
+
+    /// The gateway did not explain a removal in time: the call is over.
+    pub fn on_wait_over(&mut self) -> Vec<Effect> {
+        if !std::mem::take(&mut self.waiting) || self.connected {
+            return Vec::new();
+        }
+        let Some(target) = self.target.take() else {
+            return Vec::new();
+        };
+        self.session_id = None;
+        self.server = None;
+        vec![
+            self.state_frame(None, target.guild),
+            Effect::Ended(EndReason::Removed),
+        ]
     }
 }
 
@@ -361,7 +409,7 @@ mod tests {
             channel: Id(50),
         };
         voice.join(call);
-        voice.on_gateway(&state(7, Some(50), "gateway"));
+        voice.on_gateway(&state_in(None, Some(50)));
         assert!(
             voice
                 .on_gateway(&server(None, Some(51), Some("other")))
@@ -512,5 +560,92 @@ mod tests {
         let effects = voice.on_gateway(&ready());
         assert!(matches!(effects[0], Effect::Hangup));
         assert_eq!(sent(&effects[1]).0, Some(Id(10)));
+    }
+
+    fn connected() -> Coordinator {
+        let mut voice = coordinator();
+        voice.join(GUILD);
+        voice.on_gateway(&state(7, Some(10), "gateway"));
+        voice.on_gateway(&server(Some(1), None, Some("voice.example")));
+        voice
+    }
+
+    fn state_in(guild: Option<u64>, channel: Option<u64>) -> Event {
+        Event::VoiceStateUpdate {
+            state: Box::new(VoiceState {
+                guild_id: guild.map(Id),
+                channel_id: channel.map(Id),
+                user_id: Id(7),
+                session_id: "gateway".to_owned(),
+                ..VoiceState::default()
+            }),
+            member: None,
+        }
+    }
+
+    #[test]
+    fn switching_servers_survives_the_old_servers_goodbye() {
+        let mut voice = connected();
+        let other = Target {
+            guild: Some(Id(2)),
+            channel: Id(20),
+        };
+        voice.join(other);
+        // The old server reports that the user left it.
+        assert!(voice.on_gateway(&state_in(Some(1), None)).is_empty());
+        assert!(voice.on_gateway(&state_in(Some(2), Some(20))).is_empty());
+        let effects = voice.on_gateway(&server(Some(2), None, Some("voice2.example")));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Connect(params)] if params.channel_id == Id(20))
+        );
+    }
+
+    #[test]
+    fn rejoining_after_a_lost_session_survives_its_own_leave() {
+        let mut voice = connected();
+        voice.on_ended(EndReason::SessionLost);
+        // The gateway echoes the leave, then the join.
+        assert!(voice.on_gateway(&state_in(Some(1), None)).is_empty());
+        assert!(voice.on_gateway(&state_in(Some(1), Some(10))).is_empty());
+        let effects = voice.on_gateway(&server(Some(1), None, Some("voice.example")));
+        assert!(matches!(effects.as_slice(), [Effect::Connect(_)]));
+        // A later leave is a real one again.
+        let effects = voice.on_gateway(&state_in(Some(1), None));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Hangup, Effect::Ended(EndReason::Removed)]
+        ));
+    }
+
+    #[test]
+    fn a_move_announced_by_the_voice_server_first_is_followed() {
+        let mut voice = connected();
+        // The voice server closes before the gateway says where to.
+        let effects = voice.on_ended(EndReason::Removed);
+        assert!(matches!(effects.as_slice(), [Effect::Wait]), "{effects:?}");
+        let effects = voice.on_gateway(&state_in(Some(1), Some(11)));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Joining(Target {
+                channel: Id(11),
+                ..
+            })]
+        ));
+        let effects = voice.on_gateway(&server(Some(1), None, Some("voice2.example")));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Connect(params)] if params.channel_id == Id(11))
+        );
+        // The wait running out afterwards changes nothing.
+        assert!(voice.on_wait_over().is_empty());
+    }
+
+    #[test]
+    fn a_removal_nobody_explains_ends_the_call_after_the_wait() {
+        let mut voice = connected();
+        voice.on_ended(EndReason::Removed);
+        let effects = voice.on_wait_over();
+        assert_eq!(sent(&effects[0]).0, None);
+        assert!(matches!(effects[1], Effect::Ended(EndReason::Removed)));
+        assert!(voice.on_wait_over().is_empty());
     }
 }

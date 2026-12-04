@@ -739,3 +739,74 @@ fn window_from_the_middle_does_not_take_live_messages() {
     );
     assert_eq!(store.last_read(Id(101)), Some(Id(900)));
 }
+
+#[test]
+fn a_full_user_cache_never_forgets_who_the_user_is() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "1", "username": "me"}, "roles": ["7"]}),
+    ));
+    assert!(store.can_view(Id(102)));
+    // A long session meets more people than the cache holds.
+    for author in 0..20_001u64 {
+        store.apply(&create(1_000_000 + author, 101, 10_000 + author));
+    }
+    assert!(store.can_view(Id(102)), "own roles were forgotten");
+    assert_eq!(store.me().map(|me| me.username.as_str()), Some("me"));
+}
+
+#[test]
+fn someone_going_offline_is_not_remembered_forever() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let presence = |status: &str| {
+        ev(
+            "PRESENCE_UPDATE",
+            json!({"user": {"id": "77"}, "status": status}),
+        )
+    };
+    store.apply(&presence("online"));
+    assert_eq!(store.presence_count(), 1 + store_presences_at_ready());
+    store.apply(&presence("offline"));
+    assert_eq!(store.presence_count(), store_presences_at_ready());
+}
+
+fn store_presences_at_ready() -> usize {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    store.presence_count()
+}
+
+#[test]
+fn a_member_list_for_other_channels_replaces_the_old_one() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    let member = |id: u64| {
+        json!({"member": {"user": {"id": id.to_string(), "username": format!("u{id}")}, "roles": [],
+        "presence": {"user": {"id": id.to_string()}, "status": "online"}}})
+    };
+    let sync = |list: &str, items: Vec<Value>| {
+        ev(
+            "GUILD_MEMBER_LIST_UPDATE",
+            json!({"guild_id": "100", "id": list, "member_count": 3, "online_count": 2, "groups": [],
+                "ops": [{"op": "SYNC", "range": [0, 99], "items": items}]}),
+        )
+    };
+    store.apply(&sync("a", vec![member(2), member(3), member(4)]));
+    assert_eq!(store.member_list(Id(100)).unwrap().rows.len(), 3);
+    // Another channel has another list, and it is shorter.
+    store.apply(&sync("b", vec![member(2)]));
+    assert_eq!(store.member_list(Id(100)).unwrap().rows.len(), 1);
+    // A fresh sync of the same list also drops what it no longer holds.
+    store.apply(&sync("b", vec![]));
+    assert_eq!(store.member_list(Id(100)).unwrap().rows.len(), 0);
+    // Incremental changes meant for a list that is not shown are ignored.
+    store.apply(&ev(
+        "GUILD_MEMBER_LIST_UPDATE",
+        json!({"guild_id": "100", "id": "a", "member_count": 3, "online_count": 2, "groups": [],
+            "ops": [{"op": "INSERT", "index": 0, "item": member(9)}]}),
+    ));
+    assert_eq!(store.member_list(Id(100)).unwrap().rows.len(), 0);
+}

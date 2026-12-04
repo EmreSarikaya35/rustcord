@@ -371,12 +371,46 @@ impl Event {
     }
 
     fn decode(name: &str, mut d: Value) -> Option<Event> {
+        /// Removes the offending values a decoder quotes in its message, so
+        /// that an error can be logged without leaking what was received.
+        /// Field names, which are short identifiers in backticks, stay.
+        fn sanitize(reason: &str) -> String {
+            let mut clean = String::with_capacity(reason.len());
+            let mut rest = reason;
+            while let Some(open) = rest.find(['"', '`']) {
+                let quote = rest[open..].chars().next().unwrap_or('"');
+                clean.push_str(&rest[..open]);
+                let inner = &rest[open + 1..];
+                let Some(close) = inner.find(quote) else {
+                    // An unterminated quote: drop everything after it.
+                    rest = "";
+                    clean.push('…');
+                    break;
+                };
+                let quoted = &inner[..close];
+                let is_name = quote == '`'
+                    && quoted.len() <= 40
+                    && !quoted.is_empty()
+                    && quoted.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+                if is_name {
+                    clean.push('`');
+                    clean.push_str(quoted);
+                    clean.push('`');
+                } else {
+                    clean.push('…');
+                }
+                rest = &inner[close + 1..];
+            }
+            clean.push_str(rest);
+            clean
+        }
+
         fn fail(reason: String) {
             DECODE_ERROR.with(|slot| *slot.borrow_mut() = Some(reason));
         }
         fn parse<T: serde::de::DeserializeOwned>(d: Value) -> Option<T> {
             serde_json::from_value(d)
-                .map_err(|error| fail(error.to_string()))
+                .map_err(|error| fail(sanitize(&error.to_string())))
                 .ok()
         }
         fn id(d: &Value, key: &str) -> Option<Id> {

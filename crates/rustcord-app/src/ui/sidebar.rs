@@ -16,7 +16,8 @@ use crate::cdn;
 use crate::icons::Icon;
 use crate::theme;
 
-struct GuildEntry {
+#[derive(Clone)]
+pub(super) struct GuildEntry {
     id: Id,
     name: String,
     icon: Option<String>,
@@ -25,7 +26,8 @@ struct GuildEntry {
 }
 
 /// One line of the channel list, gathered before drawing.
-enum Entry {
+#[derive(Clone)]
+pub(super) enum Entry {
     Category {
         id: Id,
         name: String,
@@ -46,7 +48,8 @@ enum Entry {
     },
 }
 
-struct ChannelEntry {
+#[derive(Clone)]
+pub(super) struct ChannelEntry {
     id: Id,
     kind: ChannelKind,
     name: String,
@@ -57,7 +60,8 @@ struct ChannelEntry {
     locked: bool,
 }
 
-struct DmEntry {
+#[derive(Clone)]
+pub(super) struct DmEntry {
     id: Id,
     name: String,
     avatar: Option<String>,
@@ -71,30 +75,14 @@ struct DmEntry {
 impl AppView {
     pub(super) fn render_guild_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let handle = cx.weak_entity();
-        let cdn_base = self.endpoints.cdn.clone();
-        let guilds: Vec<GuildEntry> = self
-            .store
-            .guilds()
-            .iter()
-            .map(|guild| GuildEntry {
-                id: guild.id,
-                name: guild.name.clone(),
-                icon: guild
-                    .icon
-                    .as_deref()
-                    .map(|hash| cdn::guild_icon(&cdn_base, guild.id, hash, 48)),
-                unread: !self.store.guild_is_muted(guild.id)
-                    && self.store.guild_is_unread(guild.id),
-                mentions: self.store.guild_mention_count(guild.id),
-            })
-            .collect();
-        let dm_mentions: u32 = self
-            .store
-            .private_channels()
-            .iter()
-            .filter(|c| self.store.is_unread(c.id) && !self.store.is_muted(c.id))
-            .map(|c| self.store.mention_count(c.id).max(1))
-            .sum();
+        let model = match self.guild_bar_model.get(&self.epoch) {
+            Some(model) => model,
+            None => {
+                let model = self.guild_bar_entries();
+                self.guild_bar_model.put(self.epoch, model)
+            }
+        };
+        let (guilds, dm_mentions) = (model.0.clone(), model.1);
 
         let home_selected = self.selected_guild.is_none();
         let home = pill(home_selected, dm_mentions > 0, dm_mentions)
@@ -220,7 +208,14 @@ impl AppView {
     }
 
     fn render_guild_channels(&mut self, guild: Id, handle: &Handle) -> AnyElement {
-        let entries = self.guild_entries(guild);
+        let key = (self.epoch, guild);
+        let entries = match self.channel_model.get(&key) {
+            Some(entries) => entries,
+            None => {
+                let entries = self.guild_entries(guild);
+                self.channel_model.put(key, entries)
+            }
+        };
         let mut list = div()
             .id("channel-list")
             .flex_1()
@@ -232,7 +227,7 @@ impl AppView {
             .flex_col()
             .gap(px(1.0))
             .overflow_y_scroll();
-        for entry in entries {
+        for entry in entries.iter().cloned() {
             list = list.child(match entry {
                 Entry::Category {
                     id,
@@ -326,6 +321,77 @@ impl AppView {
             });
         }
         list.into_any_element()
+    }
+
+    /// The servers of the server bar and the number on the home button.
+    fn guild_bar_entries(&self) -> (Vec<GuildEntry>, u32) {
+        let cdn_base = self.endpoints.cdn.clone();
+        let guilds: Vec<GuildEntry> = self
+            .store
+            .guilds()
+            .iter()
+            .map(|guild| GuildEntry {
+                id: guild.id,
+                name: guild.name.clone(),
+                icon: guild
+                    .icon
+                    .as_deref()
+                    .map(|hash| cdn::guild_icon(&cdn_base, guild.id, hash, 48)),
+                unread: !self.store.guild_is_muted(guild.id)
+                    && self.store.guild_is_unread(guild.id),
+                mentions: self.store.guild_mention_count(guild.id),
+            })
+            .collect();
+        let dm_mentions: u32 = self
+            .store
+            .private_channels()
+            .iter()
+            .filter(|c| self.store.is_unread(c.id) && !self.store.is_muted(c.id))
+            .map(|c| self.store.mention_count(c.id).max(1))
+            .sum();
+        (guilds, dm_mentions)
+    }
+
+    /// The private conversations, newest first.
+    fn dm_entries(&self) -> Vec<DmEntry> {
+        let cdn_base = self.endpoints.cdn.clone();
+        let store = &self.store;
+        let mut channels = store.private_channels();
+        channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
+        channels
+            .into_iter()
+            .map(|channel| {
+                let group = channel.kind == ChannelKind::GroupDm;
+                let other = channel.recipients.first();
+                DmEntry {
+                    id: channel.id,
+                    name: dm_name(channel),
+                    avatar: if group {
+                        channel
+                            .icon
+                            .as_deref()
+                            .map(|hash| cdn::group_icon(&cdn_base, channel.id, hash, 32))
+                    } else {
+                        other.and_then(|user| cdn::avatar(&cdn_base, user, 32))
+                    },
+                    seed: other.map_or(channel.id.0, |user| user.id.0),
+                    status: (!group)
+                        .then(|| other.map(|user| store.user_status(user.id)))
+                        .flatten(),
+                    subtitle: if group {
+                        Some(format!("{} members", channel.recipients.len() + 1))
+                    } else {
+                        other
+                            .and_then(|user| store.presence(user.id))
+                            .and_then(|presence| presence.activities.first())
+                            .map(|activity| activity.summary())
+                            .filter(|summary| !summary.is_empty())
+                    },
+                    unread: store.is_unread(channel.id),
+                    mentions: store.mention_count(channel.id),
+                }
+            })
+            .collect()
     }
 
     /// The lines of a server's channel list in drawing order.
@@ -475,44 +541,14 @@ impl AppView {
     }
 
     fn render_private_channels(&mut self, handle: &Handle) -> AnyElement {
-        let cdn_base = self.endpoints.cdn.clone();
+        let entries = match self.dm_model.get(&self.epoch) {
+            Some(entries) => entries,
+            None => {
+                let entries = self.dm_entries();
+                self.dm_model.put(self.epoch, entries)
+            }
+        };
         let store = &self.store;
-        let mut channels = store.private_channels();
-        channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
-        let entries: Vec<DmEntry> = channels
-            .into_iter()
-            .map(|channel| {
-                let group = channel.kind == ChannelKind::GroupDm;
-                let other = channel.recipients.first();
-                DmEntry {
-                    id: channel.id,
-                    name: dm_name(channel),
-                    avatar: if group {
-                        channel
-                            .icon
-                            .as_deref()
-                            .map(|hash| cdn::group_icon(&cdn_base, channel.id, hash, 32))
-                    } else {
-                        other.and_then(|user| cdn::avatar(&cdn_base, user, 32))
-                    },
-                    seed: other.map_or(channel.id.0, |user| user.id.0),
-                    status: (!group)
-                        .then(|| other.map(|user| store.user_status(user.id)))
-                        .flatten(),
-                    subtitle: if group {
-                        Some(format!("{} members", channel.recipients.len() + 1))
-                    } else {
-                        other
-                            .and_then(|user| store.presence(user.id))
-                            .and_then(|presence| presence.activities.first())
-                            .map(|activity| activity.summary())
-                            .filter(|summary| !summary.is_empty())
-                    },
-                    unread: store.is_unread(channel.id),
-                    mentions: store.mention_count(channel.id),
-                }
-            })
-            .collect();
         let pending = store.relationships().iter().filter(|r| r.kind == 3).count() as u32;
 
         let friends_selected = matches!(self.view, MainView::Friends(_));
@@ -553,7 +589,7 @@ impl AppView {
                     .child("DIRECT MESSAGES"),
             );
 
-        for entry in entries {
+        for entry in entries.iter().cloned() {
             let id = entry.id;
             let selected = self.selected_channel == Some(id) && !friends_selected;
             let image = entry

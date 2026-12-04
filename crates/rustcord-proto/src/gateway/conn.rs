@@ -33,7 +33,13 @@ pub struct GatewayConfig {
     pub url: String,
     pub identify: Identify,
     pub backoff: Backoff,
+    /// How long a new connection may take to produce a session before it
+    /// is dropped and tried again.
+    pub handshake_timeout: Duration,
 }
+
+/// The handshake timeout for normal use.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Delay between reconnection attempts: `initial`, doubling up to `max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +212,10 @@ impl Driver {
     async fn run_connection(&mut self, mut socket: Socket) -> Outcome {
         let mut wake: Option<Instant> = None;
         self.established = false;
+        // A socket that connects but never produces a session would
+        // otherwise be waited on forever.
+        let handshake = tokio::time::sleep(self.config.handshake_timeout);
+        tokio::pin!(handshake);
         loop {
             let tick = async {
                 match wake {
@@ -230,6 +240,7 @@ impl Driver {
                     wake = None;
                     self.session.on_tick(Instant::now())
                 }
+                () = &mut handshake, if !self.established => self.session.on_closed(None),
                 Some(frame) = self.commands.recv(), if self.established => {
                     vec![Action::Send(frame)]
                 }

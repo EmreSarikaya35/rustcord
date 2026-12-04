@@ -172,6 +172,24 @@ impl Playback {
     }
 }
 
+/// Which half of the sound system something is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Input,
+    Output,
+}
+
+/// Whether a stream error means the device has to be opened again. Most
+/// errors, above all a buffer over- or underrun, are passing glitches the
+/// stream survives.
+pub fn device_is_gone(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged
+    )
+}
+
 /// The names of the sound devices the system offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Devices {
@@ -238,7 +256,7 @@ fn open_input(
     host: &cpal::Host,
     wanted: Option<&str>,
     frames: UnboundedSender<Vec<i16>>,
-    problems: UnboundedSender<String>,
+    problems: UnboundedSender<Side>,
 ) -> Result<(cpal::Stream, String), String> {
     let device = pick(
         wanted,
@@ -260,7 +278,9 @@ fn open_input(
         frames,
     };
     let on_error = move |error: cpal::Error| {
-        let _ = problems.send(format!("microphone: {error}"));
+        if device_is_gone(error.kind()) {
+            let _ = problems.send(Side::Input);
+        }
     };
     macro_rules! build {
         ($sample:ty) => {
@@ -288,7 +308,7 @@ fn open_output(
     host: &cpal::Host,
     wanted: Option<&str>,
     mixer: Arc<Mutex<Mixer>>,
-    problems: UnboundedSender<String>,
+    problems: UnboundedSender<Side>,
 ) -> Result<(cpal::Stream, String), String> {
     let device = pick(
         wanted,
@@ -310,7 +330,9 @@ fn open_output(
         ready: VecDeque::new(),
     };
     let on_error = move |error: cpal::Error| {
-        let _ = problems.send(format!("speakers: {error}"));
+        if device_is_gone(error.kind()) {
+            let _ = problems.send(Side::Output);
+        }
     };
     macro_rules! build {
         ($sample:ty) => {
@@ -341,7 +363,7 @@ impl AudioIo {
     pub fn start(
         mixer: Arc<Mutex<Mixer>>,
         frames: UnboundedSender<Vec<i16>>,
-        problems: UnboundedSender<String>,
+        problems: UnboundedSender<Side>,
         input: Option<String>,
         output: Option<String>,
     ) -> AudioIo {
@@ -393,6 +415,14 @@ mod tests {
         (0..len)
             .map(|index| [index as f32, -(index as f32)])
             .collect()
+    }
+
+    #[test]
+    fn only_a_lost_device_asks_for_a_restart() {
+        assert!(!device_is_gone(cpal::ErrorKind::Xrun));
+        assert!(!device_is_gone(cpal::ErrorKind::Other));
+        assert!(device_is_gone(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(device_is_gone(cpal::ErrorKind::StreamInvalidated));
     }
 
     #[test]

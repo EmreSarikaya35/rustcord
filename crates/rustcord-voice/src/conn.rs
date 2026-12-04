@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::codec::{Decoder, Encoder, FRAME_LEN, SILENCE, level_db};
-use crate::device::{AudioIo, AudioStatus};
+use crate::device::{AudioIo, AudioStatus, Side};
 use crate::discovery;
 use crate::e2ee::{self, Dave};
 use crate::mixer::Mixer;
@@ -210,6 +210,7 @@ fn start(
             problems_tx,
             use_devices,
             last_audio_restart: None,
+            fallback: Fallback::default(),
         };
         let mut io = Io {
             frames,
@@ -333,7 +334,7 @@ struct Media {
 /// The channels the task listens on, apart from the sockets.
 struct Io {
     frames: UnboundedReceiver<Vec<i16>>,
-    problems: UnboundedReceiver<String>,
+    problems: UnboundedReceiver<Side>,
     controls: UnboundedReceiver<Control>,
 }
 
@@ -358,9 +359,35 @@ struct Call {
     encryption: Option<(bool, Option<String>)>,
     audio: Option<AudioIo>,
     frames_tx: UnboundedSender<Vec<i16>>,
-    problems_tx: UnboundedSender<String>,
+    problems_tx: UnboundedSender<Side>,
     use_devices: bool,
     last_audio_restart: Option<Instant>,
+    fallback: Fallback,
+}
+
+/// Which chosen devices failed during this call and are replaced by the
+/// system default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Fallback {
+    input: bool,
+    output: bool,
+}
+
+impl Fallback {
+    fn failed(&mut self, side: Side) {
+        match side {
+            Side::Input => self.input = true,
+            Side::Output => self.output = true,
+        }
+    }
+
+    /// The input and output device to open.
+    fn devices(self, params: &VoiceParams) -> (Option<String>, Option<String>) {
+        (
+            params.input_device.clone().filter(|_| !self.input),
+            params.output_device.clone().filter(|_| !self.output),
+        )
+    }
 }
 
 async fn receive(media: Option<&Media>, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -391,8 +418,7 @@ impl Call {
         let mixer = self.mixer.clone();
         let frames = self.frames_tx.clone();
         let problems = self.problems_tx.clone();
-        let input = self.params.input_device.clone();
-        let output = self.params.output_device.clone();
+        let (input, output) = self.fallback.devices(&self.params);
         let opened = tokio::task::spawn_blocking(move || {
             AudioIo::start(mixer, frames, problems, input, output)
         })
@@ -612,15 +638,17 @@ impl Call {
             Control::Devices { input, output } => {
                 self.params.input_device = input;
                 self.params.output_device = output;
+                self.fallback = Fallback::default();
                 self.open_audio().await;
             }
             Control::Stop => {}
         }
     }
 
-    /// A sound device stopped working, often because it was unplugged:
-    /// fall back to whatever the system offers now.
-    async fn on_audio_problem(&mut self, _problem: String) {
+    /// A sound device went away, often because it was unplugged: use the
+    /// system default for that side for the rest of the call. The user's
+    /// choice itself is kept for the next call.
+    async fn on_audio_problem(&mut self, side: Side) {
         let recently = self
             .last_audio_restart
             .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
@@ -628,8 +656,7 @@ impl Call {
             return;
         }
         self.last_audio_restart = Some(Instant::now());
-        self.params.input_device = None;
-        self.params.output_device = None;
+        self.fallback.failed(side);
         self.open_audio().await;
     }
 

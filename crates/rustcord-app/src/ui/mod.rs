@@ -3,6 +3,7 @@
 
 mod chat;
 mod login;
+mod memo;
 mod overlays;
 mod panels;
 pub mod rows;
@@ -288,6 +289,14 @@ pub struct AppView {
     last_typing_sent: Option<Instant>,
     /// How often each kind of unreadable event was seen.
     malformed: HashMap<String, u32>,
+    /// Moves on whenever something happened that can change what the
+    /// sidebars show; a plain redraw leaves it alone.
+    epoch: u64,
+    guild_bar_model: memo::Memo<u64, (Vec<sidebar::GuildEntry>, u32)>,
+    channel_model: memo::Memo<(u64, Id), Vec<sidebar::Entry>>,
+    dm_model: memo::Memo<u64, Vec<sidebar::DmEntry>>,
+    /// Set when the composer must be emptied at the next chance.
+    discard_draft: bool,
     /// The call the user is in.
     voice: Option<voice::VoiceUi>,
     /// Incoming calls the user chose to ignore.
@@ -444,6 +453,11 @@ impl AppView {
             suggestion_selected: 0,
             last_typing_sent: None,
             malformed: HashMap::new(),
+            epoch: 0,
+            guild_bar_model: memo::Memo::default(),
+            channel_model: memo::Memo::default(),
+            dm_model: memo::Memo::default(),
+            discard_draft: false,
             voice: None,
             dismissed_calls: HashSet::new(),
             audio_devices: None,
@@ -606,6 +620,9 @@ impl AppView {
                     loop {
                         cx.background_executor().timer(Duration::from_secs(2)).await;
                         let alive = this.update(cx, |this, cx| {
+                            // Whatever changed without passing an event or
+                            // an action shows in the sidebars by now.
+                            this.epoch += 1;
                             // Typing notices expire without an event.
                             let typing = this.selected_channel.is_some_and(|channel| {
                                 !this.store.typing_users(channel, Instant::now()).is_empty()
@@ -679,6 +696,7 @@ impl AppView {
     }
 
     fn on_backend_event(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
+        self.epoch += 1;
         match event {
             BackendEvent::Gateway(update) => match *update {
                 GatewayUpdate::Status(ConnStatus::Failed(reason)) => {
@@ -693,6 +711,7 @@ impl AppView {
                 GatewayUpdate::Status(status) => {
                     self.status = Some(status);
                     if status == ConnStatus::Connected {
+                        self.images.retry_failed();
                         self.subscribe_to_selected();
                     }
                 }
@@ -1026,7 +1045,11 @@ impl AppView {
         self.notice = None;
         self.panel = None;
         self.reply_to = None;
-        self.editing = None;
+        if self.editing.take().is_some() {
+            // The composer holds the text of a message of the channel being
+            // left; sending it here would post it as a new message.
+            self.discard_draft = true;
+        }
         self.attachments.clear();
         self.suggestions.clear();
         self.jump_target = None;
@@ -1116,6 +1139,7 @@ impl AppView {
         if !self.store.is_at_latest(channel) || !self.store.is_unread(channel) {
             return;
         }
+        self.epoch += 1;
         let Some(message) = self.store.channel(channel).and_then(|c| c.last_message_id) else {
             return;
         };
@@ -1269,13 +1293,7 @@ impl AppView {
 
     /// Completions for the word being typed at the end of the composer.
     fn suggest(&self, text: &str) -> Vec<Suggestion> {
-        let Some(start) = text
-            .rfind(|c: char| c.is_whitespace())
-            .map_or(Some(0), |i| Some(i + 1))
-        else {
-            return Vec::new();
-        };
-        let word = &text[start..];
+        let word = &text[last_word_start(text)..];
         let mut chars = word.chars();
         let (Some(sigil), query) = (chars.next(), chars.as_str().to_lowercase()) else {
             return Vec::new();
@@ -1377,7 +1395,7 @@ impl AppView {
             return;
         };
         let text = self.composer_text(cx);
-        let start = text.rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+        let start = last_word_start(&text);
         let completed = format!("{}{} ", &text[..start], suggestion.label);
         self.replacements.push((suggestion.label, suggestion.raw));
         self.suggestions.clear();
@@ -1509,6 +1527,7 @@ impl AppView {
     // ----- Actions -----
 
     pub(crate) fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.epoch += 1;
         let channel = self.selected_channel;
         let mut close_overlay = true;
         match action {
@@ -1994,6 +2013,7 @@ impl AppView {
         if !self.logged_in() {
             return false;
         }
+        self.epoch += 1;
         let modifiers = keystroke.modifiers;
         let command = modifiers.platform || modifiers.control;
         let plain = !command && !modifiers.alt && !modifiers.shift;
@@ -2064,6 +2084,14 @@ impl AppView {
     }
 }
 
+/// Where the word at the end of `text` begins, as a byte offset.
+pub(crate) fn last_word_start(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(index, space)| index + space.len_utf8())
+}
+
 pub(crate) fn is_text(kind: ChannelKind) -> bool {
     matches!(
         kind,
@@ -2098,6 +2126,10 @@ impl Render for AppView {
         if !self.logged_in() {
             return self.render_login(cx);
         }
+        if std::mem::take(&mut self.discard_draft) {
+            self.replacements.clear();
+            self.set_composer("", window, cx);
+        }
         let main: AnyElement = match self.view {
             MainView::Chat => self.render_chat(window, cx),
             MainView::Friends(tab) => self.render_friends(tab, cx),
@@ -2131,5 +2163,23 @@ impl Render for AppView {
             })
             .children(self.render_overlay(window, cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_word_is_found_after_any_kind_of_space() {
+        assert_eq!(last_word_start("@bo"), 0);
+        assert_eq!(&"hello @bo"[last_word_start("hello @bo")..], "@bo");
+        assert_eq!(last_word_start("hello "), 6);
+        // Spaces that take more than one byte: no-break, ideographic, em.
+        for space in ['\u{a0}', '\u{3000}', '\u{2003}'] {
+            let text = format!("hello{space}@bo");
+            assert_eq!(&text[last_word_start(&text)..], "@bo");
+        }
+        assert_eq!(last_word_start(""), 0);
     }
 }

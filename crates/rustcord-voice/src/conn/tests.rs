@@ -76,6 +76,39 @@ fn speech_resuming_during_the_trailing_silence_is_not_announced_twice() {
 }
 
 #[test]
+fn a_failed_device_falls_back_on_its_own_side_only() {
+    let mut params = VoiceParams {
+        endpoint: String::new(),
+        server_id: Id(1),
+        channel_id: Id(2),
+        user_id: Id(3),
+        session_id: String::new(),
+        token: String::new(),
+        input_device: Some("Headset".to_owned()),
+        output_device: Some("Speakers".to_owned()),
+        muted: false,
+        deafened: false,
+        threshold_db: -45.0,
+        output_volume: 1.0,
+    };
+    let mut fallback = Fallback::default();
+    assert_eq!(
+        fallback.devices(&params),
+        (Some("Headset".to_owned()), Some("Speakers".to_owned()))
+    );
+    fallback.failed(Side::Input);
+    assert_eq!(
+        fallback.devices(&params),
+        (None, Some("Speakers".to_owned()))
+    );
+    // The choice itself is untouched.
+    assert_eq!(params.input_device.as_deref(), Some("Headset"));
+    params.output_device = None;
+    fallback.failed(Side::Output);
+    assert_eq!(fallback.devices(&params), (None, None));
+}
+
+#[test]
 fn endpoints_become_socket_addresses() {
     assert_eq!(
         socket_url("fra1.discord.media:443"),

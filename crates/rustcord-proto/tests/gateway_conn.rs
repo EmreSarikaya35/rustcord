@@ -27,6 +27,7 @@ fn config(url: &str) -> GatewayConfig {
             initial: Duration::from_millis(10),
             max: Duration::from_millis(40),
         },
+        handshake_timeout: Duration::from_millis(300),
     }
 }
 
@@ -286,4 +287,14 @@ async fn dropping_the_receiver_stops_the_driver() {
     timeout(STEP, handle.finished())
         .await
         .expect("the driver stops when nobody listens");
+}
+
+#[tokio::test]
+async fn a_server_that_never_greets_is_given_up_on_and_tried_again() {
+    let (listener, url) = listen().await;
+    let (_updates, _handle) = connect(config(&url));
+    // The first connection is accepted and then nothing is said.
+    let _silent = accept(&listener).await;
+    // The client must not wait on it forever.
+    let _second = accept(&listener).await;
 }

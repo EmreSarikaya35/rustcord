@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use image::{Frame, RgbaImage, imageops::FilterType};
@@ -29,10 +30,14 @@ pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Option<Arc<Rende
     Some(Arc::new(RenderImage::new(vec![Frame::new(rgba)])))
 }
 
+/// How long a picture that failed to load is left alone before the next try.
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+
 pub enum Slot {
     Loading,
     Ready(Arc<RenderImage>),
-    Failed,
+    /// Loading failed at this time.
+    Failed(Instant),
 }
 
 struct Entry {
@@ -54,13 +59,25 @@ impl ImageCache {
     /// The picture for a URL, if it is ready. `None` with `true` means it is
     /// not known yet and should be requested.
     pub fn get(&mut self, url: &str) -> (Option<Arc<RenderImage>>, bool) {
+        self.get_at(url, Instant::now())
+    }
+
+    pub fn get_at(&mut self, url: &str, now: Instant) -> (Option<Arc<RenderImage>>, bool) {
         self.clock += 1;
         match self.entries.get_mut(url) {
             Some(entry) => {
                 entry.last_used = self.clock;
                 match &entry.slot {
                     Slot::Ready(image) => (Some(image.clone()), false),
-                    Slot::Loading | Slot::Failed => (None, false),
+                    Slot::Loading => (None, false),
+                    Slot::Failed(at) => {
+                        // A network hiccup must not blank a picture for good.
+                        let retry = now.saturating_duration_since(*at) >= RETRY_AFTER;
+                        if retry {
+                            entry.slot = Slot::Loading;
+                        }
+                        (None, retry)
+                    }
                 }
             }
             None => {
@@ -84,12 +101,28 @@ impl ImageCache {
         url: String,
         image: Option<Arc<RenderImage>>,
     ) -> Vec<Arc<RenderImage>> {
+        self.insert_at(url, image, Instant::now())
+    }
+
+    /// Lets every failed picture be asked for again the next time it is
+    /// drawn; for when the connection is back.
+    pub fn retry_failed(&mut self) {
+        self.entries
+            .retain(|_, entry| !matches!(entry.slot, Slot::Failed(_)));
+    }
+
+    pub fn insert_at(
+        &mut self,
+        url: String,
+        image: Option<Arc<RenderImage>>,
+        now: Instant,
+    ) -> Vec<Arc<RenderImage>> {
         self.clock += 1;
         let bytes = image
             .as_ref()
             .and_then(|image| image.as_bytes(0))
             .map_or(0, <[u8]>::len);
-        let slot = image.map_or(Slot::Failed, Slot::Ready);
+        let slot = image.map_or(Slot::Failed(now), Slot::Ready);
         if let Some(old) = self.entries.insert(
             url,
             Entry {
@@ -132,5 +165,36 @@ impl ImageCache {
                 _ => None,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_failed_picture_is_asked_for_again_later() {
+        let mut cache = ImageCache::default();
+        let start = Instant::now();
+        assert!(cache.get_at("a", start).1);
+        // Still loading: no second request.
+        assert!(!cache.get_at("a", start).1);
+        cache.insert_at("a".to_owned(), None, start);
+        assert!(!cache.get_at("a", start + Duration::from_secs(1)).1);
+        assert!(cache.get_at("a", start + RETRY_AFTER).1);
+        // The retry is under way: again no second request.
+        assert!(!cache.get_at("a", start + RETRY_AFTER).1);
+    }
+
+    #[test]
+    fn failed_pictures_can_be_retried_at_once_after_a_reconnect() {
+        let mut cache = ImageCache::default();
+        let start = Instant::now();
+        cache.get_at("a", start);
+        cache.insert_at("a".to_owned(), None, start);
+        cache.retry_failed();
+        assert!(cache.get_at("a", start).1);
     }
 }

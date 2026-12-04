@@ -70,6 +70,8 @@ pub enum MemberRow {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemberList {
+    /// Which of the server's lists this is.
+    pub list_id: String,
     pub rows: Vec<MemberRow>,
     pub member_count: u32,
     pub online_count: u32,
@@ -193,6 +195,11 @@ impl Store {
         self.member_lists.get(&guild)
     }
 
+    /// How many people's presence is held; for tests of the cache bounds.
+    pub fn presence_count(&self) -> usize {
+        self.presences.len()
+    }
+
     pub fn call(&self, channel: Id) -> Option<&Call> {
         self.calls.get(&channel)
     }
@@ -257,10 +264,11 @@ impl Store {
         if guild.roles.is_empty() {
             return Permissions::ALL;
         }
-        let roles = self
-            .members
-            .get(&(guild_id, me.id))
-            .map_or(&[][..], |member| &member.roles[..]);
+        let Some(own) = self.members.get(&(guild_id, me.id)) else {
+            // Hiding channels on a guess would be worse than showing them.
+            return Permissions::ALL;
+        };
+        let roles = &own.roles[..];
         Permissions::compute(
             guild_id,
             guild.owner_id,
@@ -754,8 +762,13 @@ impl Store {
                 vec![Change::TypingChanged(*channel_id)]
             }
             Event::PresenceUpdate(presence) => {
-                self.presences
-                    .insert(presence.user_id, (**presence).clone());
+                if presence.status == Status::Offline {
+                    // Offline is what an unknown person counts as anyway.
+                    self.presences.remove(&presence.user_id);
+                } else {
+                    self.presences
+                        .insert(presence.user_id, (**presence).clone());
+                }
                 vec![Change::PeopleChanged]
             }
             Event::VoiceStateUpdate { state, member } => {
@@ -833,8 +846,11 @@ impl Store {
         }
         if self.users.len() >= MAX_CACHED_USERS && !self.users.contains_key(&user.id) {
             // Crude but bounded: start over rather than track recency.
-            self.users.clear();
-            self.members.clear();
+            // What is known about the user themselves decides which
+            // channels they see, so that always stays.
+            let me = self.me.as_ref().map(|me| me.id);
+            self.users.retain(|id, _| Some(*id) == me);
+            self.members.retain(|(_, user), _| Some(*user) == me);
         }
         self.users.insert(user.id, user.clone());
     }
@@ -924,9 +940,23 @@ impl Store {
 
     fn on_member_list(&mut self, update: &MemberListUpdate) -> Vec<Change> {
         let guild = update.guild_id;
+        // A server has one list per set of channels with the same audience.
+        // Only one is shown, the one synced last.
+        let synced = update
+            .ops
+            .iter()
+            .any(|op| matches!(op, MemberListOp::Sync { .. }));
+        let shown = self
+            .member_lists
+            .get(&guild)
+            .map(|list| list.list_id.as_str());
+        if shown.is_some_and(|shown| shown != update.list_id) && !synced {
+            return Vec::new();
+        }
         let mut rows = self
             .member_lists
             .remove(&guild)
+            .filter(|list| list.list_id == update.list_id)
             .map(|list| list.rows)
             .unwrap_or_default();
         for op in &update.ops {
@@ -939,8 +969,10 @@ impl Store {
                     if rows.len() < *start {
                         continue;
                     }
-                    let end = (*start + new.len()).min(rows.len());
-                    rows.splice(*start..end, new);
+                    // One range is subscribed, so a sync holds everything
+                    // from its start to the end of what is known.
+                    rows.truncate(*start);
+                    rows.extend(new);
                 }
                 MemberListOp::Insert { index, item } => {
                     let row = self.member_row(guild, item);
@@ -963,6 +995,7 @@ impl Store {
         self.member_lists.insert(
             guild,
             MemberList {
+                list_id: update.list_id.clone(),
                 rows,
                 member_count: update.member_count,
                 online_count: update.online_count,

@@ -28,6 +28,15 @@ impl Endpoints {
             std::env::var(name)
                 .ok()
                 .filter(|value| !value.is_empty())
+                .filter(|value| {
+                    let safe = is_safe_address(value);
+                    if !safe {
+                        crate::log::line(&format!(
+                            "ignoring {name}: not encrypted and not on this machine"
+                        ));
+                    }
+                    safe
+                })
                 .unwrap_or_else(|| default.to_owned())
         };
         Self {
@@ -41,8 +50,38 @@ impl Endpoints {
     /// stored token is neither read nor written then.
     pub fn is_custom(&self) -> bool {
         self.api != DEFAULT_BASE_URL
+            || self.gateway != DEFAULT_GATEWAY_URL
+            || self.cdn != DEFAULT_CDN_URL
     }
 }
+
+/// Whether a server address may be used: encrypted, or on this machine.
+/// Anything else could hand the login to whoever listens on the network.
+pub fn is_safe_address(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return false;
+    };
+    match scheme {
+        "https" | "wss" => !rest.is_empty(),
+        "http" | "ws" => {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            if authority.contains('@') {
+                return false;
+            }
+            let host = match authority.strip_prefix('[') {
+                Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+                None => authority.split(':').next().unwrap_or_default(),
+            };
+            matches!(host, "127.0.0.1" | "localhost" | "::1")
+        }
+        _ => false,
+    }
+}
+
+/// How long a detected build number is trusted.
+pub const BUILD_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+/// How long after a try, successful or not, the next one waits at least.
+pub const BUILD_RETRY_SECS: u64 = 6 * 60 * 60;
 
 /// Preferences kept in a small JSON file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +100,8 @@ pub struct Settings {
     /// that was, in seconds since 1970.
     pub detected_build_number: Option<u32>,
     pub detected_build_at: u64,
+    /// When the build was last asked for, whether or not that worked.
+    pub detect_build_tried_at: u64,
     pub last_guild: Option<u64>,
     pub last_channel: Option<u64>,
     pub input_device: Option<String>,
@@ -85,6 +126,7 @@ impl Default for Settings {
             client_build_number: None,
             detected_build_number: None,
             detected_build_at: 0,
+            detect_build_tried_at: 0,
             last_guild: None,
             last_channel: None,
             input_device: None,
@@ -102,6 +144,19 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Whether to ask the official client for its build number now, given
+    /// the time in seconds since 1970.
+    pub fn should_detect_build(&self, now: u64) -> bool {
+        if self.client_build_number.is_some() {
+            return false;
+        }
+        if now.saturating_sub(self.detect_build_tried_at) < BUILD_RETRY_SECS {
+            return false;
+        }
+        self.detected_build_number.is_none()
+            || now.saturating_sub(self.detected_build_at) >= BUILD_MAX_AGE_SECS
+    }
+
     pub fn voice_prefs(&self) -> VoicePrefs {
         VoicePrefs {
             input_device: self.input_device.clone(),
@@ -159,5 +214,78 @@ pub mod token {
         if let Some(entry) = entry() {
             let _ = entry.delete_credential();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> Endpoints {
+        Endpoints {
+            api: DEFAULT_BASE_URL.to_owned(),
+            gateway: DEFAULT_GATEWAY_URL.to_owned(),
+            cdn: DEFAULT_CDN_URL.to_owned(),
+        }
+    }
+
+    #[test]
+    fn any_changed_address_counts_as_a_custom_server() {
+        assert!(!defaults().is_custom());
+        assert!(
+            Endpoints {
+                api: "http://127.0.0.1:1/api".to_owned(),
+                ..defaults()
+            }
+            .is_custom()
+        );
+        assert!(
+            Endpoints {
+                gateway: "ws://127.0.0.1:1".to_owned(),
+                ..defaults()
+            }
+            .is_custom()
+        );
+        assert!(
+            Endpoints {
+                cdn: "http://127.0.0.1:1/cdn".to_owned(),
+                ..defaults()
+            }
+            .is_custom()
+        );
+    }
+
+    #[test]
+    fn unencrypted_addresses_are_only_accepted_on_this_machine() {
+        assert!(is_safe_address("https://example.com/api"));
+        assert!(is_safe_address("wss://gateway.example.com"));
+        assert!(is_safe_address("http://127.0.0.1:4100/api/v9"));
+        assert!(is_safe_address("ws://localhost:4100"));
+        assert!(is_safe_address("ws://[::1]:4100"));
+        assert!(!is_safe_address("ws://example.com"));
+        assert!(!is_safe_address("http://127.0.0.1.example.com/api"));
+        assert!(!is_safe_address("http://localhost@example.com/"));
+        assert!(!is_safe_address("ftp://127.0.0.1"));
+        assert!(!is_safe_address(""));
+    }
+
+    #[test]
+    fn the_build_number_is_not_looked_up_again_right_after_a_try() {
+        let mut settings = Settings::default();
+        let now = 1_000_000;
+        assert!(settings.should_detect_build(now));
+        // A failed try is remembered for a while.
+        settings.detect_build_tried_at = now;
+        assert!(!settings.should_detect_build(now + 60));
+        assert!(settings.should_detect_build(now + BUILD_RETRY_SECS));
+        // A fresh success is trusted for a day.
+        settings.detected_build_number = Some(5);
+        settings.detected_build_at = now;
+        settings.detect_build_tried_at = now;
+        assert!(!settings.should_detect_build(now + BUILD_RETRY_SECS));
+        assert!(settings.should_detect_build(now + BUILD_MAX_AGE_SECS));
+        // A number set by hand is never second-guessed.
+        settings.client_build_number = Some(9);
+        assert!(!settings.should_detect_build(now + 10 * BUILD_MAX_AGE_SECS));
     }
 }

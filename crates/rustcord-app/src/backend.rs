@@ -11,7 +11,9 @@ use std::time::Duration;
 use gpui_kit::RenderImage;
 use rustcord_proto::Id;
 use rustcord_proto::client::{ClientProperties, DEFAULT_BUILD_NUMBER};
-use rustcord_proto::gateway::conn::{Backoff, GatewayConfig, GatewayUpdate, connect};
+use rustcord_proto::gateway::conn::{
+    Backoff, DEFAULT_HANDSHAKE_TIMEOUT, GatewayConfig, GatewayUpdate, connect,
+};
 use rustcord_proto::gateway::{Identify, Outgoing};
 use rustcord_proto::model::{Channel, Emoji, Message};
 use rustcord_proto::rest::{self, Client, CreateMessage, Login, RestError, SearchPage, Upload};
@@ -117,6 +119,8 @@ pub enum Command {
     },
     VoicePrefs(VoicePrefs),
     ListAudioDevices,
+    /// Sent by the backend to itself when the wait after a removal is over.
+    VoiceWaitOver,
 }
 
 #[derive(Debug)]
@@ -195,26 +199,29 @@ pub fn properties(settings: &Settings) -> ClientProperties {
     )
 }
 
-/// How long a detected build number is trusted.
-const BUILD_NUMBER_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+/// How long the gateway gets to explain why the voice server let go.
+const VOICE_REMOVAL_WAIT: Duration = Duration::from_secs(4);
 
 /// Looks up the official client's current build number when the remembered
 /// one is older than a day, so the client never reports a stale build.
-/// Waits a few seconds at most; without an answer the old number stays.
+/// Waits two seconds at most; without an answer the old number stays and
+/// the next try is hours away.
 pub fn refresh_build_number(settings: &mut Settings) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let fresh = now.saturating_sub(settings.detected_build_at) < BUILD_NUMBER_MAX_AGE_SECS;
-    if settings.client_build_number.is_some() || (fresh && settings.detected_build_number.is_some())
-    {
+    if !settings.should_detect_build(now) {
         return;
     }
+    // Remember the try first: if the page cannot be read, the next start
+    // must not wait for it again.
+    settings.detect_build_tried_at = now;
+    settings.save();
     let properties = properties(settings);
     let detected = runtime().block_on(async {
         let lookup =
             rustcord_proto::client::detect_build_number("https://discord.com", &properties);
-        tokio::time::timeout(Duration::from_secs(4), lookup)
+        tokio::time::timeout(Duration::from_secs(2), lookup)
             .await
             .ok()
             .flatten()
@@ -293,11 +300,14 @@ pub fn start(
     coordinator.set_flags(settings.self_mute, settings.self_deaf);
 
     let (commands, mut command_rx) = unbounded_channel::<Command>();
+    // A weak sender, so that timers do not keep the backend alive.
+    let own_commands = commands.downgrade();
     let (events, event_rx) = unbounded_channel::<BackendEvent>();
     let config = GatewayConfig {
         url: endpoints.gateway.clone(),
         identify: Identify::new(token, properties),
         backoff: Backoff::default(),
+        handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
     };
 
     runtime().spawn(async move {
@@ -366,6 +376,7 @@ pub fn start(
                         voice.coordinator.join(Target { guild: None, channel })
                     }
                     Some(Command::LeaveVoice) => voice.coordinator.leave(),
+                    Some(Command::VoiceWaitOver) => voice.coordinator.on_wait_over(),
                     Some(Command::VoiceFlags { muted, deafened }) => {
                         if let Some(call) = &voice.call {
                             call.set_muted(muted || deafened);
@@ -402,6 +413,16 @@ pub fn start(
                     }
                     Effect::Ended(reason) => {
                         let _ = context.events.send(BackendEvent::Voice(VoiceEvent::Ended(reason)));
+                    }
+                    Effect::Wait => {
+                        let _ = context.events.send(BackendEvent::Voice(VoiceEvent::Reconnecting));
+                        let later = own_commands.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(VOICE_REMOVAL_WAIT).await;
+                            if let Some(commands) = later.upgrade() {
+                                let _ = commands.send(Command::VoiceWaitOver);
+                            }
+                        });
                     }
                 }
             }
@@ -595,6 +616,7 @@ async fn run(command: Command, context: Arc<Context>) {
         Command::Gateway(_)
         | Command::JoinVoice(_)
         | Command::LeaveVoice
+        | Command::VoiceWaitOver
         | Command::VoiceFlags { .. }
         | Command::VoicePrefs(_) => None,
     };

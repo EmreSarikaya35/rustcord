@@ -224,3 +224,32 @@ fn message_with_reactions_embeds_and_integer_nonce() {
     );
     assert_eq!(message.message_reference.unwrap().message_id, Some(Id(8)));
 }
+
+#[test]
+fn an_unreadable_event_does_not_carry_its_contents_into_the_error() {
+    use rustcord_proto::gateway::Event;
+    let event = Event::from_dispatch(
+        "MESSAGE_CREATE",
+        serde_json::json!({"id": "not a number at all", "channel_id": "5", "author": "my secret message text"}),
+    );
+    let Event::Malformed { name, error } = event else {
+        panic!("expected a malformed event, got {event:?}");
+    };
+    assert_eq!(name, "MESSAGE_CREATE");
+    assert!(!error.contains("secret"), "{error}");
+    assert!(!error.contains("not a number"), "{error}");
+    assert!(
+        error.contains("invalid type") || error.contains("expected"),
+        "{error}"
+    );
+}
+
+#[test]
+fn field_names_stay_in_decode_errors() {
+    use rustcord_proto::gateway::Event;
+    let event = Event::from_dispatch("VOICE_SERVER_UPDATE", serde_json::json!({"guild_id": "1"}));
+    let Event::Malformed { error, .. } = event else {
+        panic!("expected a malformed event, got {event:?}");
+    };
+    assert!(error.contains("token"), "{error}");
+}
