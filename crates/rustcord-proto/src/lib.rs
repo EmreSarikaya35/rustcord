@@ -9,6 +9,7 @@ pub mod gateway;
 pub mod id;
 pub mod markdown;
 pub mod model;
+pub mod rest;
 
 pub use error::ProtoError;
 pub use id::Id;
