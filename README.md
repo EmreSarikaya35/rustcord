@@ -63,11 +63,14 @@ Run the scrolling benchmark (50,000 messages in one list):
 cargo run --release -p rustcord-app --example scroll_spike
 ```
 
-Run the tests of the protocol and state layers:
+Run all tests:
 
 ```sh
-cargo test
+cargo test --workspace
 ```
+
+The `RUSTCORD_*_URL` overrides are only honoured for TLS addresses or the
+local machine; anything else is ignored and noted in the log.
 
 The first target platform is macOS on Apple Silicon. The app also builds on
 Linux, which needs the development packages for xkbcommon, Wayland, XCB,
