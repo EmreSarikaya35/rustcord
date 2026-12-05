@@ -178,7 +178,7 @@ pub(super) fn stepper(
 
 /// A small window over the dimmed app, with a title and what it is about.
 /// Returns the dimmed layer; children go into the window on it.
-fn dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog {
+pub(super) fn dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog {
     Dialog {
         layer: backdrop(handle, 0.7).flex().items_center().justify_center(),
         card: swallow_clicks(
@@ -205,14 +205,19 @@ fn dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog
     }
 }
 
-struct Dialog {
+pub(super) struct Dialog {
     layer: Div,
     card: Div,
 }
 
 impl Dialog {
-    fn child(mut self, child: impl IntoElement) -> Self {
+    pub(super) fn child(mut self, child: impl IntoElement) -> Self {
         self.card = self.card.child(child);
+        self
+    }
+
+    pub(super) fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.card = self.card.children(children);
         self
     }
 }

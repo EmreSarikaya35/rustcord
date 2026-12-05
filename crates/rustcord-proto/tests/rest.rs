@@ -399,3 +399,104 @@ fn rejects_token_that_cannot_be_a_header() {
         Err(RestError::InvalidToken)
     ));
 }
+
+#[tokio::test]
+async fn server_management_requests() {
+    let (server, client) = setup().await;
+    let expect = |verb: &'static str,
+                  at: &'static str,
+                  body: Option<serde_json::Value>,
+                  reply: serde_json::Value| {
+        let mock = Mock::given(method(verb)).and(path(at));
+        let mock = match body {
+            Some(body) => mock.and(body_json(body)),
+            None => mock,
+        };
+        mock.respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .expect(1)
+    };
+    expect(
+        "PATCH",
+        "/channels/20",
+        Some(json!({"name": "help", "rate_limit_per_user": 10})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect(
+        "POST",
+        "/guilds/5/channels",
+        Some(json!({"name": "new", "type": 0})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect("DELETE", "/channels/21", None, json!({}))
+        .mount(&server)
+        .await;
+    expect(
+        "POST",
+        "/channels/20/invites",
+        Some(json!({"max_age": 3600, "max_uses": 0, "temporary": false})),
+        json!({"code": "abc123"}),
+    )
+    .mount(&server)
+    .await;
+    expect(
+        "PATCH",
+        "/guilds/5",
+        Some(json!({"name": "Renamed"})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect(
+        "PATCH",
+        "/guilds/5/members/7",
+        Some(json!({"communication_disabled_until": null})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect("PUT", "/guilds/5/members/7/roles/9", None, json!({}))
+        .mount(&server)
+        .await;
+    expect("DELETE", "/guilds/5/members/7/roles/9", None, json!({}))
+        .mount(&server)
+        .await;
+    expect("DELETE", "/guilds/5/members/7", None, json!({}))
+        .mount(&server)
+        .await;
+    expect(
+        "PUT",
+        "/guilds/5/bans/7",
+        Some(json!({"delete_message_seconds": 0})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+
+    let (guild, user, role) = (Id(5), Id(7), Id(9));
+    client
+        .edit_channel(Id(20), &json!({"name": "help", "rate_limit_per_user": 10}))
+        .await
+        .unwrap();
+    client
+        .create_channel(guild, &json!({"name": "new", "type": 0}))
+        .await
+        .unwrap();
+    client.delete_channel(Id(21)).await.unwrap();
+    assert_eq!(client.create_invite(Id(20), 3600).await.unwrap(), "abc123");
+    client
+        .edit_guild(guild, &json!({"name": "Renamed"}))
+        .await
+        .unwrap();
+    client
+        .edit_member(guild, user, &json!({"communication_disabled_until": null}))
+        .await
+        .unwrap();
+    client.set_role(guild, user, role, true).await.unwrap();
+    client.set_role(guild, user, role, false).await.unwrap();
+    client.kick(guild, user).await.unwrap();
+    client.ban(guild, user, 0).await.unwrap();
+}

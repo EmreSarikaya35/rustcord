@@ -293,6 +293,13 @@ impl AppView {
                     .truncate()
                     .child(text),
                 MemberLine::Person(person) => div()
+                    .when_some(guild, |row, guild| {
+                        let user = person.id;
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            menu(handle, move |this| this.member_menu(guild, user)),
+                        )
+                    })
                     .h(px(42.0))
                     .flex_shrink_0()
                     .px_2()

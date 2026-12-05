@@ -257,6 +257,10 @@ impl AppView {
                     ))
                     .child(div().truncate().child(name.to_uppercase()))
                     .on_click(act(handle, Action::ToggleCategory(id)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        menu(handle, move |this| this.category_menu(id)),
+                    )
                     .into_any_element(),
                 Entry::Channel(channel) => self.render_channel_entry(channel, handle),
                 Entry::VoiceUser {

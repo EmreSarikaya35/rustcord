@@ -1,6 +1,6 @@
 //! The made-up account, servers and conversations the mock server serves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -50,6 +50,14 @@ pub struct World {
     nick: Option<String>,
     display_name: Option<String>,
     profile: (String, String),
+    /// What managing the first server changed: channels by id (`Null` for a
+    /// deleted one), added channels, members by id (`Null` once kicked or
+    /// banned) and the server's name.
+    channel_edits: HashMap<String, Value>,
+    added_channels: Vec<Value>,
+    member_edits: HashMap<String, Value>,
+    removed: HashSet<String>,
+    guild_name: String,
 }
 
 fn user(id: &str) -> Value {
@@ -137,6 +145,11 @@ impl World {
             nick: None,
             display_name: Some("Meyus".to_owned()),
             profile: ("Writes Rust at night.".to_owned(), String::new()),
+            channel_edits: HashMap::new(),
+            added_channels: Vec::new(),
+            member_edits: HashMap::new(),
+            removed: HashSet::new(),
+            guild_name: "Rustaceans".to_owned(),
         };
         world.settings.insert(
             "200".into(),
@@ -265,7 +278,97 @@ impl World {
         } else {
             Value::Null
         };
-        json!({"user_id": id, "roles": roles, "nick": nick, "joined_at": "2024-01-01T00:00:00+00:00"})
+        let mut member = json!({"user_id": id, "roles": roles, "nick": nick, "joined_at": "2024-01-01T00:00:00+00:00"});
+        if id == ME {
+            member["nick"] = json!(self.nick);
+        }
+        if let Some(Value::Object(edit)) = self.member_edits.get(id) {
+            for (key, value) in edit {
+                member[key] = value.clone();
+            }
+        }
+        member
+    }
+
+    /// A member as events about it carry it.
+    fn member_event(&self, id: &str) -> Value {
+        let mut member = self.member(id);
+        member["guild_id"] = json!("100");
+        member["user"] = if id == ME { self.me() } else { user(id) };
+        member
+    }
+
+    /// Changes a member of the first server; returns the event to send.
+    pub fn edit_member(&mut self, id: &str, patch: &Value) -> Value {
+        let edit = self
+            .member_edits
+            .entry(id.to_owned())
+            .or_insert_with(|| json!({}));
+        for (key, value) in patch.as_object().into_iter().flatten() {
+            edit[key] = value.clone();
+        }
+        self.member_event(id)
+    }
+
+    pub fn set_role(&mut self, id: &str, role: &str, has: bool) -> Value {
+        let mut roles: Vec<Value> = self.member(id)["roles"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        roles.retain(|held| held != role);
+        if has {
+            roles.push(json!(role));
+        }
+        self.edit_member(id, &json!({"roles": roles}))
+    }
+
+    /// Takes a member out of the first server.
+    pub fn remove_member(&mut self, id: &str) {
+        self.removed.insert(id.to_owned());
+    }
+
+    pub fn rename_guild(&mut self, name: &str) -> Value {
+        self.guild_name = name.to_owned();
+        json!({"id": "100", "name": name, "icon": "rusticon", "owner_id": "2"})
+    }
+
+    /// One channel of the first server as events carry it.
+    pub fn channel(&self, id: &str) -> Option<Value> {
+        let mut channel = self
+            .channels_100()
+            .as_array()?
+            .iter()
+            .find(|channel| channel["id"] == id)?
+            .clone();
+        channel["guild_id"] = json!("100");
+        Some(channel)
+    }
+
+    pub fn edit_channel(&mut self, id: &str, patch: &Value) -> Option<Value> {
+        self.channel(id)?;
+        let edit = self
+            .channel_edits
+            .entry(id.to_owned())
+            .or_insert_with(|| json!({}));
+        for (key, value) in patch.as_object().into_iter().flatten() {
+            edit[key] = value.clone();
+        }
+        self.channel(id)
+    }
+
+    pub fn create_channel(&mut self, body: &Value) -> Value {
+        let id = (140 + self.added_channels.len()).to_string();
+        let mut channel = body.clone();
+        channel["id"] = json!(id);
+        channel["position"] = json!(10 + self.added_channels.len());
+        self.added_channels.push(channel);
+        self.channel(&id).unwrap_or_default()
+    }
+
+    pub fn delete_channel(&mut self, id: &str) -> Option<Value> {
+        let channel = self.channel(id)?;
+        self.channel_edits.insert(id.to_owned(), Value::Null);
+        Some(channel)
     }
 
     fn channels_100(&self) -> Value {
@@ -275,7 +378,7 @@ impl World {
                 .and_then(|m| m.last())
                 .map_or(Value::Null, |m| m["id"].clone())
         };
-        json!([
+        let mut channels = json!([
             {"id": "110", "type": 4, "name": "Text channels", "position": 0},
             {"id": "101", "type": 0, "name": "general", "position": 0, "parent_id": "110",
                 "topic": "Anything Rust. Be kind.", "last_message_id": last("101")},
@@ -290,7 +393,22 @@ impl World {
             {"id": "120", "type": 4, "name": "Voice channels", "position": 1},
             {"id": "121", "type": 2, "name": "Lounge", "position": 0, "parent_id": "120", "bitrate": 64000, "user_limit": 0},
             {"id": "122", "type": 2, "name": "Pair programming", "position": 1, "parent_id": "120", "user_limit": 2}
-        ])
+        ]);
+        let list = channels.as_array_mut().expect("an array");
+        list.extend(self.added_channels.iter().cloned());
+        list.retain(|channel| {
+            let id = channel["id"].as_str().unwrap_or_default();
+            self.channel_edits.get(id) != Some(&Value::Null)
+        });
+        for channel in list {
+            let id = channel["id"].as_str().unwrap_or_default().to_owned();
+            if let Some(Value::Object(edit)) = self.channel_edits.get(&id) {
+                for (key, value) in edit {
+                    channel[key] = value.clone();
+                }
+            }
+        }
+        channels
     }
 
     pub fn ready(&self) -> Value {
@@ -321,11 +439,14 @@ impl World {
             "guilds": [
                 {
                     "id": "100", "member_count": 12, "large": false, "data_mode": "full", "joined_at": "2024-01-01T00:00:00+00:00",
-                    "properties": {"id": "100", "name": "Rustaceans", "icon": "rusticon", "owner_id": "2"},
+                    "properties": {"id": "100", "name": self.guild_name, "icon": "rusticon", "owner_id": "2"},
                     "roles": [
                         {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
-                        {"id": "7", "name": "Moderators", "permissions": "8192", "position": 2, "color": 0x00e6_7e22, "hoist": true},
-                        {"id": "8", "name": "Contributors", "permissions": "0", "position": 1, "color": 0x003b_a55d, "hoist": true}
+                        // Moderators may manage channels, the server, roles, nicknames and members.
+                        {"id": "7", "name": "Moderators", "permissions": "1099914289207", "position": 3, "color": 0x00e6_7e22, "hoist": true},
+                        {"id": "8", "name": "Contributors", "permissions": "0", "position": 2, "color": 0x003b_a55d, "hoist": true},
+                        {"id": "13", "name": "Helpers", "permissions": "0", "position": 1, "color": 0x0034_98db, "hoist": false},
+                        {"id": "14", "name": "Build bot", "permissions": "0", "position": 1, "color": 0, "hoist": false, "managed": true}
                     ],
                     "emojis": [{"id": "7001", "name": "ferris", "animated": false}, {"id": "7002", "name": "partyferris", "animated": true}],
                     "channels": self.channels_100(),
@@ -403,13 +524,53 @@ impl World {
             json!({"member": member})
         };
         let items = if guild == "100" {
-            json!([
-                {"group": {"id": "7", "count": 2}}, entry(ME, "online"), entry("2", "online"),
-                {"group": {"id": "8", "count": 2}}, entry("3", "idle"), entry("4", "dnd"),
-                {"group": {"id": "online", "count": 3}}, entry("5", "online"), entry("6", "online"), entry("12", "online"),
-                {"group": {"id": "offline", "count": 5}}, entry("7", "offline"), entry("8", "offline"),
-                entry("9", "offline"), entry("10", "offline"), entry("11", "offline")
-            ])
+            // Grouped as Discord does: by the highest listed role while
+            // online, then everyone else online, then offline.
+            let people = [
+                (ME, "online"),
+                ("2", "online"),
+                ("3", "idle"),
+                ("4", "dnd"),
+                ("5", "online"),
+                ("6", "online"),
+                ("12", "online"),
+                ("7", "offline"),
+                ("8", "offline"),
+                ("9", "offline"),
+                ("10", "offline"),
+                ("11", "offline"),
+            ];
+            let mut items = Vec::new();
+            for group in ["7", "8", "online", "offline"] {
+                let members: Vec<(&str, &str)> = people
+                    .into_iter()
+                    .filter(|(id, _)| !self.removed.contains(*id))
+                    .filter(|(id, status)| {
+                        let member = self.member(id);
+                        let has = |role: &str| {
+                            member["roles"]
+                                .as_array()
+                                .is_some_and(|r| r.contains(&json!(role)))
+                        };
+                        let listed = if *status == "offline" {
+                            "offline"
+                        } else if has("7") {
+                            "7"
+                        } else if has("8") {
+                            "8"
+                        } else {
+                            "online"
+                        };
+                        listed == group
+                    })
+                    .collect();
+                if members.is_empty() {
+                    continue;
+                }
+                items.push(json!({"group": {"id": group, "count": members.len()}}));
+                items.extend(members.into_iter().map(|(id, status)| entry(id, status)));
+            }
+            Value::Array(items)
         } else {
             json!([{"group": {"id": "online", "count": 2}}, entry(ME, "online"), entry("9", "online")])
         };
@@ -687,10 +848,8 @@ impl World {
     /// Sets the user's own nickname; returns the member as events carry it.
     pub fn set_nick(&mut self, guild: &str, nick: Option<String>) -> Value {
         self.nick = nick.filter(|nick| !nick.is_empty());
-        let mut member = self.member(ME);
-        member["nick"] = json!(self.nick);
+        let mut member = self.member_event(ME);
         member["guild_id"] = json!(guild);
-        member["user"] = self.me();
         member
     }
 

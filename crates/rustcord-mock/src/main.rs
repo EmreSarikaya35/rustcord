@@ -99,6 +99,22 @@ async fn main() {
         .route("/users/@me/channels", post(create_dm))
         .route("/users/@me/guilds/{guild}/settings", patch(guild_settings))
         .route("/guilds/{guild}/members/@me", patch(set_nick))
+        .route(
+            "/guilds/{guild}/members/{user}",
+            patch(edit_member).delete(remove_member),
+        )
+        .route(
+            "/guilds/{guild}/members/{user}/roles/{role}",
+            put(add_role).delete(remove_role),
+        )
+        .route("/guilds/{guild}/bans/{user}", put(remove_member))
+        .route("/guilds/{guild}", patch(edit_guild))
+        .route("/guilds/{guild}/channels", post(create_channel))
+        .route(
+            "/channels/{channel}",
+            patch(edit_channel).delete(delete_channel),
+        )
+        .route("/channels/{channel}/invites", post(create_invite))
         .route("/users/@me", patch(set_display_name))
         .route("/users/@me/profile", patch(set_profile))
         .route("/users/{user}/profile", get(profile))
@@ -545,6 +561,107 @@ async fn set_nick(
     let member = app.world().set_nick(&guild, nick);
     app.emit("GUILD_MEMBER_UPDATE", member.clone());
     Json(member).into_response()
+}
+
+/// Tells everyone that a member changed and how the member list looks now.
+fn member_changed(app: &App, member: Value) {
+    app.emit("GUILD_MEMBER_UPDATE", member);
+    let list = app.world().member_list("100");
+    app.emit("GUILD_MEMBER_LIST_UPDATE", list);
+}
+
+async fn edit_member(
+    State(app): State<App>,
+    Path((_guild, user)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let member = app.world().edit_member(&user, &body);
+    member_changed(&app, member.clone());
+    Json(member).into_response()
+}
+
+async fn add_role(
+    State(app): State<App>,
+    Path((_guild, user, role)): Path<(String, String, String)>,
+) -> StatusCode {
+    let member = app.world().set_role(&user, &role, true);
+    member_changed(&app, member);
+    StatusCode::NO_CONTENT
+}
+
+async fn remove_role(
+    State(app): State<App>,
+    Path((_guild, user, role)): Path<(String, String, String)>,
+) -> StatusCode {
+    let member = app.world().set_role(&user, &role, false);
+    member_changed(&app, member);
+    StatusCode::NO_CONTENT
+}
+
+/// Kicks or bans: either way the member is gone.
+async fn remove_member(
+    State(app): State<App>,
+    Path((guild, user)): Path<(String, String)>,
+) -> StatusCode {
+    app.world().remove_member(&user);
+    app.emit(
+        "GUILD_MEMBER_REMOVE",
+        json!({"guild_id": guild, "user": {"id": user}}),
+    );
+    let list = app.world().member_list("100");
+    app.emit("GUILD_MEMBER_LIST_UPDATE", list);
+    StatusCode::NO_CONTENT
+}
+
+async fn edit_guild(
+    State(app): State<App>,
+    Path(_guild): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let name = body["name"].as_str().unwrap_or("Rustaceans");
+    let guild = app.world().rename_guild(name);
+    app.emit("GUILD_UPDATE", guild.clone());
+    Json(guild).into_response()
+}
+
+async fn create_channel(
+    State(app): State<App>,
+    Path(_guild): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let channel = app.world().create_channel(&body);
+    app.emit("CHANNEL_CREATE", channel.clone());
+    (StatusCode::CREATED, Json(channel)).into_response()
+}
+
+async fn edit_channel(
+    State(app): State<App>,
+    Path(channel): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let edited = app.world().edit_channel(&channel, &body);
+    match edited {
+        Some(channel) => {
+            app.emit("CHANNEL_UPDATE", channel.clone());
+            Json(channel).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn delete_channel(State(app): State<App>, Path(channel): Path<String>) -> Response {
+    let deleted = app.world().delete_channel(&channel);
+    match deleted {
+        Some(channel) => {
+            app.emit("CHANNEL_DELETE", channel.clone());
+            Json(channel).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn create_invite(Path(channel): Path<String>) -> Response {
+    Json(json!({"code": format!("rust{channel}"), "max_age": 604_800})).into_response()
 }
 
 async fn set_display_name(State(app): State<App>, Json(body): Json<Value>) -> Response {

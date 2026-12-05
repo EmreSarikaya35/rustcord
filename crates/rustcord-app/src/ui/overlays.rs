@@ -182,6 +182,26 @@ impl AppView {
                 let guild = *guild;
                 self.render_nickname_dialog(&handle, guild)
             }
+            Overlay::EditChannel(channel) => {
+                let channel = *channel;
+                self.render_edit_channel(&handle, channel)
+            }
+            Overlay::NewChannel { guild, parent } => {
+                let (guild, parent) = (*guild, *parent);
+                self.render_new_channel(&handle, guild, parent)
+            }
+            Overlay::EditGuild(guild) => {
+                let guild = *guild;
+                self.render_edit_guild(&handle, guild)
+            }
+            Overlay::Member { guild, user } => {
+                let (guild, user) = (*guild, *user);
+                self.render_member_dialog(&handle, guild, user)
+            }
+            Overlay::Invite(link) => {
+                let link = link.clone();
+                self.render_invite(&handle, link)
+            }
             Overlay::Confirm {
                 text,
                 confirm_label,

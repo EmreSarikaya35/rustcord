@@ -107,14 +107,19 @@ libclang for camera and screen capture (not needed with
 - Notification settings per server and per channel (all messages, only
   mentions, nothing, suppressing `@everyone` and role mentions), your
   nickname in a server, your display name, pronouns and "about me"
+- Managing a server, for those with the permission (right-click a channel,
+  a category, the server or a member): creating, editing and deleting
+  channels and categories (name, topic, slow mode, age restriction, user
+  limit), invite links, renaming the server, giving and taking roles,
+  nicknames of others, timeouts, kicking and banning
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
   turn on your own camera, share your screen (H.264)
 
 Not there yet: sound of a shared screen when sharing your own, choosing a
 single window or a second monitor to share, animated pictures (the first
-frame is shown), forum channels, slash commands, creating servers and
-channels.
+frame is shown), forum channels, slash commands, creating servers,
+editing roles and channel permissions.
 
 ## Shortcuts
 

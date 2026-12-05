@@ -5,6 +5,7 @@ mod call;
 mod chat;
 mod keybinds;
 mod login;
+mod manage;
 mod memo;
 mod overlays;
 mod panels;
@@ -117,6 +118,19 @@ pub(crate) enum Overlay {
     },
     /// Asks for the user's nickname in a server.
     Nickname(Id),
+    EditChannel(Id),
+    NewChannel {
+        guild: Id,
+        parent: Option<Id>,
+    },
+    EditGuild(Id),
+    /// Roles, timeout, kick and ban of a member of a server.
+    Member {
+        guild: Id,
+        user: Id,
+    },
+    /// An invite link that was just made.
+    Invite(SharedString),
     Confirm {
         text: SharedString,
         confirm_label: SharedString,
@@ -246,6 +260,7 @@ pub(crate) enum Action {
     },
     AskNickname(Id),
     SaveNickname(Id),
+    Manage(manage::ManageAction),
     SaveProfile,
     SetTheme(Palette),
     /// Makes message text larger or smaller by this many pixels.
@@ -481,6 +496,8 @@ pub struct AppView {
     panel: Option<SidePanel>,
     /// The text box of whichever small dialog is open.
     prompt_input: Entity<InputState>,
+    topic_input: Entity<InputState>,
+    manage_form: manage::ManageForm,
     profile_name: Entity<InputState>,
     profile_pronouns: Entity<InputState>,
     profile_bio: Entity<InputState>,
@@ -548,6 +565,7 @@ impl AppView {
         });
         let search_input = input("Search", false, window, cx);
         let prompt_input = input("Nickname", false, window, cx);
+        let topic_input = input("Topic", false, window, cx);
         let profile_name = input("Display name", false, window, cx);
         let profile_pronouns = input("Pronouns", false, window, cx);
         let profile_bio = input("About me", false, window, cx);
@@ -685,6 +703,8 @@ impl AppView {
             overlay: None,
             panel: None,
             prompt_input,
+            topic_input,
+            manage_form: manage::ManageForm::default(),
             profile_name,
             profile_pronouns,
             profile_bio,
@@ -1075,6 +1095,9 @@ impl AppView {
                 self.profile_fetched = Some((bio, pronouns));
             }
             BackendEvent::ProfileSaved => self.profile_note = Some("Saved.".into()),
+            BackendEvent::Invite(code) => {
+                self.overlay = Some(Overlay::Invite(format!("https://discord.gg/{code}").into()));
+            }
             BackendEvent::ActionFailed(error) => {
                 crate::log::line(&format!("request failed: {error}"));
                 self.notice = Some(error.into());
@@ -2109,11 +2132,13 @@ impl AppView {
                     .and_then(|member| member.nick.clone())
                     .unwrap_or_default();
                 self.prompt_input.update(cx, |input, cx| {
+                    input.set_placeholder("Nickname", window, cx);
                     input.set_value(nick, window, cx);
                     input.focus(window, cx);
                 });
                 self.overlay = Some(Overlay::Nickname(guild));
             }
+            Action::Manage(action) => close_overlay = self.run_manage(action, window, cx),
             Action::SaveNickname(guild) => {
                 let nick = self.prompt_input.read(cx).value().trim().to_owned();
                 self.command(Command::SetNick {
@@ -2411,6 +2436,7 @@ impl AppView {
                 },
             ));
         }
+        items.extend(self.manage_channel_items(channel));
         items.push(MenuItem::new(
             "Copy channel ID",
             Action::CopyText(channel.id.to_string().into()),
@@ -2420,7 +2446,7 @@ impl AppView {
 
     fn guild_menu(&self, guild: Id) -> Vec<MenuItem> {
         let muted = self.store.guild_is_muted(guild);
-        vec![
+        let mut items = vec![
             MenuItem::new("Mark as read", Action::MarkGuildRead(guild)),
             MenuItem::new(
                 if muted {
@@ -2442,9 +2468,45 @@ impl AppView {
                 },
             ),
             MenuItem::new("Change nickname", Action::AskNickname(guild)),
-            MenuItem::new("Copy server ID", Action::CopyText(guild.to_string().into())),
-            MenuItem::new("Leave server", Action::AskLeaveGuild(guild)).danger(),
-        ]
+        ];
+        items.extend(self.manage_guild_items(guild));
+        items.push(MenuItem::new(
+            "Copy server ID",
+            Action::CopyText(guild.to_string().into()),
+        ));
+        items.push(MenuItem::new("Leave server", Action::AskLeaveGuild(guild)).danger());
+        items
+    }
+
+    /// What Enter does in the dialog that is open: the same as its button.
+    fn dialog_save(&self) -> Option<Action> {
+        use manage::ManageAction;
+        Some(match *self.overlay.as_ref()? {
+            Overlay::Nickname(guild) => Action::SaveNickname(guild),
+            Overlay::EditChannel(channel) => Action::Manage(ManageAction::SaveChannel(channel)),
+            Overlay::NewChannel { guild, parent } => {
+                Action::Manage(ManageAction::SaveNewChannel { guild, parent })
+            }
+            Overlay::EditGuild(guild) => Action::Manage(ManageAction::SaveGuild(guild)),
+            Overlay::Member { guild, user } => {
+                Action::Manage(ManageAction::SaveMemberNick { guild, user })
+            }
+            _ => return None,
+        })
+    }
+
+    /// The menu of a category heading: only what its managers may do.
+    pub(crate) fn category_menu(&self, category: Id) -> Vec<MenuItem> {
+        let mut items = self
+            .store
+            .channel(category)
+            .map(|channel| self.manage_channel_items(channel))
+            .unwrap_or_default();
+        items.push(MenuItem::new(
+            "Copy channel ID",
+            Action::CopyText(category.to_string().into()),
+        ));
+        items
     }
 
     /// Handles a key before the focused input sees it. Returns whether the
@@ -2504,6 +2566,11 @@ impl AppView {
                         self.list.scroll_to_end();
                         self.mark_selected_read();
                     }
+                }
+            }
+            "enter" if plain && self.dialog_save().is_some() => {
+                if let Some(action) = self.dialog_save() {
+                    self.run(action, window, cx);
                 }
             }
             "k" if command => self.open_switcher(window, cx),

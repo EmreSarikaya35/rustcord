@@ -83,6 +83,8 @@ pub struct MemberInfo {
     pub nick: Option<String>,
     pub roles: Vec<Id>,
     pub avatar: Option<String>,
+    /// Until when the member is timed out, as the server wrote it.
+    pub timed_out_until: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -277,6 +279,86 @@ impl Store {
             &guild.roles,
             &channel.permission_overwrites,
         )
+    }
+
+    /// What the user's roles allow in a server, before any channel changes
+    /// it. `None` while the roles are not known; unlike [`Self::permissions`]
+    /// this is for offering things that need a permission, where guessing
+    /// "yes" would be wrong.
+    pub fn guild_permissions(&self, guild_id: Id) -> Option<Permissions> {
+        let me = self.me.as_ref()?;
+        let guild = self.guild(guild_id)?;
+        if guild.owner_id == Some(me.id) {
+            return Some(Permissions::ALL);
+        }
+        if guild.roles.is_empty() {
+            return None;
+        }
+        let own = self.members.get(&(guild_id, me.id))?;
+        Some(Permissions::compute(
+            guild_id,
+            guild.owner_id,
+            me.id,
+            &own.roles,
+            &guild.roles,
+            &[],
+        ))
+    }
+
+    /// Whether the user is known to have a permission in a server and, when
+    /// a channel is given, in that channel.
+    pub fn may(&self, guild: Id, channel: Option<Id>, needed: Permissions) -> bool {
+        let Some(base) = self.guild_permissions(guild) else {
+            return false;
+        };
+        match channel {
+            Some(channel) => self.permissions(channel).contains(needed),
+            None => base.contains(needed),
+        }
+    }
+
+    /// The position of a member's highest role; 0 with none.
+    fn top_role(&self, guild: &GuildSummary, user: Id) -> i32 {
+        let Some(member) = self.members.get(&(guild.id, user)) else {
+            return 0;
+        };
+        guild
+            .roles
+            .iter()
+            .filter(|role| member.roles.contains(&role.id))
+            .map(|role| role.position)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether the user outranks another member: the owner outranks
+    /// everyone, nobody outranks the owner or themselves, and otherwise the
+    /// higher role wins.
+    pub fn outranks(&self, guild_id: Id, user: Id) -> bool {
+        let (Some(me), Some(guild)) = (self.me.as_ref(), self.guild(guild_id)) else {
+            return false;
+        };
+        if user == me.id || guild.owner_id == Some(user) {
+            return false;
+        }
+        guild.owner_id == Some(me.id) || self.top_role(guild, me.id) > self.top_role(guild, user)
+    }
+
+    /// The roles the user may give to others or take from them: those below
+    /// their own highest role (all for the owner), without `@everyone`.
+    pub fn assignable_roles(&self, guild_id: Id) -> Vec<&Role> {
+        let (Some(me), Some(guild)) = (self.me.as_ref(), self.guild(guild_id)) else {
+            return Vec::new();
+        };
+        let owner = guild.owner_id == Some(me.id);
+        let top = self.top_role(guild, me.id);
+        let mut roles: Vec<&Role> = guild
+            .roles
+            .iter()
+            .filter(|role| role.id != guild_id && !role.managed && (owner || role.position < top))
+            .collect();
+        roles.sort_by_key(|role| std::cmp::Reverse(role.position));
+        roles
     }
 
     pub fn can_view(&self, channel: Id) -> bool {
@@ -885,6 +967,7 @@ impl Store {
                 nick: member.nick.clone(),
                 roles: member.roles.clone(),
                 avatar: member.avatar.clone(),
+                timed_out_until: member.communication_disabled_until.clone(),
             },
         );
     }

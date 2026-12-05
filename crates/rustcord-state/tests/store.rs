@@ -810,3 +810,57 @@ fn a_member_list_for_other_channels_replaces_the_old_one() {
     ));
     assert_eq!(store.member_list(Id(100)).unwrap().rows.len(), 0);
 }
+
+#[test]
+fn managing_needs_known_permissions_and_a_higher_role() {
+    use rustcord_proto::model::Permissions;
+    let mut store = Store::new();
+    // Nothing is offered while nothing is known.
+    assert!(!store.may(Id(100), None, Permissions::MANAGE_CHANNELS));
+    store.apply(&rich_ready());
+    assert!(!store.may(Id(100), None, Permissions::MANAGE_CHANNELS));
+    assert!(!store.outranks(Id(100), Id(2)));
+    assert!(store.assignable_roles(Id(100)).is_empty());
+
+    // The Mods role gains "manage channels", "kick" and "manage roles".
+    store.apply(&ev(
+        "GUILD_ROLE_UPDATE",
+        json!({"guild_id": "100", "role": {"id": "7", "name": "Mods", "permissions": "268435474", "position": 2}}),
+    ));
+    store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "1", "username": "me"}, "roles": ["7"]}),
+    ));
+    store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "2", "username": "bob"}, "roles": ["8"],
+            "communication_disabled_until": "2030-01-01T00:00:00+00:00"}),
+    ));
+    store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "3", "username": "eve"}, "roles": ["7"]}),
+    ));
+    assert!(store.may(Id(100), None, Permissions::MANAGE_CHANNELS));
+    assert!(store.may(Id(100), Some(Id(101)), Permissions::MANAGE_CHANNELS));
+    assert!(store.may(Id(100), None, Permissions::KICK_MEMBERS));
+    assert!(!store.may(Id(100), None, Permissions::BAN_MEMBERS));
+    // A lower role is outranked; an equal one, the owner and oneself are not.
+    assert!(store.outranks(Id(100), Id(2)));
+    assert!(!store.outranks(Id(100), Id(3)));
+    assert!(!store.outranks(Id(100), Id(9)));
+    assert!(!store.outranks(Id(100), Id(1)));
+    let roles: Vec<u64> = store
+        .assignable_roles(Id(100))
+        .iter()
+        .map(|r| r.id.0)
+        .collect();
+    assert_eq!(roles, [8]);
+    assert_eq!(
+        store
+            .member(Id(100), Id(2))
+            .unwrap()
+            .timed_out_until
+            .as_deref(),
+        Some("2030-01-01T00:00:00+00:00")
+    );
+}

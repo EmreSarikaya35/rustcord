@@ -117,6 +117,8 @@ pub enum Command {
         pronouns: String,
     },
     LeaveGuild(Id),
+    /// Something only people with the right permissions may do in a server.
+    Manage(Manage),
     SetFriend {
         user: Id,
         friend: bool,
@@ -215,8 +217,56 @@ pub enum StreamState {
     Ended(String),
 }
 
+/// Changes to a server, its channels and its members.
+#[derive(Clone, Debug)]
+pub enum Manage {
+    EditChannel {
+        channel: Id,
+        body: serde_json::Value,
+    },
+    CreateChannel {
+        guild: Id,
+        body: serde_json::Value,
+    },
+    DeleteChannel(Id),
+    /// Asks for an invite link to a channel.
+    Invite(Id),
+    EditGuild {
+        guild: Id,
+        body: serde_json::Value,
+    },
+    Role {
+        guild: Id,
+        user: Id,
+        role: Id,
+        has: bool,
+    },
+    /// Sets another member's nickname; `None` removes it.
+    Nick {
+        guild: Id,
+        user: Id,
+        nick: Option<String>,
+    },
+    /// Times a member out until the given ISO 8601 time; `None` ends it.
+    Timeout {
+        guild: Id,
+        user: Id,
+        until: Option<String>,
+    },
+    Kick {
+        guild: Id,
+        user: Id,
+    },
+    Ban {
+        guild: Id,
+        user: Id,
+    },
+}
+
 #[derive(Debug)]
 pub enum BackendEvent {
+    /// The code of an invite that was asked for.
+    Invite(String),
     Gateway(Box<GatewayUpdate>),
     Latest {
         channel: Id,
@@ -998,6 +1048,38 @@ async fn run(command: Command, context: Arc<Context>) {
             })
         }
         Command::LeaveGuild(guild) => failed(rest.leave_guild(guild).await),
+        Command::Manage(manage) => {
+            use serde_json::json;
+            match manage {
+                Manage::EditChannel { channel, body } => {
+                    failed(rest.edit_channel(channel, &body).await)
+                }
+                Manage::CreateChannel { guild, body } => {
+                    failed(rest.create_channel(guild, &body).await)
+                }
+                Manage::DeleteChannel(channel) => failed(rest.delete_channel(channel).await),
+                Manage::Invite(channel) => Some(match rest.create_invite(channel, 604_800).await {
+                    Ok(code) => BackendEvent::Invite(code),
+                    Err(error) => BackendEvent::ActionFailed(describe(error)),
+                }),
+                Manage::EditGuild { guild, body } => failed(rest.edit_guild(guild, &body).await),
+                Manage::Role {
+                    guild,
+                    user,
+                    role,
+                    has,
+                } => failed(rest.set_role(guild, user, role, has).await),
+                Manage::Nick { guild, user, nick } => {
+                    failed(rest.edit_member(guild, user, &json!({"nick": nick})).await)
+                }
+                Manage::Timeout { guild, user, until } => failed(
+                    rest.edit_member(guild, user, &json!({"communication_disabled_until": until}))
+                        .await,
+                ),
+                Manage::Kick { guild, user } => failed(rest.kick(guild, user).await),
+                Manage::Ban { guild, user } => failed(rest.ban(guild, user, 0).await),
+            }
+        }
         Command::SetFriend { user, friend } => failed(rest.set_relationship(user, friend).await),
         Command::FetchImage {
             url,

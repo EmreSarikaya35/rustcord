@@ -106,6 +106,9 @@ pub struct Member {
     /// Server-specific avatar hash.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// Until when the member is timed out, as an ISO 8601 time.
+    #[serde(default)]
+    pub communication_disabled_until: Option<String>,
 }
 
 impl Member {

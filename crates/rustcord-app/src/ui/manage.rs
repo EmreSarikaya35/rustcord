@@ -1,0 +1,856 @@
+//! Managing a server: its channels, its invites and its members. Everything
+//! here is offered only when the user is known to have the permission for it.
+
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Div, Entity, SharedString, Window, div, px};
+use rustcord_proto::Id;
+use rustcord_proto::model::{Channel, ChannelKind, Permissions};
+use serde_json::json;
+
+use super::settings::{choice, dialog, section, setting_row, switch};
+use super::widgets::{Handle, act, button};
+use super::{Action, AppView, MenuItem, Overlay};
+use crate::backend::{Command, Manage};
+use crate::theme;
+
+/// The slow mode steps Discord offers, in seconds.
+const SLOWMODES: [u32; 13] = [0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 21600];
+/// The timeouts Discord offers, in seconds.
+const TIMEOUTS: [u32; 6] = [60, 300, 600, 3600, 86_400, 604_800];
+/// How many people a voice channel can be limited to, as Discord offers.
+const USER_LIMITS: [u32; 7] = [0, 2, 5, 10, 25, 50, 99];
+
+/// What a channel dialog is set to besides its text boxes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ManageForm {
+    slowmode: u32,
+    nsfw: bool,
+    user_limit: u32,
+    kind: ChannelKind,
+}
+
+impl Default for ManageForm {
+    fn default() -> Self {
+        Self {
+            slowmode: 0,
+            nsfw: false,
+            user_limit: 0,
+            kind: ChannelKind::GuildText,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ManageAction {
+    EditChannel(Id),
+    SaveChannel(Id),
+    Slowmode(u32),
+    UserLimit(u32),
+    ToggleNsfw,
+    NewChannel {
+        guild: Id,
+        parent: Option<Id>,
+    },
+    NewKind(ChannelKind),
+    SaveNewChannel {
+        guild: Id,
+        parent: Option<Id>,
+    },
+    AskDeleteChannel(Id),
+    EditGuild(Id),
+    SaveGuild(Id),
+    Member {
+        guild: Id,
+        user: Id,
+    },
+    SaveMemberNick {
+        guild: Id,
+        user: Id,
+    },
+    /// Times a member out for so many seconds; `None` ends the timeout.
+    Timeout {
+        guild: Id,
+        user: Id,
+        seconds: Option<u32>,
+    },
+    AskKick {
+        guild: Id,
+        user: Id,
+    },
+    AskBan {
+        guild: Id,
+        user: Id,
+    },
+    Do(Manage),
+}
+
+/// A length of time in the largest unit that fits: "5 seconds", "1 hour".
+pub(crate) fn span(seconds: u32) -> String {
+    let (count, unit) = match seconds {
+        0..60 => (seconds, "second"),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86_400 => (seconds / 3600, "hour"),
+        86_400..604_800 => (seconds / 86_400, "day"),
+        _ => (seconds / 604_800, "week"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+/// A channel name as Discord stores it: text channels are lower case with
+/// dashes for spaces, the others are kept as typed.
+pub(crate) fn channel_name(kind: ChannelKind, typed: &str) -> String {
+    let typed = typed.trim();
+    if matches!(kind, ChannelKind::GuildVoice | ChannelKind::GuildCategory) {
+        return typed.to_owned();
+    }
+    typed
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// When a timeout ends, if it has not ended yet.
+pub(crate) fn timeout_end(until: Option<&str>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let end = DateTime::parse_from_rfc3339(until?).ok()?.to_utc();
+    (end > now).then_some(end)
+}
+
+fn kind_label(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::GuildVoice | ChannelKind::GuildStageVoice => "Voice",
+        ChannelKind::GuildCategory => "Category",
+        _ => "Text",
+    }
+}
+
+impl AppView {
+    fn fill(
+        input: &Entity<InputState>,
+        placeholder: &'static str,
+        value: String,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+            input.set_value(value, window, cx);
+            if focus {
+                input.focus(window, cx);
+            }
+        });
+    }
+
+    /// Runs a management action. Returns whether whatever is open closes.
+    pub(super) fn run_manage(
+        &mut self,
+        action: ManageAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let confirm = |text: String, label: &'static str, manage: Manage| Overlay::Confirm {
+            text: text.into(),
+            confirm_label: label.into(),
+            action: Action::Manage(ManageAction::Do(manage)),
+        };
+        match action {
+            ManageAction::EditChannel(id) => {
+                let Some(channel) = self.store.channel(id) else {
+                    return true;
+                };
+                self.manage_form = ManageForm {
+                    slowmode: channel.rate_limit_per_user,
+                    nsfw: channel.nsfw,
+                    user_limit: channel.user_limit,
+                    kind: channel.kind,
+                };
+                let name = channel.name.clone().unwrap_or_default();
+                let topic = channel.topic.clone().unwrap_or_default();
+                Self::fill(&self.prompt_input, "Channel name", name, true, window, cx);
+                Self::fill(
+                    &self.topic_input,
+                    "What this channel is for",
+                    topic,
+                    false,
+                    window,
+                    cx,
+                );
+                self.overlay = Some(Overlay::EditChannel(id));
+                false
+            }
+            ManageAction::SaveChannel(channel) => {
+                let form = self.manage_form;
+                let name = channel_name(form.kind, &self.prompt_input.read(cx).value());
+                if name.is_empty() {
+                    return false;
+                }
+                let mut body = json!({"name": name});
+                if form.kind.is_voice() {
+                    body["user_limit"] = json!(form.user_limit);
+                    body["nsfw"] = json!(form.nsfw);
+                } else if form.kind != ChannelKind::GuildCategory {
+                    body["topic"] = json!(self.topic_input.read(cx).value().trim());
+                    body["rate_limit_per_user"] = json!(form.slowmode);
+                    body["nsfw"] = json!(form.nsfw);
+                }
+                self.command(Command::Manage(Manage::EditChannel { channel, body }));
+                true
+            }
+            ManageAction::Slowmode(seconds) => {
+                self.manage_form.slowmode = seconds;
+                false
+            }
+            ManageAction::UserLimit(limit) => {
+                self.manage_form.user_limit = limit;
+                false
+            }
+            ManageAction::ToggleNsfw => {
+                self.manage_form.nsfw = !self.manage_form.nsfw;
+                false
+            }
+            ManageAction::NewChannel { guild, parent } => {
+                self.manage_form = ManageForm::default();
+                Self::fill(
+                    &self.prompt_input,
+                    "new-channel",
+                    String::new(),
+                    true,
+                    window,
+                    cx,
+                );
+                self.overlay = Some(Overlay::NewChannel { guild, parent });
+                false
+            }
+            ManageAction::NewKind(kind) => {
+                self.manage_form.kind = kind;
+                false
+            }
+            ManageAction::SaveNewChannel { guild, parent } => {
+                let kind = self.manage_form.kind;
+                let name = channel_name(kind, &self.prompt_input.read(cx).value());
+                if name.is_empty() {
+                    return false;
+                }
+                let mut body = json!({"name": name, "type": kind.raw()});
+                if let Some(parent) = parent.filter(|_| kind != ChannelKind::GuildCategory) {
+                    body["parent_id"] = json!(parent.to_string());
+                }
+                self.command(Command::Manage(Manage::CreateChannel { guild, body }));
+                true
+            }
+            ManageAction::AskDeleteChannel(id) => {
+                let Some(channel) = self.store.channel(id) else {
+                    return true;
+                };
+                let name = channel.name.clone().unwrap_or_default();
+                let text = if channel.kind == ChannelKind::GuildCategory {
+                    format!("Delete the category {name}? Its channels are kept.")
+                } else {
+                    format!("Delete #{name}? Its messages are lost and this cannot be undone.")
+                };
+                self.overlay = Some(confirm(text, "Delete", Manage::DeleteChannel(id)));
+                false
+            }
+            ManageAction::EditGuild(guild) => {
+                let name = self
+                    .store
+                    .guild(guild)
+                    .map(|guild| guild.name.clone())
+                    .unwrap_or_default();
+                Self::fill(&self.prompt_input, "Server name", name, true, window, cx);
+                self.overlay = Some(Overlay::EditGuild(guild));
+                false
+            }
+            ManageAction::SaveGuild(guild) => {
+                let name = self.prompt_input.read(cx).value().trim().to_owned();
+                if name.len() < 2 {
+                    return false;
+                }
+                let body = json!({"name": name});
+                self.command(Command::Manage(Manage::EditGuild { guild, body }));
+                true
+            }
+            ManageAction::Member { guild, user } => {
+                let nick = self
+                    .store
+                    .member(guild, user)
+                    .and_then(|member| member.nick.clone())
+                    .unwrap_or_default();
+                Self::fill(&self.prompt_input, "Nickname", nick, false, window, cx);
+                self.overlay = Some(Overlay::Member { guild, user });
+                false
+            }
+            ManageAction::SaveMemberNick { guild, user } => {
+                let nick = self.prompt_input.read(cx).value().trim().to_owned();
+                self.command(Command::Manage(Manage::Nick {
+                    guild,
+                    user,
+                    nick: (!nick.is_empty()).then_some(nick),
+                }));
+                false
+            }
+            ManageAction::Timeout {
+                guild,
+                user,
+                seconds,
+            } => {
+                let until = seconds.map(|seconds| {
+                    (Utc::now() + chrono::Duration::seconds(i64::from(seconds))).to_rfc3339()
+                });
+                self.command(Command::Manage(Manage::Timeout { guild, user, until }));
+                false
+            }
+            ManageAction::AskKick { guild, user } => {
+                let name = self.member_name(guild, user);
+                self.overlay = Some(confirm(
+                    format!("Kick {name}? They can come back with a new invite."),
+                    "Kick",
+                    Manage::Kick { guild, user },
+                ));
+                false
+            }
+            ManageAction::AskBan { guild, user } => {
+                let name = self.member_name(guild, user);
+                self.overlay = Some(confirm(
+                    format!("Ban {name}? They cannot come back until the ban is lifted."),
+                    "Ban",
+                    Manage::Ban { guild, user },
+                ));
+                false
+            }
+            ManageAction::Do(manage) => {
+                // Roles are flipped in a dialog that stays open to show them.
+                let closes = !matches!(manage, Manage::Role { .. });
+                self.command(Command::Manage(manage));
+                closes
+            }
+        }
+    }
+
+    fn member_name(&self, guild: Id, user: Id) -> String {
+        self.store
+            .display_name(Some(guild), user)
+            .unwrap_or("this member")
+            .to_owned()
+    }
+
+    /// What the user may do to a channel of a server, for its menu.
+    pub(super) fn manage_channel_items(&self, channel: &Channel) -> Vec<MenuItem> {
+        let Some(guild) = channel.guild_id else {
+            return Vec::new();
+        };
+        let category = channel.kind == ChannelKind::GuildCategory;
+        let may = |needed| self.store.may(guild, Some(channel.id), needed);
+        let item = |label: &'static str, action| MenuItem::new(label, Action::Manage(action));
+        let mut items = Vec::new();
+        if !category && !channel.kind.is_thread() && may(Permissions::CREATE_INSTANT_INVITE) {
+            items.push(item(
+                "Invite people",
+                ManageAction::Do(Manage::Invite(channel.id)),
+            ));
+        }
+        if may(Permissions::MANAGE_CHANNELS) && !channel.kind.is_thread() {
+            if category {
+                items.push(item(
+                    "Create channel",
+                    ManageAction::NewChannel {
+                        guild,
+                        parent: Some(channel.id),
+                    },
+                ));
+            }
+            items.push(item(
+                if category {
+                    "Edit category"
+                } else {
+                    "Edit channel"
+                },
+                ManageAction::EditChannel(channel.id),
+            ));
+            items.push(
+                item(
+                    if category {
+                        "Delete category"
+                    } else {
+                        "Delete channel"
+                    },
+                    ManageAction::AskDeleteChannel(channel.id),
+                )
+                .danger(),
+            );
+        }
+        items
+    }
+
+    /// What the user may do to a server, for its menu.
+    pub(super) fn manage_guild_items(&self, guild: Id) -> Vec<MenuItem> {
+        let item = |label: &'static str, action| MenuItem::new(label, Action::Manage(action));
+        let mut items = Vec::new();
+        let invite_to = self
+            .store
+            .channels_in(guild)
+            .into_iter()
+            .find(|channel| {
+                channel.kind == ChannelKind::GuildText
+                    && self.store.can_view(channel.id)
+                    && self
+                        .store
+                        .may(guild, Some(channel.id), Permissions::CREATE_INSTANT_INVITE)
+            })
+            .map(|channel| channel.id);
+        if let Some(channel) = invite_to {
+            items.push(item(
+                "Invite people",
+                ManageAction::Do(Manage::Invite(channel)),
+            ));
+        }
+        if self.store.may(guild, None, Permissions::MANAGE_CHANNELS) {
+            items.push(item(
+                "Create channel",
+                ManageAction::NewChannel {
+                    guild,
+                    parent: None,
+                },
+            ));
+        }
+        if self.store.may(guild, None, Permissions::MANAGE_GUILD) {
+            items.push(item("Rename server", ManageAction::EditGuild(guild)));
+        }
+        items
+    }
+
+    /// Whether there is anything the user may do to a member.
+    fn can_manage_member(&self, guild: Id, user: Id) -> bool {
+        let may = |needed| self.store.may(guild, None, needed);
+        let roles =
+            may(Permissions::MANAGE_ROLES) && !self.store.assignable_roles(guild).is_empty();
+        let moderate = self.store.outranks(guild, user)
+            && (may(Permissions::KICK_MEMBERS)
+                || may(Permissions::BAN_MEMBERS)
+                || may(Permissions::MODERATE_MEMBERS)
+                || may(Permissions::MANAGE_NICKNAMES));
+        roles || moderate
+    }
+
+    /// The menu of a member in a server's member list.
+    pub(super) fn member_menu(&self, guild: Id, user: Id) -> Vec<MenuItem> {
+        let mut items = vec![MenuItem::new("Profile", Action::ShowOverlayProfile(user))];
+        if self.store.me().is_some_and(|me| me.id != user) {
+            items.push(MenuItem::new("Message", Action::OpenDm(user)));
+        }
+        if self.can_manage_member(guild, user) {
+            items.push(MenuItem::new(
+                "Manage member",
+                Action::Manage(ManageAction::Member { guild, user }),
+            ));
+        }
+        items.push(MenuItem::new(
+            "Copy user ID",
+            Action::CopyText(user.to_string().into()),
+        ));
+        items
+    }
+
+    fn footer(handle: &Handle, save: &'static str, action: ManageAction) -> Div {
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                button("manage-cancel", "Cancel", theme::bg_selected()).on_click({
+                    let handle = handle.clone();
+                    move |_, _, cx| {
+                        let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                    }
+                }),
+            )
+            .child(
+                button("manage-save", save, theme::accent())
+                    .on_click(act(handle, Action::Manage(action))),
+            )
+    }
+
+    fn label(text: &'static str) -> Div {
+        section(text).pt_4()
+    }
+
+    pub(super) fn render_edit_channel(&self, handle: &Handle, id: Id) -> Div {
+        let form = self.manage_form;
+        let category = form.kind == ChannelKind::GuildCategory;
+        let name = self
+            .store
+            .channel(id)
+            .and_then(|channel| channel.name.clone())
+            .unwrap_or_default();
+        let chosen = |action: ManageAction| Action::Manage(action);
+        let mut dialog = dialog(
+            handle,
+            if category {
+                "Edit Category"
+            } else {
+                "Edit Channel"
+            },
+            if category || form.kind.is_voice() {
+                name.into()
+            } else {
+                format!("#{name}").into()
+            },
+        )
+        .child(Self::label("NAME"))
+        .child(Input::new(&self.prompt_input));
+        if form.kind.is_voice() {
+            let mut limits = div().flex().flex_wrap().gap_2();
+            for limit in USER_LIMITS {
+                let label = if limit == 0 {
+                    "No limit".to_owned()
+                } else {
+                    limit.to_string()
+                };
+                limits = limits.child(choice(
+                    handle,
+                    label,
+                    form.user_limit == limit,
+                    chosen(ManageAction::UserLimit(limit)),
+                ));
+            }
+            dialog = dialog.child(Self::label("USER LIMIT")).child(limits);
+        } else if !category {
+            let mut slow = div().flex().flex_wrap().gap_2();
+            for seconds in SLOWMODES {
+                let label = if seconds == 0 {
+                    "Off".to_owned()
+                } else {
+                    span(seconds)
+                };
+                slow = slow.child(choice(
+                    handle,
+                    label,
+                    form.slowmode == seconds,
+                    chosen(ManageAction::Slowmode(seconds)),
+                ));
+            }
+            dialog = dialog
+                .child(Self::label("TOPIC"))
+                .child(Input::new(&self.topic_input))
+                .child(Self::label("SLOW MODE"))
+                .child(slow);
+        }
+        if !category {
+            dialog = dialog.child(
+                div().pt_2().child(
+                    setting_row(
+                        "Age-restricted channel",
+                        "People have to confirm their age before they see what is in it.",
+                        switch(form.nsfw),
+                    )
+                    .id("manage-nsfw")
+                    .cursor_pointer()
+                    .on_click(act(handle, chosen(ManageAction::ToggleNsfw))),
+                ),
+            );
+        }
+        dialog
+            .child(
+                div()
+                    .pt_4()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        button(
+                            "manage-delete",
+                            if category {
+                                "Delete category"
+                            } else {
+                                "Delete channel"
+                            },
+                            theme::danger(),
+                        )
+                        .on_click(act(handle, chosen(ManageAction::AskDeleteChannel(id)))),
+                    )
+                    .child(Self::footer(handle, "Save", ManageAction::SaveChannel(id))),
+            )
+            .into()
+    }
+
+    pub(super) fn render_new_channel(&self, handle: &Handle, guild: Id, parent: Option<Id>) -> Div {
+        let kind = self.manage_form.kind;
+        let within = parent
+            .and_then(|parent| self.store.channel(parent))
+            .and_then(|parent| parent.name.clone())
+            .or_else(|| self.store.guild(guild).map(|guild| guild.name.clone()))
+            .unwrap_or_default();
+        let mut kinds = div().flex().gap_2();
+        for option in [
+            ChannelKind::GuildText,
+            ChannelKind::GuildVoice,
+            ChannelKind::GuildCategory,
+        ] {
+            kinds = kinds.child(choice(
+                handle,
+                kind_label(option),
+                kind == option,
+                Action::Manage(ManageAction::NewKind(option)),
+            ));
+        }
+        let hint = match kind {
+            ChannelKind::GuildVoice => "Talk, show your camera and share your screen.",
+            ChannelKind::GuildCategory => "A heading that channels are sorted under.",
+            _ => "Send messages, pictures and files.",
+        };
+        dialog(handle, "Create Channel", format!("in {within}").into())
+            .child(Self::label("KIND"))
+            .child(kinds)
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(hint),
+            )
+            .child(Self::label("NAME"))
+            .child(Input::new(&self.prompt_input))
+            .child(div().pt_4().flex().justify_end().child(Self::footer(
+                handle,
+                "Create",
+                ManageAction::SaveNewChannel { guild, parent },
+            )))
+            .into()
+    }
+
+    pub(super) fn render_edit_guild(&self, handle: &Handle, guild: Id) -> Div {
+        let name = self
+            .store
+            .guild(guild)
+            .map(|guild| guild.name.clone())
+            .unwrap_or_default();
+        dialog(handle, "Rename Server", name.into())
+            .child(Self::label("NAME"))
+            .child(Input::new(&self.prompt_input))
+            .child(div().pt_4().flex().justify_end().child(Self::footer(
+                handle,
+                "Save",
+                ManageAction::SaveGuild(guild),
+            )))
+            .into()
+    }
+
+    pub(super) fn render_invite(&self, handle: &Handle, link: SharedString) -> Div {
+        dialog(
+            handle,
+            "Invite People",
+            "Anyone with this link can join. It stops working after 7 days.".into(),
+        )
+        .child(
+            div()
+                .mt_4()
+                .h(px(40.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .bg(theme::bg_input())
+                .text_color(theme::text_bright())
+                .child(link.clone()),
+        )
+        .child(
+            div()
+                .pt_4()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("invite-done", "Done", theme::bg_selected()).on_click({
+                        let handle = handle.clone();
+                        move |_, _, cx| {
+                            let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                        }
+                    }),
+                )
+                .child(
+                    button("invite-copy", "Copy link", theme::accent())
+                        .on_click(act(handle, Action::CopyText(link))),
+                ),
+        )
+        .into()
+    }
+
+    pub(super) fn render_member_dialog(&self, handle: &Handle, guild: Id, user: Id) -> Div {
+        let may = |needed| self.store.may(guild, None, needed);
+        let outranks = self.store.outranks(guild, user);
+        let member = self.store.member(guild, user);
+        let manage = |action: ManageAction| Action::Manage(action);
+        let mut dialog = dialog(
+            handle,
+            "Manage Member",
+            self.member_name(guild, user).into(),
+        );
+
+        if outranks && may(Permissions::MANAGE_NICKNAMES) {
+            dialog = dialog.child(Self::label("NICKNAME")).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.prompt_input)))
+                    .child(button("member-nick", "Set", theme::accent()).on_click(act(
+                        handle,
+                        manage(ManageAction::SaveMemberNick { guild, user }),
+                    ))),
+            );
+        }
+
+        let roles = self.store.assignable_roles(guild);
+        if may(Permissions::MANAGE_ROLES) && !roles.is_empty() {
+            let mut chips = div().flex().flex_wrap().gap_2();
+            for role in roles {
+                let has = member.is_some_and(|member| member.roles.contains(&role.id));
+                chips = chips.child(choice(
+                    handle,
+                    role.name.clone(),
+                    has,
+                    manage(ManageAction::Do(Manage::Role {
+                        guild,
+                        user,
+                        role: role.id,
+                        has: !has,
+                    })),
+                ));
+            }
+            dialog = dialog.child(Self::label("ROLES")).child(chips).child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child("Click a role to give it or take it away."),
+            );
+        }
+
+        if outranks && may(Permissions::MODERATE_MEMBERS) {
+            let end = timeout_end(
+                member.and_then(|member| member.timed_out_until.as_deref()),
+                Utc::now(),
+            );
+            let mut chips = div().flex().flex_wrap().gap_2();
+            for seconds in TIMEOUTS {
+                chips = chips.child(choice(
+                    handle,
+                    span(seconds),
+                    false,
+                    manage(ManageAction::Timeout {
+                        guild,
+                        user,
+                        seconds: Some(seconds),
+                    }),
+                ));
+            }
+            let state = match end {
+                Some(end) => format!(
+                    "Timed out until {}. They cannot write, react or speak until then.",
+                    end.with_timezone(&Local).format("%d.%m.%Y %H:%M")
+                ),
+                None => "Not timed out. A timeout stops them from writing, reacting and speaking."
+                    .to_owned(),
+            };
+            dialog = dialog
+                .child(Self::label("TIMEOUT"))
+                .child(chips)
+                .child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(if end.is_some() {
+                            theme::danger()
+                        } else {
+                            theme::text_muted()
+                        })
+                        .child(state),
+                )
+                .children(end.map(|_| {
+                    div().pt_2().flex().child(
+                        button("member-untimeout", "Remove timeout", theme::bg_selected())
+                            .on_click(act(
+                                handle,
+                                manage(ManageAction::Timeout {
+                                    guild,
+                                    user,
+                                    seconds: None,
+                                }),
+                            )),
+                    )
+                }));
+        }
+
+        let mut left = div().flex().gap_2();
+        if outranks && may(Permissions::KICK_MEMBERS) {
+            left = left.child(
+                button("member-kick", "Kick", theme::danger())
+                    .on_click(act(handle, manage(ManageAction::AskKick { guild, user }))),
+            );
+        }
+        if outranks && may(Permissions::BAN_MEMBERS) {
+            left = left.child(
+                button("member-ban", "Ban", theme::danger())
+                    .on_click(act(handle, manage(ManageAction::AskBan { guild, user }))),
+            );
+        }
+        dialog
+            .child(div().pt_5().flex().justify_between().child(left).child(
+                button("member-done", "Done", theme::accent()).on_click({
+                    let handle = handle.clone();
+                    move |_, _, cx| {
+                        let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                    }
+                }),
+            ))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_read_like_discord() {
+        assert_eq!(span(5), "5 seconds");
+        assert_eq!(span(60), "1 minute");
+        assert_eq!(span(900), "15 minutes");
+        assert_eq!(span(3600), "1 hour");
+        assert_eq!(span(21600), "6 hours");
+        assert_eq!(span(86_400), "1 day");
+        assert_eq!(span(604_800), "1 week");
+    }
+
+    #[test]
+    fn text_channel_names_are_lowered_and_dashed() {
+        assert_eq!(
+            channel_name(ChannelKind::GuildText, "  Off Topic  chat "),
+            "off-topic-chat"
+        );
+        assert_eq!(
+            channel_name(ChannelKind::GuildVoice, " Movie Night "),
+            "Movie Night"
+        );
+        assert_eq!(
+            channel_name(ChannelKind::GuildCategory, "Voice channels"),
+            "Voice channels"
+        );
+        assert_eq!(channel_name(ChannelKind::GuildText, "   "), "");
+    }
+
+    #[test]
+    fn a_timeout_counts_only_while_it_lasts() {
+        let now = DateTime::parse_from_rfc3339("2026-12-05T12:00:00+00:00")
+            .unwrap()
+            .to_utc();
+        assert!(timeout_end(None, now).is_none());
+        assert!(timeout_end(Some("nonsense"), now).is_none());
+        assert!(timeout_end(Some("2026-12-05T11:59:59+00:00"), now).is_none());
+        // Discord writes times with a fraction and its own offset form.
+        let end = timeout_end(Some("2026-12-05T15:00:00.123000+03:00"), now);
+        assert_eq!(end.unwrap().to_rfc3339(), "2026-12-05T12:00:00.123+00:00");
+    }
+}

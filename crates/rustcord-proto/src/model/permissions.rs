@@ -9,7 +9,14 @@ use crate::model::lenient::{int_enum, lenient_option};
 pub struct Permissions(pub u64);
 
 impl Permissions {
+    pub const CREATE_INSTANT_INVITE: Self = Self(1 << 0);
+    pub const KICK_MEMBERS: Self = Self(1 << 1);
+    pub const BAN_MEMBERS: Self = Self(1 << 2);
     pub const MANAGE_CHANNELS: Self = Self(1 << 4);
+    pub const MANAGE_GUILD: Self = Self(1 << 5);
+    pub const MANAGE_NICKNAMES: Self = Self(1 << 27);
+    pub const MANAGE_ROLES: Self = Self(1 << 28);
+    pub const MODERATE_MEMBERS: Self = Self(1 << 40);
     pub const ADMINISTRATOR: Self = Self(1 << 3);
     pub const ADD_REACTIONS: Self = Self(1 << 6);
     pub const STREAM: Self = Self(1 << 9);
@@ -134,4 +141,8 @@ pub struct Role {
     pub hoist: bool,
     #[serde(default, deserialize_with = "lenient_option")]
     pub icon: Option<String>,
+    /// Whether the role belongs to a bot or an integration and cannot be
+    /// given to people.
+    #[serde(default)]
+    pub managed: bool,
 }

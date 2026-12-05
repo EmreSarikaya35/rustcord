@@ -514,6 +514,105 @@ impl Client {
         .map(drop)
     }
 
+    /// Changes a channel: its name, topic, slow mode and the like.
+    pub async fn edit_channel(&self, channel: Id, body: &Value) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}");
+        self.call(Method::PATCH, "PATCH /channels/:id", &path, Some(body))
+            .await
+            .map(drop)
+    }
+
+    /// Creates a channel in a server.
+    pub async fn create_channel(&self, guild: Id, body: &Value) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/channels");
+        self.call(Method::POST, "POST /guilds/:id/channels", &path, Some(body))
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_channel(&self, channel: Id) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}");
+        self.call(Method::DELETE, "DELETE /channels/:id", &path, None)
+            .await
+            .map(drop)
+    }
+
+    /// Creates an invite to a channel that lasts `max_age` seconds (0 for
+    /// ever) and returns its code.
+    pub async fn create_invite(&self, channel: Id, max_age: u32) -> Result<String, RestError> {
+        let path = format!("/channels/{channel}/invites");
+        let body = json!({"max_age": max_age, "max_uses": 0, "temporary": false});
+        let response = self
+            .call(
+                Method::POST,
+                "POST /channels/:id/invites",
+                &path,
+                Some(&body),
+            )
+            .await?;
+        let body: Value = response.json().await?;
+        Ok(body["code"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Changes a server, such as its name.
+    pub async fn edit_guild(&self, guild: Id, body: &Value) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}");
+        self.call(Method::PATCH, "PATCH /guilds/:id", &path, Some(body))
+            .await
+            .map(drop)
+    }
+
+    /// Changes another member of a server: nickname, timeout.
+    pub async fn edit_member(&self, guild: Id, user: Id, body: &Value) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/members/{user}");
+        self.call(
+            Method::PATCH,
+            "PATCH /guilds/:id/members/:id",
+            &path,
+            Some(body),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Gives a member a role or takes it away.
+    pub async fn set_role(
+        &self,
+        guild: Id,
+        user: Id,
+        role: Id,
+        has: bool,
+    ) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/members/{user}/roles/{role}");
+        let method = if has { Method::PUT } else { Method::DELETE };
+        self.call(method, "PUT /guilds/:id/members/:id/roles/:id", &path, None)
+            .await
+            .map(drop)
+    }
+
+    /// Removes a member from a server; they can come back with an invite.
+    pub async fn kick(&self, guild: Id, user: Id) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/members/{user}");
+        self.call(
+            Method::DELETE,
+            "DELETE /guilds/:id/members/:id",
+            &path,
+            None,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Bans a user from a server, deleting what they wrote in the last
+    /// `delete_seconds`.
+    pub async fn ban(&self, guild: Id, user: Id, delete_seconds: u32) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/bans/{user}");
+        let body = json!({"delete_message_seconds": delete_seconds});
+        self.call(Method::PUT, "PUT /guilds/:id/bans/:id", &path, Some(&body))
+            .await
+            .map(drop)
+    }
+
     /// Starts ringing the other participants of a private channel.
     pub async fn ring(&self, channel: Id) -> Result<(), RestError> {
         let path = format!("/channels/{channel}/call/ring");
