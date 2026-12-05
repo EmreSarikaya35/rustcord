@@ -6,6 +6,25 @@
 <title>rustcord: a Discord client with no browser inside</title>
 <meta name="description" content="rustcord is an unofficial Discord client written in Rust. It draws its own interface on the GPU: no Electron, no webview. For macOS, Linux and Windows.">
 <meta name="color-scheme" content="dark light">
+<link rel="canonical" href="https://emresarikaya35.github.io/rustcord/">
+<link rel="alternate" hreflang="en" href="https://emresarikaya35.github.io/rustcord/">
+<link rel="alternate" hreflang="tr" href="https://emresarikaya35.github.io/rustcord/?lang=tr">
+<link rel="alternate" hreflang="x-default" href="https://emresarikaya35.github.io/rustcord/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="rustcord">
+<meta property="og:url" content="https://emresarikaya35.github.io/rustcord/">
+<meta property="og:title" content="rustcord: a Discord client with no browser inside">
+<meta property="og:description" content="rustcord is an unofficial Discord client written in Rust. It draws its own interface on the GPU: no Electron, no webview. For macOS, Linux and Windows.">
+<meta property="og:image" content="https://emresarikaya35.github.io/rustcord/img/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The rustcord window showing a server chat">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="tr_TR">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "rustcord", "description": "rustcord is an unofficial Discord client written in Rust. It draws its own interface on the GPU: no Electron, no webview. For macOS, Linux and Windows.", "url": "https://emresarikaya35.github.io/rustcord/", "applicationCategory": "CommunicationApplication", "operatingSystem": "macOS, Windows, Linux", "inLanguage": ["en", "tr"], "license": "https://www.gnu.org/licenses/gpl-3.0.html", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "downloadUrl": "https://github.com/EmreSarikaya35/rustcord/releases/tag/latest", "codeRepository": "https://github.com/EmreSarikaya35/rustcord", "screenshot": "https://emresarikaya35.github.io/rustcord/img/social.jpg"}</script>
 <script>
 // Before the first paint, so the page does not flash in the wrong theme.
 (function () {
@@ -312,6 +331,7 @@ footer p { max-width: 60ch; align-self: center; }
 (function () {
   var TR = {
     title: "rustcord: içinde tarayıcı olmayan Discord istemcisi",
+    desc: "rustcord, Rust ile yazılmış resmi olmayan bir Discord istemcisidir. Arayüzünü ekran kartında kendisi çizer: Electron yok, webview yok. macOS, Linux ve Windows için.",
     skip: "İçeriğe geç",
     navLabel: "Bölümler", themeLabel: "Tema", langLabel: "Dil", projectLabel: "Proje",
     navFeatures: "özellikler", navThemes: "temalar", navDownload: "indir", navKnow: "kurmadan-önce",
@@ -357,7 +377,7 @@ footer p { max-width: 60ch; align-self: center; }
     footer: "rustcord, GNU Genel Kamu Lisansı sürüm 3 altında özgür yazılımdır. Discord, Discord Inc.'in ticari markasıdır.",
     fSource: "Kaynak kodu", fIssues: "Sorun bildir"
   };
-  var EN = { title: document.title, ctaMac: "Download for macOS", ctaWin: "Download for Windows", ctaLinux: "Download for Linux" };
+  var EN = { title: document.title, desc: document.querySelector('meta[name="description"]').content, ctaMac: "Download for macOS", ctaWin: "Download for Windows", ctaLinux: "Download for Linux" };
   var THEMES = ["light", "ash", "dark", "onyx"];
   var root = document.documentElement;
   var all = function (selector) { return Array.prototype.slice.call(document.querySelectorAll(selector)); };
@@ -396,6 +416,11 @@ footer p { max-width: 60ch; align-self: center; }
     var say = function (key) { return words[key] || EN[key]; };
     root.lang = lang;
     document.title = say("title");
+    // The same words for search engines and link previews.
+    var page = "https://emresarikaya35.github.io/rustcord/" + (lang === "tr" ? "?lang=tr" : "");
+    var head = { 'meta[name="description"]': say("desc"), 'meta[property="og:description"]': say("desc"), 'meta[property="og:title"]': say("title"), 'meta[property="og:url"]': page };
+    Object.keys(head).forEach(function (q) { document.querySelector(q).setAttribute("content", head[q]); });
+    document.querySelector('link[rel="canonical"]').href = page;
     all("[data-t]").forEach(function (el) { el.textContent = say(el.dataset.t); });
     all("[data-t-html]").forEach(function (el) { el.innerHTML = say(el.dataset.tHtml); });
     all("[data-t-alt]").forEach(function (el) { el.setAttribute("alt", say(el.dataset.tAlt)); });
@@ -408,6 +433,9 @@ footer p { max-width: 60ch; align-self: center; }
     });
     pictures();
     if (remember) store("rustcord-lang", lang);
+    if (remember && window.history && history.replaceState && location.protocol !== "file:") {
+      history.replaceState(null, "", location.pathname + (lang === "tr" ? "?lang=tr" : "") + location.hash);
+    }
   }
   function setTheme(next, remember) {
     if (THEMES.indexOf(next) < 0) return;
@@ -426,8 +454,10 @@ footer p { max-width: 60ch; align-self: center; }
     el.addEventListener("click", function () { setTheme(el.dataset.themePick, true); });
   });
 
-  // A language chosen here before wins; otherwise the browser's first one we speak.
-  var chosen = read("rustcord-lang");
+  // Then a language chosen here before; otherwise the browser's first one we speak.
+  // A link that names the language (?lang=tr) wins over both.
+  var asked = /[?&]lang=(tr|en)\b/.exec(location.search);
+  var chosen = asked ? asked[1] : read("rustcord-lang");
   if (chosen !== "tr" && chosen !== "en") {
     var wanted = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"];
     chosen = "en";

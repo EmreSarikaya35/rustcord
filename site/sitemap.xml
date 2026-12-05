@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://emresarikaya35.github.io/rustcord/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://emresarikaya35.github.io/rustcord/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://emresarikaya35.github.io/rustcord/?lang=tr"/>
+  </url>
+  <url>
+    <loc>https://emresarikaya35.github.io/rustcord/?lang=tr</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://emresarikaya35.github.io/rustcord/"/>
+    <xhtml:link rel="alternate" hreflang="tr" href="https://emresarikaya35.github.io/rustcord/?lang=tr"/>
+  </url>
+</urlset>
