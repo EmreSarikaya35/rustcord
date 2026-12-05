@@ -84,6 +84,9 @@ icons! {
     Link => "link", r#"<path d="M10 13a5 5 0 0 0 7.500.500l3-3a5 5 0 0 0-7.100-7.100l-1.700 1.700M14 11a5 5 0 0 0-7.500-.500l-3 3a5 5 0 0 0 7.100 7.100l1.700-1.700"/>"#;
     UserCircle => "user-circle", r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="3"/><path d="M6.200 18.200a6 6 0 0 1 11.600 0"/>"#;
     IdCard => "id-card", r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 9v6M11.500 9v6h1.500a3 3 0 0 0 0-6z"/>"#;
+    ArrowLeft => "arrow-left", r#"<path d="M19 12H5M12 19l-7-7 7-7"/>"#;
+    ArrowRight => "arrow-right", r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#;
+    Help => "help", r#"<circle cx="12" cy="12" r="10"/><path d="M9.100 9a3 3 0 0 1 5.800 1c0 2-3 3-3 3M12 17h.010"/>"#;
     Message => "message", r#"<path d="M7.900 20A9 9 0 1 0 4 16.100L2 22z"/>"#;
 }
 

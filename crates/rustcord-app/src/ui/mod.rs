@@ -340,6 +340,10 @@ pub(crate) enum Action {
     OpenSwitcher,
     OpenSettings,
     StatusMenu,
+    /// Back (`false`) or forward (`true`) through the conversations visited.
+    Travel(bool),
+    AskBlock(Id),
+    Block(Id),
     SelfSub(SelfSub),
     OpenEmojiPicker(Option<Id>),
     MessageMenu(Id),
@@ -559,6 +563,9 @@ pub struct AppView {
     list: ListState,
     loading_channel: bool,
     loading_older: bool,
+    /// Conversations visited, oldest first, and where in that list the user is.
+    visited: Vec<Id>,
+    visited_at: usize,
     /// The composer's hint is to be rewritten for the channel just opened.
     pending_hint: bool,
     /// The read marker as it was when the channel was opened; the "new"
@@ -878,6 +885,8 @@ impl AppView {
             list,
             loading_channel: false,
             loading_older: false,
+            visited: Vec::new(),
+            visited_at: 0,
             pending_hint: true,
             read_up_to: None,
             jump_target: None,
@@ -1610,6 +1619,15 @@ impl AppView {
         if self.selected_channel == Some(channel) {
             cx.notify();
             return;
+        }
+        if self.visited.get(self.visited_at) != Some(&channel) {
+            // Going somewhere new drops what lay ahead.
+            self.visited.truncate(self.visited_at + 1);
+            self.visited.push(channel);
+            if self.visited.len() > 100 {
+                self.visited.remove(0);
+            }
+            self.visited_at = self.visited.len() - 1;
         }
         let guild = self.store.channel(channel).and_then(|c| c.guild_id);
         let previous = self.selected_channel;
@@ -2605,6 +2623,37 @@ impl AppView {
                 close_overlay = false;
                 self.toggle_deafen();
             }
+            Action::Travel(forward) => {
+                let target = if forward {
+                    self.visited_at + 1
+                } else {
+                    self.visited_at.wrapping_sub(1)
+                };
+                // Conversations that are gone by now are stepped over.
+                if let Some(&channel) = self.visited.get(target) {
+                    self.visited_at = target;
+                    if self.store.channel(channel).is_some() {
+                        self.select_channel(channel, cx);
+                    }
+                }
+            }
+            Action::AskBlock(user) => {
+                close_overlay = false;
+                let name = self
+                    .store
+                    .user(user)
+                    .map_or_else(String::new, |known| known.display_name().to_owned());
+                self.overlay = Some(Overlay::Confirm {
+                    text: fill(
+                        t("Block {name}? They will not be able to message you."),
+                        &[("name", &name)],
+                    )
+                    .into(),
+                    confirm_label: t("Block").into(),
+                    action: Action::Block(user),
+                });
+            }
+            Action::Block(user) => self.command(Command::Block(user)),
             Action::StatusMenu => {
                 close_overlay = false;
                 self.overlay = Some(Overlay::SelfMenu(None));
@@ -3091,6 +3140,7 @@ impl AppView {
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let handle = cx.weak_entity();
         let bar = div()
             .id("title-bar")
             .h(px(theme::TITLE_BAR_HEIGHT))
@@ -3102,6 +3152,59 @@ impl AppView {
             .text_sm()
             .font_weight(gpui_kit::FontWeight::MEDIUM)
             .text_color(theme::text())
+            .relative()
+            .children(self.logged_in().then(|| {
+                let arrow = |id: &'static str, shape, forward: bool, live: bool| {
+                    widgets::icon_button(id, shape, &handle, Action::Travel(forward))
+                        .when(!live, |button| button.opacity(0.35))
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    // Clear of the window buttons, which macOS draws on this side.
+                    .left(px(if cfg!(target_os = "macos") {
+                        78.0
+                    } else {
+                        10.0
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation()
+                    })
+                    .child(arrow(
+                        "go-back",
+                        crate::icons::Icon::ArrowLeft,
+                        false,
+                        self.visited_at > 0,
+                    ))
+                    .child(arrow(
+                        "go-forward",
+                        crate::icons::Icon::ArrowRight,
+                        true,
+                        self.visited_at + 1 < self.visited.len(),
+                    ))
+            }))
+            .children(self.logged_in().then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(10.0))
+                    .flex()
+                    .items_center()
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation()
+                    })
+                    .child(widgets::icon_button(
+                        "help",
+                        crate::icons::Icon::Help,
+                        &handle,
+                        Action::OpenUrl("https://support.discord.com".to_owned()),
+                    ))
+            }))
             .children(title_icon.map(|shape| widgets::icon(shape, 16.0, theme::text_muted())))
             .child(title)
             .on_mouse_down(gpui_kit::MouseButton::Left, |event, window, _| {

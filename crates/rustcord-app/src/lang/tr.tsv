@@ -554,3 +554,6 @@ Member Since:	Şu Tarihten Beri Üye:
 View Full Profile	Profilin Tamamını Görüntüle
 Message @{name}	@{name} kullanıcısına mesaj gönder
 Message #{name}	#{name} kanalına mesaj gönder
+Block {name}? They will not be able to message you.	{name} engellensin mi? Sana mesaj gönderemeyecek.
+Block	Engelle
+Unblock	Engeli Kaldır

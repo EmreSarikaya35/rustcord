@@ -621,12 +621,28 @@ impl AppView {
                     t("This is the beginning of your direct message history with {name}."),
                     &[("name", &name)],
                 )))
-                .children(friend_button.map(|(label, friend, color)| {
-                    div().pt_1().flex().child(
-                        button("dm-friend", label, color)
-                            .on_click(act(handle, Action::SetFriend { user: id, friend })),
-                    )
-                }))
+                .child(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .gap_2()
+                        .children(friend_button.map(|(label, friend, color)| {
+                            button("dm-friend", label, color)
+                                .on_click(act(handle, Action::SetFriend { user: id, friend }))
+                        }))
+                        .child(if relation == Some(2) {
+                            button("dm-unblock", t("Unblock"), theme::bg_button()).on_click(act(
+                                handle,
+                                Action::SetFriend {
+                                    user: id,
+                                    friend: false,
+                                },
+                            ))
+                        } else {
+                            button("dm-block", t("Block"), theme::bg_button())
+                                .on_click(act(handle, Action::AskBlock(id)))
+                        }),
+                )
                 .into_any_element(),
         )
     }

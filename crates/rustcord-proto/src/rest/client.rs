@@ -466,6 +466,20 @@ impl Client {
             .map(drop)
     }
 
+    /// Blocks a user: no messages or friend requests from them any more.
+    pub async fn block(&self, user: Id) -> Result<(), RestError> {
+        let path = format!("/users/@me/relationships/{user}");
+        let body = json!({"type": 2});
+        self.call(
+            Method::PUT,
+            "/users/@me/relationships/:id",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Sends a friend request to a username.
     pub async fn add_friend(&self, username: &str) -> Result<(), RestError> {
         let body = json!({"username": username});

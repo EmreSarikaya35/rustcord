@@ -128,6 +128,7 @@ pub enum Command {
         user: Id,
         friend: bool,
     },
+    Block(Id),
     /// Sends a friend request to a username.
     AddFriend(String),
     FetchImage {
@@ -1173,6 +1174,7 @@ async fn run(command: Command, context: Arc<Context>) {
             }
         }
         Command::SetFriend { user, friend } => failed(rest.set_relationship(user, friend).await),
+        Command::Block(user) => failed(rest.block(user).await),
         Command::AddFriend(name) => Some(match rest.add_friend(&name).await {
             Ok(()) => BackendEvent::FriendRequested(name),
             Err(RestError::Http(400 | 404)) => BackendEvent::ActionFailed(
