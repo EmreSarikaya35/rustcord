@@ -1201,7 +1201,7 @@ impl AppView {
                             .on_click(act(handle, manage(action)))
                     };
                     pane = pane
-                        .child(section(t("NAME")).pt_0())
+                        .child(section(t("Name")).pt_0())
                         .child(Input::new(&self.prompt_input))
                         .child(Self::label(t("COLOR")))
                         .child(colors)

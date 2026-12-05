@@ -416,24 +416,18 @@ Chat	Sohbet
 Notifications	Bildirimler
 Keybinds	Tuş Atamaları
 Advanced	Gelişmiş
-USER SETTINGS	KULLANICI AYARLARI
-APP SETTINGS	UYGULAMA AYARLARI
+App Settings	Uygulama Ayarları
 ESC	ESC
-PROFILE	PROFİL
 DISPLAY NAME	GÖRÜNEN AD
 PRONOUNS	ZAMİRLER
 ABOUT ME	HAKKIMDA
 Save Profile	Profili Kaydet
-ACCOUNT	HESAP
-STATUS	DURUM
 Direct Messages	Direkt Mesajlar
 No unread markers or notifications, except when you are mentioned.	Senden bahsedilmedikçe okunmadı işareti ve bildirim yok.
-NOTIFY ME ABOUT	BANA ŞUNLARI BİLDİR
 Server default	Sunucu varsayılanı
 All messages	Tüm mesajlar
 Only @mentions	Sadece @bahsetmeler
 Nothing	Hiçbir şey
-MENTIONS	BAHSETMELER
 Suppress @everyone and @here	@everyone ve @here'ı bastır
 Mentions of everyone do not count as mentions of you.	Herkesten bahsedilmesi senden bahsedilmesi sayılmaz.
 Suppress role mentions	Rol bahsetmelerini bastır
@@ -441,22 +435,16 @@ Mentions of your roles do not count as mentions of you.	Rollerinden bahsedilmesi
 Notification Settings	Bildirim Ayarları
 Change Nickname	Takma Adı Değiştir
 How you are called in this server. Leave it empty to use your name.	Bu sunucuda nasıl anılacağın. Kendi adını kullanmak için boş bırak.
-THEME	TEMA
-LANGUAGE	DİL
-MESSAGES	MESAJLAR
 Compact messages	Kompakt mesajlar
 Hide avatars and tighten the spacing between messages.	Avatarları gizler ve mesajlar arasındaki boşluğu daraltır.
 Chat font size	Sohbet yazı boyutu
 The size of the text of messages.	Mesaj metninin boyutu.
 12-hour clock	12 saatlik zaman
 Show times as 3:07 PM instead of 15:07.	Saatleri 15:07 yerine 3:07 PM olarak gösterir.
-COLORS	RENKLER
 Role colors in names	İsimlerde rol renkleri
 Draw names in the color of the person's highest role.	İsimleri kişinin en yüksek rolünün renginde gösterir.
-LINKS	BAĞLANTILAR
 Always underline links	Bağlantıların altını her zaman çiz
 Make links stand out by more than their color.	Bağlantıları yalnızca renkleriyle değil, daha belirgin gösterir.
-DISPLAY	GÖRÜNTÜLEME
 Show pictures and videos	Resim ve videoları göster
 Show them under the message. When off, they are listed as files.	Mesajın altında gösterir. Kapalıyken dosya olarak listelenir.
 Show link previews	Bağlantı önizlemelerini göster
@@ -465,10 +453,8 @@ Show reactions	Tepkileri göster
 Show the emoji people reacted with under a message.	İnsanların verdiği emoji tepkilerini mesajın altında gösterir.
 Always show spoilers	Spoiler'ları her zaman göster
 Show hidden text without having to click it.	Gizli metni tıklamaya gerek kalmadan gösterir.
-TYPING	YAZIYOR GÖSTERGESİ
 Show when I am typing	Yazarken göster
 Let others see the typing indicator while you write.	Sen yazarken başkalarının yazıyor göstergesini görmesini sağlar.
-DESKTOP	MASAÜSTÜ
 Desktop notifications	Masaüstü bildirimleri
 Show a notification for mentions and direct messages.	Bahsetmeler ve direkt mesajlar için bildirim gösterir.
 Show message text	Mesaj metnini göster
@@ -479,12 +465,9 @@ Your microphone sends while {key} is held.	Mikrofonun {key} basılıyken ses gö
 Your microphone sends whenever you speak.	Mikrofonun sen konuştuğunda ses gönderir.
 Push to talk needs a key: give it one under Keybinds.	Bas konuş için bir tuş gerekli: Tuş Atamaları'ndan bir tuş ver.
 Voice Activity	Ses Eylemi
-INPUT MODE	GİRİŞ MODU
 Input mode	Giriş modu
-SCREEN SHARE	EKRAN PAYLAŞIMI
 Stream quality	Yayın kalitesi
 Sharper and smoother streams need a faster computer and connection.	Daha keskin ve akıcı yayınlar daha hızlı bir bilgisayar ve bağlantı ister.
-DEVELOPER	GELİŞTİRİCİ
 Developer mode	Geliştirici modu
 Offer to copy the ids of servers, channels, people and messages in their menus.	Menülerde sunucu, kanal, kişi ve mesaj ID'lerini kopyalama seçeneği sunar.
 Find or start a conversation	Sohbet bul ya da başlat
@@ -557,3 +540,19 @@ Message #{name}	#{name} kanalına mesaj gönder
 Block {name}? They will not be able to message you.	{name} engellensin mi? Sana mesaj gönderemeyecek.
 Block	Engelle
 Unblock	Engeli Kaldır
+
+Account	Hesap
+Colors	Renkler
+Desktop	Masaüstü
+Developer	Geliştirici
+Display	Görüntüleme
+Language	Dil
+Links	Bağlantılar
+Mentions	Bahsetmeler
+Messages	Mesajlar
+Name	Ad
+Notify me about	Bana şunları bildir
+Screen share	Ekran paylaşımı
+Status	Durum
+Theme	Tema
+Typing	Yazıyor göstergesi

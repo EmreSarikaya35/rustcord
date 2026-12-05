@@ -41,7 +41,7 @@ impl Palette {
 
     /// The chat background and the accent, to draw the theme's swatch with.
     pub fn swatch(self) -> Rgba {
-        rgb([0xfbfbfb, 0x323339, 0x1a1a1e, 0x000000][self as usize])
+        rgb([0xffffff, 0x323339, 0x1d1d21, 0x000000][self as usize])
     }
 }
 

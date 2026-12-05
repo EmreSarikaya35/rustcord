@@ -19,8 +19,8 @@ use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
-const SIDEBAR_WIDTH: f32 = 232.0;
-const PAGE_WIDTH: f32 = 660.0;
+const SIDEBAR_WIDTH: f32 = 253.0;
+const PAGE_WIDTH: f32 = 696.0;
 
 impl SettingsTab {
     fn label(self) -> &'static str {
@@ -37,14 +37,14 @@ impl SettingsTab {
     }
 }
 
-/// The small capital heading over a group of settings.
+/// The heading over a group of settings.
 pub(super) fn section(title: &'static str) -> Div {
     div()
-        .pt_5()
-        .pb_1()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text_muted())
+        .pt_8()
+        .pb_2()
+        .text_size(px(20.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_bright())
         .child(title)
 }
 
@@ -79,15 +79,24 @@ pub(super) fn setting_row(
 /// The sliding switch of a setting that is on or off.
 pub(super) fn switch(on: bool) -> Div {
     div()
-        .w(px(40.0))
+        .w(px(48.0))
         .h(px(24.0))
-        .p(px(3.0))
         .flex()
         .flex_shrink_0()
         .rounded_full()
-        .when(on, |track| track.bg(theme::online()).justify_end())
-        .when(!on, |track| track.bg(theme::offline()))
-        .child(div().size(px(18.0)).rounded_full().bg(theme::on_color()))
+        .when(on, |track| track.bg(theme::accent()).justify_end())
+        .when(!on, |track| {
+            track
+                .bg(theme::bg_input())
+                .border_1()
+                .border_color(theme::divider())
+        })
+        .child(
+            div()
+                .size(px(if on { 24.0 } else { 22.0 }))
+                .rounded_full()
+                .bg(if on { theme::on_color() } else { theme::text() }),
+        )
 }
 
 /// A setting that is on or off; a click anywhere on it flips it.
@@ -251,12 +260,14 @@ impl AppView {
             let selected = page == target;
             div()
                 .id(target.label())
-                .h(px(32.0))
-                .px_3()
+                .h(px(36.0))
+                .flex_shrink_0()
+                .px_2()
                 .flex()
                 .items_center()
-                .rounded_md()
+                .rounded_lg()
                 .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
                 .when(selected, |tab| {
                     tab.bg(theme::bg_selected())
                         .text_color(theme::text_bright())
@@ -270,30 +281,70 @@ impl AppView {
         };
         let group = |title: &'static str| {
             div()
-                .px_3()
-                .pt_4()
+                .mt_2()
+                .px_2()
+                .pt_3()
                 .pb_1()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .border_t_1()
+                .border_color(theme::divider())
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
                 .child(title)
         };
+        let me = self.store.me().cloned();
+        let my_name = me
+            .as_ref()
+            .map_or_else(String::new, |user| user.display_name().to_owned());
+        let my_picture = me
+            .as_ref()
+            .and_then(|user| crate::cdn::avatar(&self.endpoints.cdn, user, 48))
+            .and_then(|url| self.image(&url, 96, 96));
+        let profile = div()
+            .pb_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(super::widgets::avatar(
+                my_picture,
+                &my_name,
+                me.as_ref().map_or(0, |user| user.id.0),
+                48.0,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_bright())
+                            .child(my_name),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text_muted())
+                            .child(t("Edit Profile")),
+                    ),
+            );
         let sidebar = div()
             .id("settings-tabs")
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .px_2()
-            .pt_8()
-            .pb_4()
+            .p_4()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .overflow_y_scroll()
-            .bg(theme::bg_sidebar())
-            .child(group(t("USER SETTINGS")))
+            .border_r_1()
+            .border_color(theme::divider())
+            .child(profile)
             .child(tab(SettingsTab::Account))
-            .child(group(t("APP SETTINGS")))
+            .child(group(t("App Settings")))
             .child(tab(SettingsTab::Appearance))
             .child(tab(SettingsTab::Accessibility))
             .child(tab(SettingsTab::Voice))
@@ -334,44 +385,31 @@ impl AppView {
         };
         let close = div()
             .id("close-settings")
+            .size(px(32.0))
             .flex()
-            .flex_col()
             .items_center()
-            .gap_1()
+            .justify_center()
+            .rounded_lg()
             .cursor_pointer()
-            .child(
-                div()
-                    .size(px(36.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(theme::text_muted())
-                    .hover(|style| style.bg(theme::bg_selected()))
-                    .child(icon(Icon::Close, 18.0, theme::text_muted())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
-                    .child(t("ESC")),
-            )
+            .hover(|style| style.bg(theme::bg_selected()))
+            .child(icon(Icon::Close, 16.0, theme::text_subtle()))
             .on_click({
                 let handle = handle.clone();
                 move |_, _, cx| {
                     let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
                 }
             });
-        swallow_clicks(
+        // A window inside the window, the app dimmed around it.
+        let modal = swallow_clicks(
             div()
-                .absolute()
-                .top_0()
-                .left_0()
                 .size_full()
                 .flex()
-                .bg(theme::bg_chat())
+                .overflow_hidden()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme::divider())
+                .bg(theme::bg_sidebar())
+                .shadow_lg()
                 .text_color(theme::text()),
         )
         .child(sidebar)
@@ -381,28 +419,38 @@ impl AppView {
                 .min_w_0()
                 .h_full()
                 .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(49.0))
+                        .flex_shrink_0()
+                        .pl_4()
+                        .pr_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(theme::divider())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(page.label())
+                        .child(close),
+                )
                 .child(
                     div()
                         .id("settings-page")
-                        .w(px(PAGE_WIDTH))
-                        .h_full()
+                        .flex_1()
+                        .min_h_0()
                         .px_8()
                         .pt_8()
                         .pb_8()
                         .flex()
                         .flex_col()
+                        .items_center()
                         .overflow_y_scroll()
-                        .child(
-                            div()
-                                .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text_bright())
-                                .child(page.label()),
-                        )
-                        .child(content),
-                )
-                .child(div().pt_8().child(close)),
-        )
+                        .child(div().w_full().max_w(px(PAGE_WIDTH)).child(content)),
+                ),
+        );
+        backdrop(handle, 0.72).p(px(40.0)).child(modal)
     }
 
     fn render_account_settings(
@@ -434,7 +482,7 @@ impl AppView {
         };
         let profile =
             div()
-                .child(section(t("PROFILE")))
+                .child(section(t("Profile")))
                 .child(field(t("DISPLAY NAME"), &self.profile_name))
                 .child(field(t("PRONOUNS"), &self.profile_pronouns))
                 .child(field(t("ABOUT ME"), &self.profile_bio))
@@ -480,7 +528,7 @@ impl AppView {
             .child(div().size(px(10.0)).rounded_full().bg(status_color(target)))
         };
         div()
-            .child(section(t("ACCOUNT")))
+            .child(section(t("Account")))
             .child(
                 div()
                     .p_3()
@@ -523,7 +571,7 @@ impl AppView {
                             .on_click(act(handle, Action::AskLogOut)),
                     ),
             )
-            .child(section(t("STATUS")))
+            .child(section(t("Status")))
             .child(
                 div()
                     .flex()
@@ -587,7 +635,7 @@ impl AppView {
                         muted,
                         NotifyChange::ChannelMuted(channel, !muted),
                     ))
-                    .child(section(t("NOTIFY ME ABOUT")))
+                    .child(section(t("Notify me about")))
                     .child(
                         div()
                             .flex()
@@ -629,7 +677,7 @@ impl AppView {
                         settings.muted,
                         NotifyChange::Muted(!settings.muted),
                     ))
-                    .child(section(t("NOTIFY ME ABOUT")))
+                    .child(section(t("Notify me about")))
                     .child(
                         div()
                             .flex()
@@ -647,7 +695,7 @@ impl AppView {
                             ))
                             .child(level(t("Nothing"), chosen == 2, NotifyChange::Level(2))),
                     )
-                    .child(section(t("MENTIONS")))
+                    .child(section(t("Mentions")))
                     .child(flag(
                         t("Suppress @everyone and @here"),
                         t("Mentions of everyone do not count as mentions of you."),
@@ -716,55 +764,39 @@ impl AppView {
 
     fn render_appearance_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
-        // Discord's own picker: a row of round swatches with the name below.
-        let mut themes = div().flex().flex_wrap().gap_4().pb_2();
+        // Discord's own picker: square swatches, the chosen one ringed and ticked.
+        let mut themes = div().flex().flex_wrap().gap_2().pb_2();
         for palette in Palette::ALL {
             let chosen = settings.theme == palette;
             themes = themes.child(
                 div()
                     .id(palette.label())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
+                    .relative()
+                    .size(px(48.0))
+                    .rounded_lg()
+                    .border_2()
+                    .border_color(if chosen {
+                        theme::accent()
+                    } else {
+                        theme::divider()
+                    })
+                    .bg(palette.swatch())
                     .cursor_pointer()
-                    .child(
-                        div()
-                            .size(px(60.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(if chosen {
-                                theme::accent()
-                            } else {
-                                theme::divider()
-                            })
-                            .bg(palette.swatch())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(chosen, |swatch| {
-                                swatch.child(icon(
-                                    Icon::Check,
-                                    22.0,
-                                    if palette.is_light() {
-                                        theme::accent()
-                                    } else {
-                                        gpui_kit::rgb(0xffffff)
-                                    },
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if chosen {
-                                theme::text_bright()
-                            } else {
-                                theme::text_muted()
-                            })
-                            .child(palette.label()),
-                    )
+                    .when(chosen, |swatch| {
+                        swatch.child(
+                            div()
+                                .absolute()
+                                .top(px(-10.0))
+                                .right(px(-10.0))
+                                .size(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(theme::accent())
+                                .child(icon(Icon::Check, 14.0, gpui_kit::rgb(0xffffff))),
+                        )
+                    })
                     .on_click(act(handle, Action::SetTheme(palette))),
             );
         }
@@ -778,11 +810,11 @@ impl AppView {
             ));
         }
         div()
-            .child(section(t("THEME")))
+            .child(section(t("Theme")))
             .child(themes)
-            .child(section(t("LANGUAGE")))
+            .child(section(t("Language")))
             .child(languages)
-            .child(section(t("MESSAGES")))
+            .child(section(t("Messages")))
             .child(toggle(
                 handle,
                 t("Compact messages"),
@@ -813,7 +845,7 @@ impl AppView {
     fn render_accessibility_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section(t("COLORS")))
+            .child(section(t("Colors")))
             .child(toggle(
                 handle,
                 t("Role colors in names"),
@@ -821,7 +853,7 @@ impl AppView {
                 settings.role_colors,
                 Setting::RoleColors,
             ))
-            .child(section(t("LINKS")))
+            .child(section(t("Links")))
             .child(toggle(
                 handle,
                 t("Always underline links"),
@@ -834,7 +866,7 @@ impl AppView {
     fn render_chat_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section(t("DISPLAY")))
+            .child(section(t("Display")))
             .child(toggle(
                 handle,
                 t("Show pictures and videos"),
@@ -863,7 +895,7 @@ impl AppView {
                 settings.spoilers_always,
                 Setting::SpoilersAlways,
             ))
-            .child(section(t("TYPING")))
+            .child(section(t("Typing")))
             .child(toggle(
                 handle,
                 t("Show when I am typing"),
@@ -876,7 +908,7 @@ impl AppView {
     fn render_notification_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section(t("DESKTOP")))
+            .child(section(t("Desktop")))
             .child(toggle(
                 handle,
                 t("Desktop notifications"),
@@ -946,9 +978,9 @@ impl AppView {
             )
         });
         div()
-            .child(section(t("INPUT MODE")))
+            .child(section(t("Input mode")))
             .child(setting_row(t("Input mode"), mode_hint, modes))
-            .child(section(t("SCREEN SHARE")))
+            .child(section(t("Screen share")))
             .child(setting_row(
                 t("Stream quality"),
                 t("Sharper and smoother streams need a faster computer and connection."),
@@ -964,7 +996,7 @@ impl AppView {
     }
 
     fn render_advanced_settings(&self, handle: &Handle) -> Div {
-        div().child(section(t("DEVELOPER"))).child(toggle(
+        div().child(section(t("Developer"))).child(toggle(
             handle,
             t("Developer mode"),
             t("Offer to copy the ids of servers, channels, people and messages in their menus."),
