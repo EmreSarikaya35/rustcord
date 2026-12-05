@@ -6,14 +6,17 @@ use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, Pixels, Point, Window
 use rustcord_proto::Id;
 use rustcord_proto::model::Emoji;
 
+use super::widgets::icon;
 use super::widgets::{
     Handle, act, avatar_with_status, backdrop, button, picture, status_color, status_label,
     swallow_clicks,
 };
-use super::{Action, AppView, MenuItem, Overlay};
+use super::{Action, AppView, MenuItem, Overlay, SelfSub};
 use crate::cdn;
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::theme;
+use rustcord_proto::model::Status;
 
 /// The emoji offered by the picker, most used first.
 const EMOJI: &[&str] = &[
@@ -51,6 +54,10 @@ impl AppView {
 
         let overlay = self.overlay.as_ref()?;
         let element = match overlay {
+            Overlay::SelfMenu(sub) => {
+                let sub = *sub;
+                self.render_self_menu(sub, f32::from(viewport.height), &handle)?
+            }
             Overlay::Menu { position, items } => {
                 let items = items.clone();
                 let (x, y) = place(*position, 220.0, items.len() as f32 * 32.0 + 16.0);
@@ -542,6 +549,300 @@ impl AppView {
         card = card.child(body);
         Some(backdrop(handle, 0.0).child(card))
     }
+}
+
+/// Width of the card above the user panel.
+const SELF_MENU_WIDTH: f32 = 300.0;
+/// How far above the bottom of the window the card ends: just over the user panel.
+const SELF_MENU_BOTTOM: f32 = 72.0;
+const SELF_ROW: f32 = 44.0;
+
+impl AppView {
+    /// The user's own card: opens above the user panel and never leaves the window.
+    fn render_self_menu(
+        &mut self,
+        sub: Option<SelfSub>,
+        window_height: f32,
+        handle: &Handle,
+    ) -> Option<Div> {
+        let me = self.store.me()?.clone();
+        let status = self.store.status();
+        let name = me.display_name().to_owned();
+        let url = cdn::avatar(&self.endpoints.cdn, &me, 80);
+        let image = url.as_deref().and_then(|url| self.image(url, 160, 160));
+        let profile = self.own_profile.clone().unwrap_or_default();
+        let banner_height = 106.0;
+        let banner_url = profile
+            .banner
+            .as_deref()
+            .map(|hash| cdn::banner(&self.endpoints.cdn, me.id, hash));
+        let banner_image = banner_url
+            .as_deref()
+            .and_then(|url| self.image(url, 600, 212));
+        let banner = match banner_image {
+            Some(image) => picture(Some(image), SELF_MENU_WIDTH, banner_height),
+            None => div().h(px(banner_height)).bg(match profile.accent {
+                Some(color) => rgb(color),
+                None => theme::avatar_color(me.id.0),
+            }),
+        };
+
+        let links = profile
+            .bio
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(6)
+            .enumerate()
+            .map(|(index, line)| {
+                let row = div().id(("self-bio", index)).text_sm().truncate();
+                if line.starts_with("https://") || line.starts_with("http://") {
+                    row.text_color(theme::link())
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        .child(line.to_owned())
+                        .on_click(act(handle, Action::OpenUrl(line.to_owned())))
+                } else {
+                    row.child(line.to_owned())
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let chevron = || icon(Icon::ChevronRight, 16.0, theme::text_muted()).into_any_element();
+        let head = div()
+            .px_4()
+            .pb_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().mt(px(-40.0)).mb_1().child(avatar_with_status(
+                image.clone(),
+                &name,
+                me.id.0,
+                80.0,
+                status,
+                theme::bg_floating(),
+            )))
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text_bright())
+                    .truncate()
+                    .child(name.clone()),
+            )
+            .child(div().text_sm().truncate().child(me.username.clone()))
+            .children((!links.is_empty()).then(|| div().pt_2().flex().flex_col().children(links)));
+
+        let first = self_card()
+            .child(
+                self_row(
+                    "self-edit",
+                    icon(Icon::Edit, 18.0, theme::text_muted()).into_any_element(),
+                    t("Edit Profile"),
+                    Some(
+                        div()
+                            .px(px(6.0))
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme::accent())
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(gpui_kit::white())
+                            .child(t("NEW"))
+                            .into_any_element(),
+                    ),
+                    false,
+                )
+                .on_click(act(handle, Action::OpenSettings)),
+            )
+            .child(self_rule())
+            .child(
+                self_row(
+                    "self-status",
+                    status_dot(status),
+                    status_label(status),
+                    Some(chevron()),
+                    sub == Some(SelfSub::Status),
+                )
+                .on_click(act(handle, Action::SelfSub(SelfSub::Status))),
+            );
+        let second = self_card()
+            .child(
+                self_row(
+                    "self-accounts",
+                    icon(Icon::UserCircle, 18.0, theme::text_muted()).into_any_element(),
+                    t("Switch Accounts"),
+                    Some(chevron()),
+                    sub == Some(SelfSub::Accounts),
+                )
+                .on_click(act(handle, Action::SelfSub(SelfSub::Accounts))),
+            )
+            .child(self_rule())
+            .child(
+                self_row(
+                    "self-copy-id",
+                    icon(Icon::IdCard, 18.0, theme::text_muted()).into_any_element(),
+                    t("Copy User ID"),
+                    None,
+                    false,
+                )
+                .on_click(act(handle, Action::CopyText(me.id.to_string().into()))),
+            );
+
+        let card = swallow_clicks(
+            floating()
+                .absolute()
+                .left(px(8.0))
+                .bottom(px(SELF_MENU_BOTTOM))
+                .w(px(SELF_MENU_WIDTH))
+                .max_h(px((window_height - SELF_MENU_BOTTOM - 40.0).max(200.0)))
+                .flex()
+                .flex_col()
+                .overflow_hidden(),
+        )
+        .child(banner)
+        .child(head)
+        .child(
+            div()
+                .px_3()
+                .pb_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(first)
+                .child(second),
+        );
+
+        // The lists fly out to the right, level with the row that opened them.
+        let flyout = sub.map(|sub| {
+            let (bottom, rows): (f32, Vec<AnyElement>) = match sub {
+                SelfSub::Status => (
+                    SELF_MENU_BOTTOM + 12.0 + SELF_ROW * 2.0 + 18.0,
+                    [Status::Online, Status::Idle, Status::Dnd, Status::Offline]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, choice)| {
+                            self_row(
+                                ("self-status-choice", index),
+                                status_dot(choice),
+                                if choice == Status::Offline {
+                                    t("Invisible")
+                                } else {
+                                    status_label(choice)
+                                },
+                                (choice == status).then(|| {
+                                    icon(Icon::Check, 16.0, theme::text_bright()).into_any_element()
+                                }),
+                                false,
+                            )
+                            .on_click(act(handle, Action::SetStatus(choice)))
+                            .into_any_element()
+                        })
+                        .collect(),
+                ),
+                SelfSub::Accounts => (
+                    SELF_MENU_BOTTOM + 12.0,
+                    vec![
+                        self_row(
+                            "self-account-current",
+                            avatar_with_status(
+                                image.clone(),
+                                &name,
+                                me.id.0,
+                                24.0,
+                                status,
+                                theme::bg_floating(),
+                            )
+                            .into_any_element(),
+                            name.clone(),
+                            Some(icon(Icon::Check, 16.0, theme::text_bright()).into_any_element()),
+                            false,
+                        )
+                        .into_any_element(),
+                        self_rule().into_any_element(),
+                        self_row(
+                            "self-log-out",
+                            icon(Icon::Logout, 18.0, theme::danger()).into_any_element(),
+                            t("Log Out"),
+                            None,
+                            false,
+                        )
+                        .text_color(theme::danger())
+                        .on_click(act(handle, Action::AskLogOut))
+                        .into_any_element(),
+                    ],
+                ),
+            };
+            swallow_clicks(
+                floating()
+                    .absolute()
+                    .left(px(8.0 + SELF_MENU_WIDTH + 8.0))
+                    .bottom(px(bottom))
+                    .w(px(240.0))
+                    .p_2()
+                    .flex()
+                    .flex_col(),
+            )
+            .children(rows)
+        });
+
+        Some(backdrop(handle, 0.0).child(card).children(flyout))
+    }
+}
+
+/// A group of rows inside the card above the user panel.
+fn self_card() -> Div {
+    div()
+        .p_1()
+        .flex()
+        .flex_col()
+        .rounded_lg()
+        .bg(theme::bg_card())
+        .border_1()
+        .border_color(theme::divider())
+}
+
+fn self_rule() -> Div {
+    div().h(px(1.0)).mx_3().bg(theme::divider())
+}
+
+fn status_dot(status: Status) -> AnyElement {
+    div()
+        .size(px(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(12.0)).rounded_full().bg(status_color(status)))
+        .into_any_element()
+}
+
+fn self_row(
+    id: impl Into<gpui_kit::ElementId>,
+    lead: AnyElement,
+    label: impl Into<gpui_kit::SharedString>,
+    trail: Option<AnyElement>,
+    open: bool,
+) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(SELF_ROW))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text())
+        .when(open, |row| row.bg(theme::bg_hover()))
+        .hover(|style| style.bg(theme::bg_hover()))
+        .child(lead)
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .children(trail)
 }
 
 /// The surface of anything floating above the window.

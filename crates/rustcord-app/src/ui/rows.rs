@@ -12,7 +12,7 @@ use rustcord_proto::model::{Emoji, Message, MessageKind, User};
 use rustcord_state::Store;
 
 use crate::cdn;
-use crate::i18n::{fill, t};
+use crate::i18n::{fill, t, tk};
 use crate::rich::{self, Names, RichText};
 
 /// Messages from one author within this many milliseconds share a header.
@@ -37,6 +37,8 @@ pub struct Row {
     pub body: RichText,
     /// A system message (join, pin, call) drawn in muted text instead.
     pub system: bool,
+    /// The message announces a call: drawn with a phone in front.
+    pub call: bool,
     pub media: Vec<Media>,
     pub files: Vec<FileCard>,
     pub embeds: Vec<EmbedCard>,
@@ -261,9 +263,7 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
         if grouped {
             row.header = None;
         }
-        row.date = (new_day && previous.is_some())
-            .then(|| day.map(|d| d.format("%B %-d, %Y").to_string().into()))
-            .flatten();
+        row.date = new_day.then(|| day.map(|d| long_date(d).into())).flatten();
         row.new_divider = new_divider;
         rows.push(row);
         previous = Some(message);
@@ -371,8 +371,24 @@ fn message_row(
         display.underline_links,
     );
     if let Some(text) = system_text(message) {
+        let name = name_of(&message.author);
+        let lasted = message
+            .call
+            .as_ref()
+            .and_then(|call| call.ended_timestamp.as_deref())
+            .and_then(|ended| DateTime::parse_from_rfc3339(ended).ok())
+            .map(|ended| {
+                let seconds = (ended.timestamp_millis() - timestamp as i64).max(0) / 1000;
+                call_length(seconds as u64)
+            });
         body = RichText {
-            text: format!("{} {text}", name_of(&message.author)),
+            text: match lasted {
+                Some(length) if message.kind == MessageKind::Call => fill(
+                    t("{name} started a call that lasted {length}."),
+                    &[("name", &name), ("length", &length)],
+                ),
+                _ => format!("{name} {text}"),
+            },
             ..RichText::default()
         };
     }
@@ -560,6 +576,7 @@ fn message_row(
         reply,
         body,
         system,
+        call: message.kind == MessageKind::Call,
         media,
         files,
         embeds,
@@ -620,6 +637,50 @@ fn local(timestamp_ms: u64) -> Option<DateTime<Local>> {
     Some(utc.with_timezone(&Local))
 }
 
+const MONTHS: [&str; 12] = [
+    tk("January"),
+    tk("February"),
+    tk("March"),
+    tk("April"),
+    tk("May"),
+    tk("June"),
+    tk("July"),
+    tk("August"),
+    tk("September"),
+    tk("October"),
+    tk("November"),
+    tk("December"),
+];
+
+/// A day written out, as on the line between two days of messages.
+pub fn long_date(date: NaiveDate) -> String {
+    use chrono::Datelike;
+    fill(
+        t("{month} {day}, {year}"),
+        &[
+            ("month", &t(MONTHS[date.month0() as usize])),
+            ("day", &date.day()),
+            ("year", &date.year()),
+        ],
+    )
+}
+
+/// The day an id was made, for "member since".
+pub fn date_of(timestamp_ms: u64) -> String {
+    local(timestamp_ms).map_or_else(String::new, |time| long_date(time.date_naive()))
+}
+
+/// How long a call lasted, in words.
+fn call_length(seconds: u64) -> String {
+    match seconds {
+        0..60 => t("a few seconds").to_owned(),
+        60..120 => t("a minute").to_owned(),
+        120..3600 => fill(t("{count} minutes"), &[("count", &(seconds / 60))]),
+        3600..7200 => t("an hour").to_owned(),
+        _ => fill(t("{count} hours"), &[("count", &(seconds / 3600))]),
+    }
+}
+
 /// How the time of day is written.
 fn clock(clock12: bool) -> &'static str {
     if clock12 { "%-I:%M %p" } else { "%H:%M" }
@@ -632,7 +693,7 @@ pub fn format_time(timestamp_ms: u64, today: NaiveDate, clock12: bool) -> String
     let date = time.date_naive();
     let clock = time.format(clock(clock12));
     if date == today {
-        fill(t("Today at {clock}"), &[("clock", &clock)])
+        clock.to_string()
     } else if today.pred_opt() == Some(date) {
         fill(t("Yesterday at {clock}"), &[("clock", &clock)])
     } else {
@@ -773,7 +834,7 @@ mod tests {
         let headers: Vec<bool> = rows.iter().map(|row| row.header.is_some()).collect();
         assert_eq!(headers, vec![true, false, true, true, true]);
         assert!(rows[4].date.is_some(), "a new day gets a separator");
-        assert!(rows[0].date.is_none(), "no separator above the first row");
+        assert!(rows[0].date.is_some(), "the first row names its day too");
     }
 
     #[test]

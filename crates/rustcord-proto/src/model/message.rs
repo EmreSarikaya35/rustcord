@@ -78,6 +78,9 @@ pub struct Message {
     pub flags: u64,
     #[serde(default, deserialize_with = "lenient_option")]
     pub message_reference: Option<MessageReference>,
+    /// Set on the message that announces a call.
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub call: Option<MessageCall>,
     #[serde(default, deserialize_with = "lenient_option")]
     pub webhook_id: Option<Id>,
 }
@@ -89,6 +92,13 @@ fn nonce<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Str
         serde_json::Value::Number(number) => Some(number.to_string()),
         _ => None,
     })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MessageCall {
+    /// When the call ended; absent while it is going on.
+    #[serde(default)]
+    pub ended_timestamp: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

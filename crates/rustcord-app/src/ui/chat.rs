@@ -14,8 +14,12 @@ use rustcord_proto::gateway::conn::ConnStatus;
 use rustcord_proto::model::ChannelKind;
 
 use super::rows::{EmbedCard, Media, Row, SendState};
-use super::widgets::{Handle, act, avatar, icon, icon_button, menu, picture, placeholder, styled};
+use super::widgets::{
+    Handle, act, avatar, avatar_with_status, button, icon, icon_button, menu, picture, placeholder,
+    styled,
+};
 use super::{Action, AppView, dm_name};
+use crate::cdn;
 use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::rich::{Click, RichText};
@@ -45,7 +49,19 @@ impl AppView {
                 .into_any_element();
         };
 
-        let body: AnyElement = if self.rows.is_empty() {
+        let empty_dm = (self.rows.is_empty() && !self.loading_channel)
+            .then(|| self.render_dm_beginning(&handle))
+            .flatten();
+        let body: AnyElement = if let Some(beginning) = empty_dm {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .pb_4()
+                .child(beginning)
+                .into_any_element()
+        } else if self.rows.is_empty() {
             placeholder(if self.loading_channel {
                 t("Loading messages…")
             } else {
@@ -186,6 +202,17 @@ impl AppView {
             .into();
         let has_members = self.selected_guild.is_some()
             || channel.is_some_and(|c| c.kind == ChannelKind::GroupDm);
+        // The other person of a conversation between two.
+        let peer_user = channel
+            .filter(|c| c.kind == ChannelKind::Dm)
+            .and_then(|c| c.recipients.first())
+            .cloned();
+        let peer = peer_user.map(|user| {
+            let url = cdn::avatar(&self.endpoints.cdn, &user, 24);
+            let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
+            (user.id, user.display_name().to_owned(), image)
+        });
+        let is_dm = peer.is_some();
 
         div()
             .h(px(48.0))
@@ -196,7 +223,18 @@ impl AppView {
             .gap_2()
             .border_b_1()
             .border_color(theme::divider())
-            .child(icon(shape, 22.0, theme::text_muted()))
+            .child(match &peer {
+                Some((user, name, image)) => avatar_with_status(
+                    image.clone(),
+                    name,
+                    user.0,
+                    24.0,
+                    self.store.user_status(*user),
+                    theme::bg_chat(),
+                )
+                .into_any_element(),
+                None => icon(shape, 22.0, theme::text_muted()).into_any_element(),
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -258,6 +296,14 @@ impl AppView {
                     icon_button("toggle-members", Icon::Users, handle, Action::ToggleMembers)
                 }),
             )
+            .children(is_dm.then(|| {
+                icon_button(
+                    "toggle-profile",
+                    Icon::UserCircle,
+                    handle,
+                    Action::ToggleMembers,
+                )
+            }))
             .child(
                 div()
                     .w(px(200.0))
@@ -500,7 +546,7 @@ impl AppView {
                             .gap_1()
                             .child(div().pt(px(4.0)).child(icon_button(
                                 "attach",
-                                Icon::Paperclip,
+                                Icon::Plus,
                                 handle,
                                 Action::AttachFiles,
                             )))
@@ -522,6 +568,69 @@ impl AppView {
             .into_any_element()
     }
 
+    /// What stands above the first message of a conversation between two:
+    /// who it is with. Nothing while older messages may still exist.
+    fn render_dm_beginning(&mut self, handle: &Handle) -> Option<AnyElement> {
+        let channel_id = self.selected_channel?;
+        let channel = self.store.channel(channel_id)?;
+        if channel.kind != ChannelKind::Dm || self.store.has_older(channel_id) {
+            return None;
+        }
+        let user = channel.recipients.first()?.clone();
+        let name = user.display_name().to_owned();
+        let url = cdn::avatar(&self.endpoints.cdn, &user, 80);
+        let image = url.as_deref().and_then(|url| self.image(url, 160, 160));
+        let relation = self
+            .store
+            .relationships()
+            .iter()
+            .find(|r| r.id == user.id)
+            .map(|r| r.kind);
+        let friend_button = match relation {
+            Some(1) => Some((t("Remove friend"), false, theme::bg_button())),
+            Some(3) => Some((t("Accept request"), true, theme::online())),
+            Some(4) => Some((t("Cancel request"), false, theme::bg_button())),
+            Some(2) => None,
+            _ => Some((t("Add Friend"), true, theme::accent())),
+        };
+        let id = user.id;
+        Some(
+            div()
+                .px_4()
+                .pt_4()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(avatar(image, &name, id.0, 80.0))
+                .child(
+                    div()
+                        .text_size(px(32.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::text_bright())
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(24.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_bright())
+                        .child(user.username.clone()),
+                )
+                .child(div().pt_2().child(fill(
+                    t("This is the beginning of your direct message history with {name}."),
+                    &[("name", &name)],
+                )))
+                .children(friend_button.map(|(label, friend, color)| {
+                    div().pt_1().flex().child(
+                        button("dm-friend", label, color)
+                            .on_click(act(handle, Action::SetFriend { user: id, friend })),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// One message of the open channel, drawn on demand as the list scrolls.
     pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows.clone();
@@ -534,10 +643,15 @@ impl AppView {
         let message =
             self.render_message(row, ("row", ix).into(), true, compact, highlighted, &handle);
 
+        let beginning = (ix == 0)
+            .then(|| self.render_dm_beginning(&handle))
+            .flatten();
+
         div()
             .w_full()
             .flex()
             .flex_col()
+            .children(beginning)
             .children(
                 row.date
                     .clone()
@@ -584,6 +698,12 @@ impl AppView {
                         .on_click(act(handle, Action::ShowOverlayProfile(row.author_id))),
                 )
             }
+            (None, false) if row.call => div()
+                .w(px(GUTTER))
+                .flex_shrink_0()
+                .pl(px(10.0))
+                .pt(px(2.0))
+                .child(icon(Icon::Phone, 18.0, theme::online())),
             (None, false) => div()
                 .w(px(GUTTER))
                 .flex_shrink_0()
@@ -644,6 +764,12 @@ impl AppView {
                         body.text_color(theme::danger())
                     })
                     .child(div().min_w_0().child(body))
+                    .children(row.system.then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_muted())
+                            .child(row.time.clone())
+                    }))
                     .children(row.edited.then(|| {
                         div()
                             .text_size(px(10.0))

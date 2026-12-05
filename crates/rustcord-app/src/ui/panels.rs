@@ -226,8 +226,99 @@ impl AppView {
         }
     }
 
+    /// The other person of a conversation between two, beside the messages.
+    fn render_dm_profile(
+        &mut self,
+        user: rustcord_proto::model::User,
+        handle: &Handle,
+    ) -> AnyElement {
+        let name = user.display_name().to_owned();
+        let status = self.store.user_status(user.id);
+        let url = cdn::avatar(&self.endpoints.cdn, &user, 80);
+        let image = url.as_deref().and_then(|url| self.image(url, 160, 160));
+        let id = user.id;
+        div()
+            .w(px(340.0))
+            .h_full()
+            .flex_shrink_0()
+            .p_2()
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .bg(theme::bg_sidebar())
+                    .child(
+                        div()
+                            .h(px(120.0))
+                            .flex_shrink_0()
+                            .bg(theme::avatar_color(id.0)),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .mt(px(-40.0))
+                            .child(super::widgets::avatar_with_status(
+                                image,
+                                &name,
+                                id.0,
+                                80.0,
+                                status,
+                                theme::bg_sidebar(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::text_bright())
+                                    .child(name),
+                            )
+                            .child(div().text_sm().child(user.username.clone()))
+                            .child(
+                                div()
+                                    .pt_4()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::text_bright())
+                                    .child(t("Member Since:")),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(super::rows::date_of(id.timestamp_ms())),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div().p_3().flex().flex_col().child(
+                            super::widgets::button(
+                                "dm-full-profile",
+                                t("View Full Profile"),
+                                theme::bg_button(),
+                            )
+                            .on_click(act(handle, Action::ShowOverlayProfile(id))),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_members(&mut self, handle: &Handle) -> Option<AnyElement> {
         let channel = self.store.channel(self.selected_channel?)?;
+        if channel.kind == ChannelKind::Dm {
+            let user = channel.recipients.first()?.clone();
+            return Some(self.render_dm_profile(user, handle));
+        }
         let guild = self.selected_guild;
         let mut lines = Vec::new();
         match guild {

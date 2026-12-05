@@ -22,6 +22,17 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
 
+/// What a profile card shows beyond the user itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub bio: String,
+    pub pronouns: String,
+    /// The hash of the banner picture.
+    pub banner: Option<String>,
+    /// The banner color chosen by the user, as 0xRRGGBB.
+    pub accent: Option<u32>,
+}
+
 pub struct Client {
     http: reqwest::Client,
     /// For the CDN and other hosts that must not see the token.
@@ -562,8 +573,8 @@ impl Client {
             .map(drop)
     }
 
-    /// The "about me" text and the pronouns of a user.
-    pub async fn get_profile(&self, user: Id) -> Result<(String, String), RestError> {
+    /// The "about me" text, pronouns and banner of a user.
+    pub async fn get_profile(&self, user: Id) -> Result<Profile, RestError> {
         let path =
             format!("/users/{user}/profile?with_mutual_guilds=false&with_mutual_friends=false");
         let response = self
@@ -576,7 +587,20 @@ impl Client {
                 .unwrap_or_default()
                 .to_owned()
         };
-        Ok((text("bio"), text("pronouns")))
+        let banner = body["user_profile"]["banner"]
+            .as_str()
+            .or(body["user"]["banner"].as_str())
+            .map(str::to_owned);
+        let accent = body["user_profile"]["accent_color"]
+            .as_u64()
+            .or(body["user"]["accent_color"].as_u64())
+            .and_then(|color| u32::try_from(color).ok());
+        Ok(Profile {
+            bio: text("bio"),
+            pronouns: text("pronouns"),
+            banner,
+            accent,
+        })
     }
 
     /// Sets the user's own "about me" text and pronouns.

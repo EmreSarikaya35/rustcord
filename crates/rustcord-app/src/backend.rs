@@ -347,10 +347,7 @@ pub enum BackendEvent {
     /// An action failed; the text is fit to show to the user.
     ActionFailed(String),
     /// The user's own "about me" and pronouns arrived.
-    Profile {
-        bio: String,
-        pronouns: String,
-    },
+    Profile(rustcord_proto::rest::Profile),
     ProfileSaved,
     /// A call is being joined.
     VoiceJoining(Target),
@@ -1088,11 +1085,7 @@ async fn run(command: Command, context: Arc<Context>) {
             failed(rest.patch_guild_settings(guild, &patch).await)
         }
         Command::SetNick { guild, nick } => failed(rest.set_nick(guild, nick.as_deref()).await),
-        Command::FetchProfile(user) => rest
-            .get_profile(user)
-            .await
-            .ok()
-            .map(|(bio, pronouns)| BackendEvent::Profile { bio, pronouns }),
+        Command::FetchProfile(user) => rest.get_profile(user).await.ok().map(BackendEvent::Profile),
         Command::SaveProfile {
             name,
             bio,

@@ -527,3 +527,30 @@ Confirm the login as {name} in the Discord app.	Discord uygulamasında {name} ol
 Scan this with the Discord mobile app to log in instantly.	Anında giriş yapmak için bunu Discord mobil uygulamasıyla tara.
 Show a new code	Yeni kod göster
 Discord asks for a captcha here. Log in with the QR code instead.	Discord burada captcha istiyor. Bunun yerine QR kodla giriş yap.
+Edit Profile	Profili Düzenle
+Switch Accounts	Hesap Değiştir
+Copy User ID	Kullanıcı ID'sini Kopyala
+{name} started a call that lasted {length}.	{name}, {length} süren bir arama başlattı.
+January	Ocak
+February	Şubat
+March	Mart
+April	Nisan
+May	Mayıs
+June	Haziran
+July	Temmuz
+August	Ağustos
+September	Eylül
+October	Ekim
+November	Kasım
+December	Aralık
+{month} {day}, {year}	{day} {month} {year}
+a few seconds	birkaç saniye
+a minute	bir dakika
+{count} minutes	{count} dakika
+an hour	bir saat
+{count} hours	{count} saat
+This is the beginning of your direct message history with {name}.	Bu {name} kullanıcısıyla olan direkt mesaj geçmişinin başlangıcıdır.
+Member Since:	Şu Tarihten Beri Üye:
+View Full Profile	Profilin Tamamını Görüntüle
+Message @{name}	@{name} kullanıcısına mesaj gönder
+Message #{name}	#{name} kanalına mesaj gönder

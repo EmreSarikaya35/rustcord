@@ -9,13 +9,29 @@ fn cdn_size(points: u32) -> u32 {
     (points * 2).next_power_of_two().clamp(16, 1024)
 }
 
+/// The picture of a user; one of Discord's stock pictures for a user without their own.
 pub fn avatar(cdn: &str, user: &User, points: u32) -> Option<String> {
-    let hash = user.avatar.as_deref()?;
+    let Some(hash) = user.avatar.as_deref() else {
+        // Accounts with the newer unique usernames are spread by id, older ones by tag.
+        let index = match user
+            .discriminator
+            .as_deref()
+            .and_then(|tag| tag.parse::<u64>().ok())
+        {
+            Some(tag) if tag != 0 => tag % 5,
+            _ => (user.id.0 >> 22) % 6,
+        };
+        return Some(format!("{cdn}/embed/avatars/{index}.png"));
+    };
     Some(format!(
         "{cdn}/avatars/{}/{hash}.webp?size={}",
         user.id,
         cdn_size(points)
     ))
+}
+
+pub fn banner(cdn: &str, user: Id, hash: &str) -> String {
+    format!("{cdn}/banners/{user}/{hash}.webp?size=600")
 }
 
 pub fn guild_icon(cdn: &str, guild: Id, hash: &str, points: u32) -> String {

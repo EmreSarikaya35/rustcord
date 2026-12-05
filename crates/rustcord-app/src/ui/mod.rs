@@ -178,7 +178,16 @@ pub(crate) struct LoginForm {
 }
 
 /// Something drawn above everything else until dismissed.
+/// A list that flies out of the card above the user panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelfSub {
+    Status,
+    Accounts,
+}
+
 pub(crate) enum Overlay {
+    /// The card that opens above the user panel.
+    SelfMenu(Option<SelfSub>),
     Menu {
         position: Point<Pixels>,
         items: Vec<MenuItem>,
@@ -331,6 +340,7 @@ pub(crate) enum Action {
     OpenSwitcher,
     OpenSettings,
     StatusMenu,
+    SelfSub(SelfSub),
     OpenEmojiPicker(Option<Id>),
     MessageMenu(Id),
     JumpToIn {
@@ -549,6 +559,8 @@ pub struct AppView {
     list: ListState,
     loading_channel: bool,
     loading_older: bool,
+    /// The composer's hint is to be rewritten for the channel just opened.
+    pending_hint: bool,
     /// The read marker as it was when the channel was opened; the "new"
     /// divider stays there while the channel is open.
     read_up_to: Option<Id>,
@@ -620,6 +632,8 @@ pub struct AppView {
     /// The "about me" and pronouns that arrived and are yet to be put in
     /// their text boxes.
     profile_fetched: Option<(String, String)>,
+    /// The user's own "about me", banner and banner color, for the card above the user panel.
+    own_profile: Option<rustcord_proto::rest::Profile>,
     profile_note: Option<SharedString>,
     search_input: Entity<InputState>,
     /// Narrows the friends list by name.
@@ -693,9 +707,20 @@ impl AppView {
         for (input, hint) in inputs {
             input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
         }
-        self.composer.update(cx, |input, cx| {
-            input.set_placeholder(t("Send a message"), window, cx);
-        });
+        self.pending_hint = true;
+    }
+
+    /// What the empty composer says: who or where the message goes.
+    fn composer_hint(&self) -> String {
+        let Some(channel) = self.selected_channel.and_then(|id| self.store.channel(id)) else {
+            return t("Send a message").to_owned();
+        };
+        if channel.kind.is_private() {
+            fill(t("Message @{name}"), &[("name", &dm_name(channel))])
+        } else {
+            let name = channel.name.as_deref().unwrap_or("channel");
+            fill(t("Message #{name}"), &[("name", &name)])
+        }
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -853,6 +878,7 @@ impl AppView {
             list,
             loading_channel: false,
             loading_older: false,
+            pending_hint: true,
             read_up_to: None,
             jump_target: None,
             highlighted: None,
@@ -901,6 +927,7 @@ impl AppView {
             profile_pronouns,
             profile_bio,
             profile_fetched: None,
+            own_profile: None,
             profile_note: None,
             search_input,
             friends_search,
@@ -1342,8 +1369,9 @@ impl AppView {
                     cx.drop_image(evicted, None);
                 }
             }
-            BackendEvent::Profile { bio, pronouns } => {
-                self.profile_fetched = Some((bio, pronouns));
+            BackendEvent::Profile(profile) => {
+                self.profile_fetched = Some((profile.bio.clone(), profile.pronouns.clone()));
+                self.own_profile = Some(profile);
             }
             BackendEvent::ProfileSaved => self.profile_note = Some(t("Saved.").into()),
             BackendEvent::Bans { guild, bans } => {
@@ -1618,6 +1646,7 @@ impl AppView {
         self.attachments = draft.attachments;
         self.reply_to = draft.reply_to;
         self.pending_composer = Some(draft.text);
+        self.pending_hint = true;
         self.suggestions.clear();
         self.jump_target = None;
         self.highlighted = None;
@@ -2578,16 +2607,15 @@ impl AppView {
             }
             Action::StatusMenu => {
                 close_overlay = false;
-                self.overlay = Some(Overlay::Menu {
-                    position: self.last_mouse,
-                    items: vec![
-                        MenuItem::new(t("Online"), Action::SetStatus(Status::Online)),
-                        MenuItem::new(t("Idle"), Action::SetStatus(Status::Idle)),
-                        MenuItem::new(t("Do Not Disturb"), Action::SetStatus(Status::Dnd)),
-                        MenuItem::new(t("Invisible"), Action::SetStatus(Status::Offline)),
-                        MenuItem::new(t("Settings"), Action::OpenSettings),
-                    ],
-                });
+                self.overlay = Some(Overlay::SelfMenu(None));
+                if let Some(me) = self.store.me() {
+                    self.command(Command::FetchProfile(me.id));
+                }
+            }
+            Action::SelfSub(sub) => {
+                close_overlay = false;
+                let open = matches!(self.overlay, Some(Overlay::SelfMenu(Some(now))) if now == sub);
+                self.overlay = Some(Overlay::SelfMenu((!open).then_some(sub)));
             }
             Action::OpenEmojiPicker(message) => {
                 close_overlay = false;
@@ -2979,6 +3007,11 @@ impl Render for AppView {
             && text != self.composer_text(cx)
         {
             self.set_composer(&text, window, cx);
+        }
+        if std::mem::take(&mut self.pending_hint) {
+            let hint = self.composer_hint();
+            self.composer
+                .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
         }
         let main: AnyElement = match self.view {
             MainView::Chat => self.render_chat(window, cx),
