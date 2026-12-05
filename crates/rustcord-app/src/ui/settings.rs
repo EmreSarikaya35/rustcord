@@ -1,13 +1,19 @@
 //! The settings: a page per subject, chosen from a list on the left.
 
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, FontWeight, SharedString, Stateful, div, px};
+use gpui_kit::{
+    AnyElement, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, px,
+};
+use rustcord_proto::Id;
 use rustcord_proto::model::Status;
 
+use super::overlays::floating;
 use super::widgets::{
-    Handle, act, avatar_with_status, button, icon, status_color, status_label, swallow_clicks,
+    Handle, act, avatar_with_status, backdrop, button, icon, status_color, status_label,
+    swallow_clicks,
 };
-use super::{Action, AppView, Setting, SettingsTab};
+use super::{Action, AppView, NotifyChange, Setting, SettingsTab};
 use crate::cdn;
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
@@ -170,9 +176,61 @@ pub(super) fn stepper(
         .child(step("raise", "+", raise))
 }
 
+/// A small window over the dimmed app, with a title and what it is about.
+/// Returns the dimmed layer; children go into the window on it.
+fn dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog {
+    Dialog {
+        layer: backdrop(handle, 0.7).flex().items_center().justify_center(),
+        card: swallow_clicks(
+            floating()
+                .w(px(460.0))
+                .p_5()
+                .flex()
+                .flex_col()
+                .bg(theme::bg_chat()),
+        )
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_bright())
+                .child(title),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child(subject),
+        ),
+    }
+}
+
+struct Dialog {
+    layer: Div,
+    card: Div,
+}
+
+impl Dialog {
+    fn child(mut self, child: impl IntoElement) -> Self {
+        self.card = self.card.child(child);
+        self
+    }
+}
+
+impl From<Dialog> for Div {
+    fn from(dialog: Dialog) -> Div {
+        dialog.layer.child(dialog.card)
+    }
+}
+
 impl AppView {
     /// The settings, over the whole window.
-    pub(super) fn render_settings(&mut self, handle: &Handle) -> Div {
+    pub(super) fn render_settings(
+        &mut self,
+        handle: &Handle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let page = self.settings_tab;
         let tab = |target: SettingsTab| {
             let selected = page == target;
@@ -241,7 +299,9 @@ impl AppView {
             );
 
         let content: AnyElement = match page {
-            SettingsTab::Account => self.render_account_settings(handle).into_any_element(),
+            SettingsTab::Account => self
+                .render_account_settings(handle, window, cx)
+                .into_any_element(),
             SettingsTab::Appearance => self.render_appearance_settings(handle).into_any_element(),
             SettingsTab::Accessibility => self
                 .render_accessibility_settings(handle)
@@ -330,7 +390,53 @@ impl AppView {
         )
     }
 
-    fn render_account_settings(&mut self, handle: &Handle) -> Div {
+    fn render_account_settings(
+        &mut self,
+        handle: &Handle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if let Some((bio, pronouns)) = self.profile_fetched.take() {
+            self.profile_bio
+                .update(cx, |input, cx| input.set_value(bio, window, cx));
+            self.profile_pronouns
+                .update(cx, |input, cx| input.set_value(pronouns, window, cx));
+        }
+        let field = |label: &'static str, input: &Entity<InputState>| {
+            div()
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_muted())
+                        .child(label),
+                )
+                .child(Input::new(input))
+        };
+        let profile =
+            div()
+                .child(section("PROFILE"))
+                .child(field("DISPLAY NAME", &self.profile_name))
+                .child(field("PRONOUNS", &self.profile_pronouns))
+                .child(field("ABOUT ME", &self.profile_bio))
+                .child(
+                    div()
+                        .pt_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            button("save-profile", "Save Profile", theme::accent())
+                                .on_click(act(handle, Action::SaveProfile)),
+                        )
+                        .children(self.profile_note.clone().map(|note| {
+                            div().text_sm().text_color(theme::text_muted()).child(note)
+                        })),
+                );
         let me = self.store.me().cloned();
         let name = me
             .as_ref()
@@ -413,6 +519,174 @@ impl AppView {
                     .child(status_option(Status::Dnd))
                     .child(status_option(Status::Offline)),
             )
+            .child(profile)
+    }
+
+    /// The notification settings of a server, of direct messages, or of
+    /// one channel.
+    pub(super) fn render_notification_dialog(
+        &self,
+        handle: &Handle,
+        guild: Option<Id>,
+        channel: Option<Id>,
+    ) -> Div {
+        let settings = self.store.notify_settings(guild);
+        let set = |change: NotifyChange| Action::SetNotify { guild, change };
+        let flag = |label: &'static str, hint: &'static str, on: bool, change: NotifyChange| {
+            setting_row(label, hint, switch(on))
+                .id(label)
+                .cursor_pointer()
+                .on_click(act(handle, set(change)))
+        };
+        let level = |label: &'static str, selected: bool, change: NotifyChange| {
+            choice(handle, label, selected, set(change))
+        };
+        let title: SharedString = match (guild, channel) {
+            (_, Some(channel)) => format!(
+                "#{}",
+                self.store
+                    .channel(channel)
+                    .and_then(|channel| channel.name.clone())
+                    .unwrap_or_default()
+            )
+            .into(),
+            (Some(guild), None) => self
+                .store
+                .guild(guild)
+                .map_or_else(String::new, |guild| guild.name.clone())
+                .into(),
+            (None, None) => "Direct Messages".into(),
+        };
+        let body = match channel {
+            Some(channel) => {
+                let own = settings
+                    .channel_overrides
+                    .iter()
+                    .find(|o| o.channel_id == channel);
+                let muted = own.is_some_and(|o| o.muted);
+                let chosen = own.map_or(3, |o| o.message_notifications);
+                div()
+                    .child(flag(
+                        "Mute channel",
+                        "No unread markers or notifications, except when you are mentioned.",
+                        muted,
+                        NotifyChange::ChannelMuted(channel, !muted),
+                    ))
+                    .child(section("NOTIFY ME ABOUT"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(level(
+                                "Server default",
+                                chosen == 3,
+                                NotifyChange::ChannelLevel(channel, 3),
+                            ))
+                            .child(level(
+                                "All messages",
+                                chosen == 0,
+                                NotifyChange::ChannelLevel(channel, 0),
+                            ))
+                            .child(level(
+                                "Only @mentions",
+                                chosen == 1,
+                                NotifyChange::ChannelLevel(channel, 1),
+                            ))
+                            .child(level(
+                                "Nothing",
+                                chosen == 2,
+                                NotifyChange::ChannelLevel(channel, 2),
+                            )),
+                    )
+            }
+            None => {
+                // A server nobody changed anything in notifies for mentions.
+                let chosen = if self.store.has_notify_settings(guild) {
+                    settings.message_notifications
+                } else {
+                    1
+                };
+                div()
+                    .child(flag(
+                        "Mute server",
+                        "No unread markers or notifications, except when you are mentioned.",
+                        settings.muted,
+                        NotifyChange::Muted(!settings.muted),
+                    ))
+                    .child(section("NOTIFY ME ABOUT"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(level("All messages", chosen == 0, NotifyChange::Level(0)))
+                            .child(level("Only @mentions", chosen == 1, NotifyChange::Level(1)))
+                            .child(level("Nothing", chosen == 2, NotifyChange::Level(2))),
+                    )
+                    .child(section("MENTIONS"))
+                    .child(flag(
+                        "Suppress @everyone and @here",
+                        "Mentions of everyone do not count as mentions of you.",
+                        settings.suppress_everyone,
+                        NotifyChange::SuppressEveryone(!settings.suppress_everyone),
+                    ))
+                    .child(flag(
+                        "Suppress role mentions",
+                        "Mentions of your roles do not count as mentions of you.",
+                        settings.suppress_roles,
+                        NotifyChange::SuppressRoles(!settings.suppress_roles),
+                    ))
+            }
+        };
+        let dialog = dialog(handle, "Notification Settings", title)
+            .child(body)
+            .child(div().pt_4().flex().justify_end().child(
+                button("notify-done", "Done", theme::accent()).on_click({
+                    let handle = handle.clone();
+                    move |_, _, cx| {
+                        let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                    }
+                }),
+            ));
+        dialog.into()
+    }
+
+    /// Asks for the user's nickname in a server.
+    pub(super) fn render_nickname_dialog(&self, handle: &Handle, guild: Id) -> Div {
+        let name = self
+            .store
+            .guild(guild)
+            .map_or_else(String::new, |guild| guild.name.clone());
+        let dialog = dialog(handle, "Change Nickname", name.into())
+            .child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child("How you are called in this server. Leave it empty to use your name."),
+            )
+            .child(div().pt_3().child(Input::new(&self.prompt_input)))
+            .child(
+                div()
+                    .pt_4()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("nick-cancel", "Cancel", theme::bg_selected()).on_click({
+                            let handle = handle.clone();
+                            move |_, _, cx| {
+                                let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                            }
+                        }),
+                    )
+                    .child(
+                        button("nick-save", "Save", theme::accent())
+                            .on_click(act(handle, Action::SaveNickname(guild))),
+                    ),
+            );
+        dialog.into()
     }
 
     fn render_appearance_settings(&self, handle: &Handle) -> Div {
@@ -614,5 +888,33 @@ impl AppView {
             self.settings.developer_mode,
             Setting::DeveloperMode,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_notification_change_names_only_what_it_changes() {
+        assert_eq!(NotifyChange::Muted(true).patch(), json!({"muted": true}));
+        assert_eq!(
+            NotifyChange::Level(2).patch(),
+            json!({"message_notifications": 2})
+        );
+        assert_eq!(
+            NotifyChange::SuppressRoles(true).patch(),
+            json!({"suppress_roles": true})
+        );
+        assert_eq!(
+            NotifyChange::ChannelLevel(Id(101), 3).patch(),
+            json!({"channel_overrides": {"101": {"message_notifications": 3}}})
+        );
+        assert_eq!(
+            NotifyChange::ChannelMuted(Id(101), false).patch(),
+            json!({"channel_overrides": {"101": {"muted": false}}})
+        );
     }
 }

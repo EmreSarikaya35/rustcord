@@ -442,6 +442,78 @@ impl Client {
         .map(drop)
     }
 
+    /// Changes the notification settings of a server, or of direct messages
+    /// when `guild` is none. Only the fields in `body` change.
+    pub async fn patch_guild_settings(
+        &self,
+        guild: Option<Id>,
+        body: &Value,
+    ) -> Result<(), RestError> {
+        let guild = guild.map_or("@me".to_owned(), |id| id.to_string());
+        let path = format!("/users/@me/guilds/{guild}/settings");
+        self.call(
+            Method::PATCH,
+            "PATCH /users/@me/guilds/:id/settings",
+            &path,
+            Some(body),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Sets the user's own nickname in a server; `None` removes it.
+    pub async fn set_nick(&self, guild: Id, nick: Option<&str>) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/members/@me");
+        let body = json!({"nick": nick});
+        self.call(
+            Method::PATCH,
+            "PATCH /guilds/:id/members/@me",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Sets the name the user is shown by; `None` falls back to the
+    /// username.
+    pub async fn set_display_name(&self, name: Option<&str>) -> Result<(), RestError> {
+        let body = json!({"global_name": name});
+        self.call(Method::PATCH, "PATCH /users/@me", "/users/@me", Some(&body))
+            .await
+            .map(drop)
+    }
+
+    /// The "about me" text and the pronouns of a user.
+    pub async fn get_profile(&self, user: Id) -> Result<(String, String), RestError> {
+        let path =
+            format!("/users/{user}/profile?with_mutual_guilds=false&with_mutual_friends=false");
+        let response = self
+            .call(Method::GET, "GET /users/:id/profile", &path, None)
+            .await?;
+        let body: Value = response.json().await?;
+        let text = |field: &str| {
+            body["user_profile"][field]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Ok((text("bio"), text("pronouns")))
+    }
+
+    /// Sets the user's own "about me" text and pronouns.
+    pub async fn set_profile(&self, bio: &str, pronouns: &str) -> Result<(), RestError> {
+        let body = json!({"bio": bio, "pronouns": pronouns});
+        self.call(
+            Method::PATCH,
+            "PATCH /users/@me/profile",
+            "/users/@me/profile",
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Starts ringing the other participants of a private channel.
     pub async fn ring(&self, channel: Id) -> Result<(), RestError> {
         let path = format!("/channels/{channel}/call/ring");

@@ -98,6 +98,10 @@ async fn main() {
         .route("/channels/{channel}/call/ring", post(no_content))
         .route("/users/@me/channels", post(create_dm))
         .route("/users/@me/guilds/{guild}/settings", patch(guild_settings))
+        .route("/guilds/{guild}/members/@me", patch(set_nick))
+        .route("/users/@me", patch(set_display_name))
+        .route("/users/@me/profile", patch(set_profile))
+        .route("/users/{user}/profile", get(profile))
         .route("/users/@me/guilds/{guild}", delete(leave_guild))
         .route(
             "/users/@me/relationships/{user}",
@@ -530,6 +534,32 @@ async fn guild_settings(
     let settings = app.world().update_settings(&guild, &body);
     app.emit("USER_GUILD_SETTINGS_UPDATE", settings.clone());
     Json(settings).into_response()
+}
+
+async fn set_nick(
+    State(app): State<App>,
+    Path(guild): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let nick = body["nick"].as_str().map(str::to_owned);
+    let member = app.world().set_nick(&guild, nick);
+    app.emit("GUILD_MEMBER_UPDATE", member.clone());
+    Json(member).into_response()
+}
+
+async fn set_display_name(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let name = body["global_name"].as_str().map(str::to_owned);
+    let me = app.world().set_display_name(name);
+    app.emit("USER_UPDATE", me.clone());
+    Json(me).into_response()
+}
+
+async fn profile(State(app): State<App>, Path(_user): Path<String>) -> Response {
+    Json(app.world().profile()).into_response()
+}
+
+async fn set_profile(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    Json(app.world().set_profile(&body)).into_response()
 }
 
 async fn leave_guild(State(app): State<App>, Path(guild): Path<String>) -> StatusCode {

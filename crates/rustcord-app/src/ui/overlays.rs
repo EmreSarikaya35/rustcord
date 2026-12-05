@@ -173,7 +173,15 @@ impl AppView {
                         ),
                     )
             }
-            Overlay::Settings => self.render_settings(&handle),
+            Overlay::Settings => self.render_settings(&handle, window, cx),
+            Overlay::Notifications { guild, channel } => {
+                let (guild, channel) = (*guild, *channel);
+                self.render_notification_dialog(&handle, guild, channel)
+            }
+            Overlay::Nickname(guild) => {
+                let guild = *guild;
+                self.render_nickname_dialog(&handle, guild)
+            }
             Overlay::Confirm {
                 text,
                 confirm_label,
@@ -500,7 +508,7 @@ impl AppView {
 }
 
 /// The surface of anything floating above the window.
-fn floating() -> Div {
+pub(super) fn floating() -> Div {
     div()
         .rounded_lg()
         .bg(theme::bg_floating())

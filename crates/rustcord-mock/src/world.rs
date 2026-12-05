@@ -46,6 +46,10 @@ pub struct World {
     messages: HashMap<String, Vec<Value>>,
     dms: Vec<Value>,
     settings: HashMap<String, Value>,
+    /// The user's own nickname, display name, "about me" and pronouns.
+    nick: Option<String>,
+    display_name: Option<String>,
+    profile: (String, String),
 }
 
 fn user(id: &str) -> Value {
@@ -130,6 +134,9 @@ impl World {
                     "owner_id": ME, "last_message_id": null}),
             ],
             settings: HashMap::new(),
+            nick: None,
+            display_name: Some("Meyus".to_owned()),
+            profile: ("Writes Rust at night.".to_owned(), String::new()),
         };
         world.settings.insert(
             "200".into(),
@@ -648,17 +655,69 @@ impl World {
         if let Some(level) = patch["message_notifications"].as_u64() {
             settings["message_notifications"] = json!(level);
         }
+        for flag in ["suppress_everyone", "suppress_roles"] {
+            if let Some(on) = patch[flag].as_bool() {
+                settings[flag] = json!(on);
+            }
+        }
         if let (Some(overrides), Some(list)) = (
             patch["channel_overrides"].as_object(),
             settings["channel_overrides"].as_array_mut(),
         ) {
             for (channel, change) in overrides {
-                list.retain(|o| o["channel_id"] != channel.as_str());
-                let mut entry = change.clone();
+                // Only what the change names is replaced.
+                let mut entry = list
+                    .iter()
+                    .find(|o| o["channel_id"] == channel.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| json!({"muted": false, "message_notifications": 3}));
+                if let Some(fields) = change.as_object() {
+                    for (name, value) in fields {
+                        entry[name] = value.clone();
+                    }
+                }
                 entry["channel_id"] = json!(channel);
+                list.retain(|o| o["channel_id"] != channel.as_str());
                 list.push(entry);
             }
         }
         settings.clone()
+    }
+
+    /// Sets the user's own nickname; returns the member as events carry it.
+    pub fn set_nick(&mut self, guild: &str, nick: Option<String>) -> Value {
+        self.nick = nick.filter(|nick| !nick.is_empty());
+        let mut member = self.member(ME);
+        member["nick"] = json!(self.nick);
+        member["guild_id"] = json!(guild);
+        member["user"] = self.me();
+        member
+    }
+
+    /// The user's own account as events carry it.
+    pub fn me(&self) -> Value {
+        let mut me = user(ME);
+        me["global_name"] = json!(self.display_name);
+        me
+    }
+
+    pub fn set_display_name(&mut self, name: Option<String>) -> Value {
+        self.display_name = name.filter(|name| !name.is_empty());
+        self.me()
+    }
+
+    pub fn profile(&self) -> Value {
+        json!({"user": self.me(),
+            "user_profile": {"bio": self.profile.0, "pronouns": self.profile.1}})
+    }
+
+    pub fn set_profile(&mut self, patch: &Value) -> Value {
+        if let Some(bio) = patch["bio"].as_str() {
+            self.profile.0 = bio.to_owned();
+        }
+        if let Some(pronouns) = patch["pronouns"].as_str() {
+            self.profile.1 = pronouns.to_owned();
+        }
+        self.profile()
     }
 }

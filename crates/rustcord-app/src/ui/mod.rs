@@ -109,6 +109,14 @@ pub(crate) enum Overlay {
     },
     Switcher,
     Settings,
+    /// The notification settings of a server (or of direct messages), or
+    /// of one channel in it.
+    Notifications {
+        guild: Option<Id>,
+        channel: Option<Id>,
+    },
+    /// Asks for the user's nickname in a server.
+    Nickname(Id),
     Confirm {
         text: SharedString,
         confirm_label: SharedString,
@@ -228,6 +236,17 @@ pub(crate) enum Action {
     FocusTile(Option<VideoSource>),
     ToggleMute,
     ToggleDeafen,
+    OpenNotifications {
+        guild: Option<Id>,
+        channel: Option<Id>,
+    },
+    SetNotify {
+        guild: Option<Id>,
+        change: NotifyChange,
+    },
+    AskNickname(Id),
+    SaveNickname(Id),
+    SaveProfile,
     SetTheme(Palette),
     /// Makes message text larger or smaller by this many pixels.
     AdjustFontSize(i8),
@@ -265,6 +284,37 @@ pub(crate) enum Setting {
     SpoilersAlways,
     NotificationPreview,
     DeveloperMode,
+}
+
+/// One change to the notification settings of a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotifyChange {
+    Muted(bool),
+    /// 0 all messages, 1 only mentions, 2 nothing.
+    Level(u8),
+    SuppressEveryone(bool),
+    SuppressRoles(bool),
+    ChannelMuted(Id, bool),
+    /// As `Level`, and 3 for whatever the server is set to.
+    ChannelLevel(Id, u8),
+}
+
+impl NotifyChange {
+    /// The change as the settings request carries it.
+    pub(crate) fn patch(self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Muted(muted) => json!({"muted": muted}),
+            Self::Level(level) => json!({"message_notifications": level}),
+            Self::SuppressEveryone(on) => json!({"suppress_everyone": on}),
+            Self::SuppressRoles(on) => json!({"suppress_roles": on}),
+            Self::ChannelMuted(channel, muted) => {
+                json!({"channel_overrides": {channel.to_string(): {"muted": muted}}})
+            }
+            Self::ChannelLevel(channel, level) => json!({"channel_overrides": {
+                channel.to_string(): {"message_notifications": level}}}),
+        }
+    }
 }
 
 /// The pages of the settings.
@@ -429,6 +479,15 @@ pub struct AppView {
     images: ImageCache,
     overlay: Option<Overlay>,
     panel: Option<SidePanel>,
+    /// The text box of whichever small dialog is open.
+    prompt_input: Entity<InputState>,
+    profile_name: Entity<InputState>,
+    profile_pronouns: Entity<InputState>,
+    profile_bio: Entity<InputState>,
+    /// The "about me" and pronouns that arrived and are yet to be put in
+    /// their text boxes.
+    profile_fetched: Option<(String, String)>,
+    profile_note: Option<SharedString>,
     search_input: Entity<InputState>,
     switcher_input: Entity<InputState>,
     focus: FocusHandle,
@@ -488,6 +547,10 @@ impl AppView {
             state
         });
         let search_input = input("Search", false, window, cx);
+        let prompt_input = input("Nickname", false, window, cx);
+        let profile_name = input("Display name", false, window, cx);
+        let profile_pronouns = input("Pronouns", false, window, cx);
+        let profile_bio = input("About me", false, window, cx);
         let switcher_input = input("Where would you like to go?", false, window, cx);
 
         let submit_login = |this: &mut Self,
@@ -621,6 +684,12 @@ impl AppView {
             images: ImageCache::default(),
             overlay: None,
             panel: None,
+            prompt_input,
+            profile_name,
+            profile_pronouns,
+            profile_bio,
+            profile_fetched: None,
+            profile_note: None,
             search_input,
             switcher_input,
             focus: cx.focus_handle(),
@@ -1002,6 +1071,10 @@ impl AppView {
                     cx.drop_image(evicted, None);
                 }
             }
+            BackendEvent::Profile { bio, pronouns } => {
+                self.profile_fetched = Some((bio, pronouns));
+            }
+            BackendEvent::ProfileSaved => self.profile_note = Some("Saved.".into()),
             BackendEvent::ActionFailed(error) => {
                 crate::log::line(&format!("request failed: {error}"));
                 self.notice = Some(error.into());
@@ -2007,6 +2080,60 @@ impl AppView {
                 close_overlay = false;
                 self.settings_tab = SettingsTab::Account;
                 self.overlay = Some(Overlay::Settings);
+                self.profile_note = None;
+                if let Some(me) = self.store.me() {
+                    let name = me.display_name().to_owned();
+                    let id = me.id;
+                    self.profile_name
+                        .update(cx, |input, cx| input.set_value(name, window, cx));
+                    self.command(Command::FetchProfile(id));
+                }
+            }
+            Action::OpenNotifications { guild, channel } => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::Notifications { guild, channel });
+            }
+            Action::SetNotify { guild, change } => {
+                close_overlay = false;
+                self.command(Command::NotifySettings {
+                    guild,
+                    patch: change.patch(),
+                });
+            }
+            Action::AskNickname(guild) => {
+                close_overlay = false;
+                let nick = self
+                    .store
+                    .me()
+                    .and_then(|me| self.store.member(guild, me.id))
+                    .and_then(|member| member.nick.clone())
+                    .unwrap_or_default();
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value(nick, window, cx);
+                    input.focus(window, cx);
+                });
+                self.overlay = Some(Overlay::Nickname(guild));
+            }
+            Action::SaveNickname(guild) => {
+                let nick = self.prompt_input.read(cx).value().trim().to_owned();
+                self.command(Command::SetNick {
+                    guild,
+                    nick: (!nick.is_empty()).then_some(nick),
+                });
+            }
+            Action::SaveProfile => {
+                close_overlay = false;
+                let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+                let name = text(&self.profile_name);
+                let unchanged = self.store.me().is_some_and(|me| me.display_name() == name);
+                let bio = text(&self.profile_bio);
+                let pronouns = text(&self.profile_pronouns);
+                self.profile_note = Some("Saving…".into());
+                self.command(Command::SaveProfile {
+                    name: (!unchanged).then(|| (!name.is_empty()).then_some(name)),
+                    bio,
+                    pronouns,
+                });
             }
             Action::SettingsPage(tab) => {
                 close_overlay = false;
@@ -2275,6 +2402,15 @@ impl AppView {
                 muted: !muted,
             },
         ));
+        if channel.guild_id.is_some() {
+            items.push(MenuItem::new(
+                "Notification settings",
+                Action::OpenNotifications {
+                    guild: channel.guild_id,
+                    channel: Some(channel.id),
+                },
+            ));
+        }
         items.push(MenuItem::new(
             "Copy channel ID",
             Action::CopyText(channel.id.to_string().into()),
@@ -2298,6 +2434,14 @@ impl AppView {
                     muted: !muted,
                 },
             ),
+            MenuItem::new(
+                "Notification settings",
+                Action::OpenNotifications {
+                    guild: Some(guild),
+                    channel: None,
+                },
+            ),
+            MenuItem::new("Change nickname", Action::AskNickname(guild)),
             MenuItem::new("Copy server ID", Action::CopyText(guild.to_string().into())),
             MenuItem::new("Leave server", Action::AskLeaveGuild(guild)).danger(),
         ]

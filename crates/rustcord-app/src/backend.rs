@@ -98,6 +98,24 @@ pub enum Command {
         channel: Option<Id>,
         muted: bool,
     },
+    /// Changes the named notification settings of a server, or of direct
+    /// messages.
+    NotifySettings {
+        guild: Option<Id>,
+        patch: serde_json::Value,
+    },
+    SetNick {
+        guild: Id,
+        nick: Option<String>,
+    },
+    /// Asks for the user's own "about me" and pronouns.
+    FetchProfile(Id),
+    SaveProfile {
+        /// `None` leaves the display name as it is.
+        name: Option<Option<String>>,
+        bio: String,
+        pronouns: String,
+    },
     LeaveGuild(Id),
     SetFriend {
         user: Id,
@@ -233,6 +251,12 @@ pub enum BackendEvent {
     },
     /// An action failed; the text is fit to show to the user.
     ActionFailed(String),
+    /// The user's own "about me" and pronouns arrived.
+    Profile {
+        bio: String,
+        pronouns: String,
+    },
+    ProfileSaved,
     /// A call is being joined.
     VoiceJoining(Target),
     Voice(VoiceEvent),
@@ -946,6 +970,33 @@ async fn run(command: Command, context: Arc<Context>) {
             channel,
             muted,
         } => failed(rest.set_muted(guild, channel, muted).await),
+        Command::NotifySettings { guild, patch } => {
+            failed(rest.patch_guild_settings(guild, &patch).await)
+        }
+        Command::SetNick { guild, nick } => failed(rest.set_nick(guild, nick.as_deref()).await),
+        Command::FetchProfile(user) => rest
+            .get_profile(user)
+            .await
+            .ok()
+            .map(|(bio, pronouns)| BackendEvent::Profile { bio, pronouns }),
+        Command::SaveProfile {
+            name,
+            bio,
+            pronouns,
+        } => {
+            let named = match name {
+                Some(name) => rest.set_display_name(name.as_deref()).await,
+                None => Ok(()),
+            };
+            let result = match named {
+                Ok(()) => rest.set_profile(&bio, &pronouns).await,
+                Err(error) => Err(error),
+            };
+            Some(match result {
+                Ok(()) => BackendEvent::ProfileSaved,
+                Err(error) => BackendEvent::ActionFailed(describe(error)),
+            })
+        }
         Command::LeaveGuild(guild) => failed(rest.leave_guild(guild).await),
         Command::SetFriend { user, friend } => failed(rest.set_relationship(user, friend).await),
         Command::FetchImage {

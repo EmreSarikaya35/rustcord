@@ -104,6 +104,9 @@ libclang for camera and screen capture (not needed with
   underlined links, hiding pictures, link previews and reactions, always
   showing spoilers, notification text, input mode, microphone and speaker
   volume, stream quality, developer mode
+- Notification settings per server and per channel (all messages, only
+  mentions, nothing, suppressing `@everyone` and role mentions), your
+  nickname in a server, your display name, pronouns and "about me"
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
   turn on your own camera, share your screen (H.264)

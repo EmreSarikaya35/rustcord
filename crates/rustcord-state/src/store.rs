@@ -322,6 +322,17 @@ impl Store {
         settings.muted || muted(channel) || found.parent_id.is_some_and(muted)
     }
 
+    /// The notification settings of a server, or of direct messages; the
+    /// defaults when the user never changed any.
+    pub fn notify_settings(&self, guild: Option<Id>) -> UserGuildSettings {
+        self.settings.get(&guild).cloned().unwrap_or_default()
+    }
+
+    /// Whether the user ever changed the notification settings there.
+    pub fn has_notify_settings(&self, guild: Option<Id>) -> bool {
+        self.settings.contains_key(&guild)
+    }
+
     pub fn guild_is_muted(&self, guild: Id) -> bool {
         self.settings.get(&Some(guild)).is_some_and(|s| s.muted)
     }
