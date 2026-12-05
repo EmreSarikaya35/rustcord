@@ -313,7 +313,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_members(&mut self, handle: &Handle) -> Option<AnyElement> {
+    pub(super) fn render_members(&mut self, handle: &Handle) -> Option<AnyElement> {
         let channel = self.store.channel(self.selected_channel?)?;
         if channel.kind == ChannelKind::Dm {
             let user = channel.recipients.first()?.clone();

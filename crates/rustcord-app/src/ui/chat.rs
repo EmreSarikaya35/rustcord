@@ -156,6 +156,19 @@ impl AppView {
 
         let header = self.render_header(channel_id, &handle);
         let panel = self.render_side_panel(&handle, cx);
+        // Pinned messages hang under their button, over the chat; the
+        // member list stays where it is.
+        let pins_open = matches!(self.panel, Some(super::SidePanel::Pins { .. }));
+        let (panel, pins) = if pins_open {
+            let members = self
+                .settings
+                .show_member_list
+                .then(|| self.render_members(&handle))
+                .flatten();
+            (members, panel)
+        } else {
+            (panel, None)
+        };
         div()
             .flex_1()
             .min_w_0()
@@ -169,8 +182,23 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .relative()
                     .child(conversation)
-                    .children(panel),
+                    .children(panel)
+                    .children(pins.map(|pins| {
+                        div()
+                            .absolute()
+                            .top(px(4.0))
+                            .right(px(190.0))
+                            .h(px(480.0))
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme::divider())
+                            .shadow_lg()
+                            .occlude()
+                            .child(pins)
+                    })),
             )
             .into_any_element()
     }

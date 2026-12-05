@@ -1,5 +1,6 @@
 //! Things drawn above the window: menus, pickers, dialogs.
 
+use gpui_kit::component::Sizable;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, Pixels, Point, Window, div, px, rgb};
@@ -139,23 +140,31 @@ impl AppView {
             }
             Overlay::Switcher => {
                 let results = self.switcher_results(cx);
-                backdrop(&handle, 0.6)
+                backdrop(&handle, 0.72)
                     .flex()
-                    .items_start()
-                    .justify_center()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .mt(px(120.0))
+                            .mb_4()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(gpui_kit::white())
+                            .child(t("Search for servers, channels or DMs")),
+                    )
                     .child(
                         swallow_clicks(
                             floating()
-                                .mt(px(96.0))
-                                .w(px(560.0))
-                                .max_h(px(520.0))
+                                .w(px(680.0))
+                                .max_h(px(440.0))
                                 .p_4()
                                 .flex()
                                 .flex_col()
-                                .gap_2(),
+                                .gap_2()
+                                .text_size(px(15.0)),
                         )
-                        .child(Input::new(&self.switcher_input))
-                        .children(results.into_iter().enumerate().map(
+                        .child(div().pb_2().child(Input::new(&self.switcher_input).large()))
+                        .children(results.into_iter().take(9).enumerate().map(
                             |(index, (channel, label, detail))| {
                                 div()
                                     .id(("switch", index))
@@ -166,7 +175,7 @@ impl AppView {
                                     .gap_2()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .when(index == 0, |row| row.bg(theme::bg_hover()))
+                                    .when(index == 0, |row| row.bg(theme::bg_selected()))
                                     .hover(|style| style.bg(theme::bg_selected()))
                                     .child(
                                         div()
@@ -174,11 +183,12 @@ impl AppView {
                                             .text_color(theme::text_bright())
                                             .child(label),
                                     )
+                                    .child(div().flex_1())
                                     .child(
                                         div()
-                                            .flex_1()
+                                            .flex_shrink_0()
                                             .truncate()
-                                            .text_xs()
+                                            .text_sm()
                                             .text_color(theme::text_muted())
                                             .child(detail),
                                     )
