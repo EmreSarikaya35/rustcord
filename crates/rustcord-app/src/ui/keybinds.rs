@@ -89,7 +89,7 @@ impl AppView {
             }
             KeyAction::ToggleScreenShare => {
                 if self.voice.is_some() {
-                    self.toggle_screen_share();
+                    self.toggle_screen_share_now();
                 }
             }
             KeyAction::Disconnect => {

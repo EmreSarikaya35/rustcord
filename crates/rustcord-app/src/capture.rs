@@ -279,12 +279,62 @@ mod camera {
         if !allowed() {
             return Err(crate::i18n::t("the system did not allow using the camera").to_owned());
         }
-        let wanted = CameraFormat::new(Resolution::new(1280, 720), FrameFormat::MJPEG, 30);
-        let request = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
+        // Cameras differ in what they can deliver: built-in ones on macOS
+        // know neither MJPEG nor every size. Each request is tried in turn,
+        // and one only counts once a picture really arrived and was read.
+        let size = Resolution::new(1280, 720);
+        let closest = |format| RequestedFormatType::Closest(CameraFormat::new(size, format, 30));
+        let requests = [
+            closest(FrameFormat::NV12),
+            closest(FrameFormat::YUYV),
+            closest(FrameFormat::MJPEG),
+            RequestedFormatType::HighestFrameRate(30),
+            RequestedFormatType::AbsoluteHighestFrameRate,
+            RequestedFormatType::AbsoluteHighestResolution,
+            RequestedFormatType::None,
+        ];
+        let mut reason = String::new();
+        for (attempt, request) in requests.into_iter().enumerate() {
+            match open_with(request) {
+                Ok(webcam) => {
+                    let format = webcam.0.camera_format();
+                    crate::log::line(&format!(
+                        "camera opened on attempt {}: {}x{} {:?} {} fps",
+                        attempt + 1,
+                        format.resolution().width(),
+                        format.resolution().height(),
+                        format.format(),
+                        format.frame_rate()
+                    ));
+                    return Ok(Box::new(webcam));
+                }
+                Err(error) => {
+                    crate::log::line(&format!("camera attempt {} failed: {error}", attempt + 1));
+                    reason = error;
+                }
+            }
+        }
+        Err(reason)
+    }
+
+    /// Opens the first camera with one kind of request and reads a picture
+    /// to prove that it works.
+    fn open_with(request: RequestedFormatType) -> Result<Webcam, String> {
+        let request = RequestedFormat::new::<RgbAFormat>(request);
         let mut camera =
             Camera::new(CameraIndex::Index(0), request).map_err(|error| error.to_string())?;
         camera.open_stream().map_err(|error| error.to_string())?;
-        Ok(Box::new(Webcam(camera)))
+        let mut webcam = Webcam(camera);
+        // The first pictures of a camera that is waking up may be empty.
+        let mut reason = String::new();
+        for _ in 0..5 {
+            match webcam.next() {
+                Ok(_) => return Ok(webcam),
+                Err(error) => reason = error,
+            }
+        }
+        let _ = webcam.0.stop_stream();
+        Err(reason)
     }
 }
 
@@ -295,16 +345,80 @@ mod camera {
     }
 }
 
+/// What a shared screen shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(not(feature = "screen-share"), allow(dead_code))]
+pub enum ScreenSource {
+    /// The main screen.
+    #[default]
+    Primary,
+    /// One screen, by the id the system gives it.
+    Monitor(u32),
+    /// One window, by the id the system gives it.
+    Window(u32),
+}
+
+/// A screen or window that can be shared, as the picker shows it.
+#[derive(Clone, Debug)]
+pub struct SourceInfo {
+    pub source: ScreenSource,
+    pub name: String,
+    /// A small picture of what it shows now.
+    pub thumbnail: Option<RgbaImage>,
+}
+
+static SCREEN_SOURCE: std::sync::Mutex<ScreenSource> = std::sync::Mutex::new(ScreenSource::Primary);
+
+/// Sets what the next shared screen shows.
+pub fn set_screen_source(source: ScreenSource) {
+    if let Ok(mut chosen) = SCREEN_SOURCE.lock() {
+        *chosen = source;
+    }
+}
+
+#[cfg_attr(not(feature = "screen-share"), allow(dead_code))]
+fn screen_source() -> ScreenSource {
+    SCREEN_SOURCE
+        .lock()
+        .map(|chosen| *chosen)
+        .unwrap_or_default()
+}
+
+/// The screens and the windows that can be shared, each with a small
+/// picture. Slow: every one of them is photographed.
+pub fn list_sources() -> (Vec<SourceInfo>, Vec<SourceInfo>) {
+    screen::list()
+}
+
+/// The width of the pictures in the picker.
+#[cfg_attr(not(feature = "screen-share"), allow(dead_code))]
+const THUMBNAIL_WIDTH: u32 = 416;
+
 #[cfg(feature = "screen-share")]
 mod screen {
     use image::RgbaImage;
-    use xcap::Monitor;
+    use xcap::{Monitor, Window};
 
-    use super::Source;
+    use super::{ScreenSource, Source, SourceInfo};
+
+    enum Target {
+        Monitor(Monitor),
+        Window(Window),
+    }
 
     struct Screen {
-        monitor: Monitor,
+        target: Target,
         size: (u32, u32),
+    }
+
+    impl Target {
+        fn capture(&self) -> Result<RgbaImage, String> {
+            match self {
+                Target::Monitor(monitor) => monitor.capture_image(),
+                Target::Window(window) => window.capture_image(),
+            }
+            .map_err(|error| error.to_string())
+        }
     }
 
     impl Source for Screen {
@@ -313,27 +427,96 @@ mod screen {
         }
 
         fn next(&mut self) -> Result<RgbaImage, String> {
-            self.monitor
-                .capture_image()
-                .map_err(|error| error.to_string())
+            self.target.capture()
         }
     }
 
-    pub fn open() -> Result<Box<dyn Source>, String> {
-        let monitors = Monitor::all().map_err(|error| error.to_string())?;
-        let monitor = monitors
+    fn primary(monitors: &[Monitor]) -> Option<Monitor> {
+        monitors
             .iter()
             .find(|monitor| monitor.is_primary().unwrap_or(false))
             .or(monitors.first())
             .cloned()
-            .ok_or_else(|| crate::i18n::t("no screen was found").to_owned())?;
+    }
+
+    pub fn open() -> Result<Box<dyn Source>, String> {
+        let missing = || crate::i18n::t("no screen was found").to_owned();
+        let monitors = || Monitor::all().map_err(|error| error.to_string());
+        let target = match super::screen_source() {
+            ScreenSource::Primary => Target::Monitor(primary(&monitors()?).ok_or_else(missing)?),
+            ScreenSource::Monitor(id) => {
+                let monitors = monitors()?;
+                let chosen = monitors.iter().find(|m| m.id().ok() == Some(id)).cloned();
+                // A screen that was unplugged meanwhile: the main one instead.
+                Target::Monitor(chosen.or_else(|| primary(&monitors)).ok_or_else(missing)?)
+            }
+            ScreenSource::Window(id) => Target::Window(
+                Window::all()
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|w| w.id().ok() == Some(id))
+                    .ok_or_else(|| crate::i18n::t("that window is no longer open").to_owned())?,
+            ),
+        };
         // The first picture tells the real size, which on high-density
-        // screens is larger than what the monitor reports.
-        let first = monitor.capture_image().map_err(|error| error.to_string())?;
+        // screens is larger than what the system reports.
+        let first = target.capture()?;
         Ok(Box::new(Screen {
-            monitor,
+            target,
             size: first.dimensions(),
         }))
+    }
+
+    fn small(picture: &RgbaImage) -> RgbaImage {
+        let (width, height) = picture.dimensions();
+        let scaled = (u64::from(height) * u64::from(super::THUMBNAIL_WIDTH)
+            / u64::from(width.max(1)))
+        .clamp(1, 1000) as u32;
+        image::imageops::thumbnail(picture, super::THUMBNAIL_WIDTH, scaled)
+    }
+
+    pub fn list() -> (Vec<SourceInfo>, Vec<SourceInfo>) {
+        let mut screens = Vec::new();
+        for (index, monitor) in Monitor::all().unwrap_or_default().into_iter().enumerate() {
+            let Ok(id) = monitor.id() else { continue };
+            screens.push(SourceInfo {
+                source: ScreenSource::Monitor(id),
+                name: crate::i18n::fill(
+                    crate::i18n::t("Screen {number}"),
+                    &[("number", &(index + 1).to_string())],
+                ),
+                thumbnail: monitor.capture_image().ok().map(|p| small(&p)),
+            });
+        }
+        let own = std::process::id();
+        let mut windows = Vec::new();
+        for window in Window::all().unwrap_or_default() {
+            let Ok(id) = window.id() else { continue };
+            let title = window.title().unwrap_or_default();
+            let app = window.app_name().unwrap_or_default();
+            let (width, height) = (window.width().unwrap_or(0), window.height().unwrap_or(0));
+            // Bars, docks and other helper surfaces are windows too.
+            if window.is_minimized().unwrap_or(false)
+                || window.pid().ok() == Some(own)
+                || width < 120
+                || height < 90
+                || (title.is_empty() && app.is_empty())
+            {
+                continue;
+            }
+            let Ok(picture) = window.capture_image() else {
+                continue;
+            };
+            windows.push(SourceInfo {
+                source: ScreenSource::Window(id),
+                name: if title.is_empty() { app } else { title },
+                thumbnail: Some(small(&picture)),
+            });
+            if windows.len() >= 24 {
+                break;
+            }
+        }
+        (screens, windows)
     }
 }
 
@@ -341,6 +524,10 @@ mod screen {
 mod screen {
     pub fn open() -> Result<Box<dyn super::Source>, String> {
         Err(crate::i18n::t("this build has no screen sharing support").to_owned())
+    }
+
+    pub fn list() -> (Vec<super::SourceInfo>, Vec<super::SourceInfo>) {
+        (Vec::new(), Vec::new())
     }
 }
 

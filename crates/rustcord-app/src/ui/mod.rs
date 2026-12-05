@@ -14,6 +14,7 @@ mod panels;
 mod picker;
 pub mod rows;
 mod settings;
+mod share;
 mod sidebar;
 mod voice;
 mod widgets;
@@ -209,6 +210,8 @@ pub(crate) enum Overlay {
     SelfMenu(Option<SelfSub>),
     /// What is known about a channel the account cannot open.
     HiddenChannel(Id),
+    /// What to share and how, before a screen share starts.
+    ScreenShare,
     Menu {
         position: Point<Pixels>,
         items: Vec<MenuItem>,
@@ -418,6 +421,10 @@ pub(crate) enum Action {
     OpenCallChat,
     ToggleCamera,
     ToggleScreenShare,
+    ShareTab(share::ShareTab),
+    /// Picks what to share, or goes back to the list.
+    ShareChoose(Option<crate::capture::ScreenSource>),
+    GoLive,
     WatchStream(Id),
     StopStream(Id),
     /// Shows one tile of the call large, or with `None` all the same size.
@@ -632,6 +639,8 @@ pub struct AppView {
     /// Why the last plugin could not be installed.
     plugin_error: Option<SharedString>,
     scripts: crate::plugins::Scripts,
+    /// The screen share picker, while it is open.
+    share: Option<share::SharePicker>,
     /// `None` shows direct messages.
     selected_guild: Option<Id>,
     selected_channel: Option<Id>,
@@ -1000,6 +1009,7 @@ impl AppView {
             backend: None,
             store,
             scripts,
+            share: None,
             status: None,
             notice: None,
             plugin_error: None,
@@ -3321,7 +3331,22 @@ impl AppView {
                 }
             }
             Action::ToggleCamera => self.toggle_camera(),
-            Action::ToggleScreenShare => self.toggle_screen_share(),
+            Action::ToggleScreenShare => {
+                close_overlay = false;
+                self.toggle_screen_share(cx);
+            }
+            Action::ShareTab(tab) => {
+                close_overlay = false;
+                self.share_tab(tab);
+            }
+            Action::ShareChoose(source) => {
+                close_overlay = false;
+                self.share_choose(source);
+            }
+            Action::GoLive => {
+                close_overlay = false;
+                self.go_live(cx);
+            }
             Action::WatchStream(user) => self.command(Command::WatchStream(user)),
             Action::StopStream(user) => self.command(Command::StopStream(user)),
             Action::FocusTile(source) => {

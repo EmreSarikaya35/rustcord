@@ -1355,6 +1355,37 @@ impl AppView {
             (Some(_), false) => t("Your microphone sends whenever you speak.").into(),
             (None, _) => t("Push to talk needs a key: give it one under Keybinds.").into(),
         };
+        let mut modes = div().flex().flex_shrink_0().gap_2().child(choice(
+            handle,
+            t("Voice Activity"),
+            !settings.push_to_talk,
+            Action::SetPushToTalk(false),
+        ));
+        modes = modes.child(if talk_key.is_some() {
+            choice(
+                handle,
+                t("Push to Talk"),
+                settings.push_to_talk,
+                Action::SetPushToTalk(true),
+            )
+        } else {
+            choice(
+                handle,
+                t("Push to Talk"),
+                false,
+                Action::SettingsPage(SettingsTab::Keybinds),
+            )
+        });
+        div()
+            .child(section(t("Input mode")))
+            .child(setting_row(t("Input mode"), mode_hint, modes))
+            .child(section(t("Screen share")))
+            .child(self.render_stream_quality(handle))
+    }
+
+    /// The choice of how sharp and how smooth a shared screen is sent.
+    pub(super) fn render_stream_quality(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
         let unlocked = settings.plugin(crate::plugins::Builtin::FakeNitro);
         let (height_now, rate_now) = crate::capture::allowed_quality(
             settings.screen_share_height,
@@ -1388,31 +1419,7 @@ impl AppView {
                 rate_now == fps,
             )
         };
-        let mut modes = div().flex().flex_shrink_0().gap_2().child(choice(
-            handle,
-            t("Voice Activity"),
-            !settings.push_to_talk,
-            Action::SetPushToTalk(false),
-        ));
-        modes = modes.child(if talk_key.is_some() {
-            choice(
-                handle,
-                t("Push to Talk"),
-                settings.push_to_talk,
-                Action::SetPushToTalk(true),
-            )
-        } else {
-            choice(
-                handle,
-                t("Push to Talk"),
-                false,
-                Action::SettingsPage(SettingsTab::Keybinds),
-            )
-        });
         div()
-            .child(section(t("Input mode")))
-            .child(setting_row(t("Input mode"), mode_hint, modes))
-            .child(section(t("Screen share")))
             .child(setting_row(
                 t("Resolution"),
                 if unlocked {

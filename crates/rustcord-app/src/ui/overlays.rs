@@ -269,6 +269,7 @@ impl AppView {
                 let link = link.clone();
                 self.render_invite(&handle, link)
             }
+            Overlay::ScreenShare => self.render_share_picker(&handle),
             Overlay::HiddenChannel(channel) => {
                 let channel = self.store.channel(*channel);
                 let name = channel.and_then(|c| c.name.clone()).unwrap_or_default();

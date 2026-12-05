@@ -242,15 +242,6 @@ impl AppView {
         self.command(Command::Camera(on));
     }
 
-    pub(super) fn toggle_screen_share(&mut self) {
-        let Some(voice) = &mut self.voice else {
-            return;
-        };
-        let on = voice.sharing.is_none();
-        voice.sharing = on.then_some(false);
-        self.command(Command::ShareScreen(on));
-    }
-
     /// Others' cameras are only received while the call is on screen.
     pub(super) fn sync_video_wanted(&mut self, cx: &mut Context<Self>) {
         let wanted = self.voice.is_some() && self.view == super::MainView::Call;
@@ -426,60 +417,111 @@ impl AppView {
             .latency
             .filter(|_| voice.phase == Phase::Connected)
             .map(|latency| format!("{} ms", latency.as_millis().max(1)).into());
+        let camera = voice.camera.is_some();
+        let sharing = voice.sharing.is_some();
+        // The wide buttons under the connection line, as in Discord.
+        let wide = |id: &'static str, shape: Icon, on: bool, action: Action| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(if on {
+                    theme::online()
+                } else {
+                    theme::bg_button()
+                })
+                .hover(|style| style.opacity(0.85))
+                .child(icon(
+                    shape,
+                    20.0,
+                    if on {
+                        gpui_kit::white()
+                    } else {
+                        theme::text().into()
+                    },
+                ))
+                .on_click(act(handle, action))
+        };
+        let controls = div()
+            .flex()
+            .gap_2()
+            .child(wide(
+                "panel-camera",
+                Icon::Video,
+                camera,
+                Action::ToggleCamera,
+            ))
+            .child(wide(
+                "panel-screen",
+                Icon::Screen,
+                sharing,
+                Action::ToggleScreenShare,
+            ));
+        let line = div().flex().items_center().gap_2();
         Some(
             div()
                 .flex_shrink_0()
                 .px_2()
                 .py_2()
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap_2()
                 .bg(theme::bg_user_panel())
                 .border_b_1()
                 .border_color(theme::divider())
-                .child(icon(Icon::Signal, 18.0, color))
                 .child(
-                    div()
-                        .id("open-call")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .cursor_pointer()
-                        .on_click(act(handle, Action::OpenCall))
+                    line.child(icon(Icon::Signal, 18.0, color))
                         .child(
                             div()
+                                .id("open-call")
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .child(label)
-                                .children(voice.encrypted.then(|| icon(Icon::Lock, 12.0, color)))
-                                .children(latency.map(|latency| {
+                                .flex_col()
+                                .cursor_pointer()
+                                .on_click(act(handle, Action::OpenCall))
+                                .child(
                                     div()
-                                        .pl_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color)
+                                        .child(label)
+                                        .children(
+                                            voice.encrypted.then(|| icon(Icon::Lock, 12.0, color)),
+                                        )
+                                        .children(latency.map(|latency| {
+                                            div()
+                                                .pl_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(theme::text_muted())
+                                                .child(latency)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
                                         .text_xs()
-                                        .font_weight(FontWeight::NORMAL)
                                         .text_color(theme::text_muted())
-                                        .child(latency)
-                                })),
+                                        .child(SharedString::from(place)),
+                                ),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child(SharedString::from(place)),
-                        ),
+                        .child(icon_button(
+                            "leave-voice",
+                            Icon::PhoneOff,
+                            handle,
+                            Action::LeaveVoice,
+                        )),
                 )
-                .child(icon_button(
-                    "leave-voice",
-                    Icon::PhoneOff,
-                    handle,
-                    Action::LeaveVoice,
-                ))
+                .child(controls)
                 .into_any_element(),
         )
     }
