@@ -582,3 +582,7 @@ Includes a specific type of data	Belirli bir tür veri içeren
 has: link, embed or file	has: link, embed ya da file
 Mentions a specific user	Belirli bir kullanıcıdan bahsedilen
 mentions: user	mentions: kullanıcı
+About Me	Hakkımda
+Mutual Servers — {count}	Ortak Sunucular — {count}
+1 Mutual Server	1 Ortak Sunucu
+{count} Mutual Servers	{count} Ortak Sunucu

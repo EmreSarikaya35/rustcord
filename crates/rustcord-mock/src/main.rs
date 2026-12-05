@@ -935,8 +935,8 @@ async fn set_display_name(State(app): State<App>, Json(body): Json<Value>) -> Re
     Json(me).into_response()
 }
 
-async fn profile(State(app): State<App>, Path(_user): Path<String>) -> Response {
-    Json(app.world().profile()).into_response()
+async fn profile(State(app): State<App>, Path(user): Path<String>) -> Response {
+    Json(app.world().profile_of(&user)).into_response()
 }
 
 async fn set_profile(State(app): State<App>, Json(body): Json<Value>) -> Response {

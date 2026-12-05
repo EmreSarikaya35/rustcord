@@ -681,6 +681,9 @@ pub struct AppView {
     profile_fetched: Option<(String, String)>,
     /// The user's own "about me", banner and banner color, for the card above the user panel.
     own_profile: Option<rustcord_proto::rest::Profile>,
+    /// Profiles of people whose card was opened, and who was asked for.
+    profiles: HashMap<Id, Rc<rustcord_proto::rest::Profile>>,
+    profiles_asked: HashSet<Id>,
     /// Set once a search ran, until the field changes: its box of
     /// filters stays away meanwhile.
     search_dismissed: bool,
@@ -1006,6 +1009,8 @@ impl AppView {
             profile_bio,
             profile_fetched: None,
             own_profile: None,
+            profiles: HashMap::new(),
+            profiles_asked: HashSet::new(),
             inbox_mentions: None,
             search_dismissed: false,
             gif_trending: None,
@@ -1489,8 +1494,11 @@ impl AppView {
                 }
             }
             BackendEvent::Profile(profile) => {
-                self.profile_fetched = Some((profile.bio.clone(), profile.pronouns.clone()));
-                self.own_profile = Some(profile);
+                self.profiles.insert(profile.user, Rc::new(profile.clone()));
+                if self.store.me().is_some_and(|me| me.id == profile.user) {
+                    self.profile_fetched = Some((profile.bio.clone(), profile.pronouns.clone()));
+                    self.own_profile = Some(profile);
+                }
             }
             BackendEvent::ProfileSaved => self.profile_note = Some(t("Saved.").into()),
             BackendEvent::Bans { guild, bans } => {
@@ -1522,6 +1530,15 @@ impl AppView {
             BackendEvent::Capture { kind, on, error } => self.on_capture(kind, on, error, cx),
         }
         self.sync_video_wanted(cx);
+    }
+
+    /// What is known of a user's profile; asks Discord for it the first
+    /// time a card needs it.
+    pub(crate) fn profile_of(&mut self, user: Id) -> Option<Rc<rustcord_proto::rest::Profile>> {
+        if self.profiles_asked.insert(user) {
+            self.command(Command::FetchProfile(user, self.selected_guild));
+        }
+        self.profiles.get(&user).cloned()
     }
 
     /// Marks whole channels as read, here and on the server.
@@ -2865,7 +2882,7 @@ impl AppView {
                     let id = me.id;
                     self.profile_name
                         .update(cx, |input, cx| input.set_value(name, window, cx));
-                    self.command(Command::FetchProfile(id));
+                    self.command(Command::FetchProfile(id, None));
                 }
             }
             Action::OpenNotifications { guild, channel } => {
@@ -3066,7 +3083,7 @@ impl AppView {
                 close_overlay = false;
                 self.overlay = Some(Overlay::SelfMenu(None));
                 if let Some(me) = self.store.me() {
-                    self.command(Command::FetchProfile(me.id));
+                    self.command(Command::FetchProfile(me.id, None));
                 }
             }
             Action::SelfSub(sub) => {

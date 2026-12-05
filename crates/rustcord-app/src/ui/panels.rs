@@ -226,6 +226,114 @@ impl AppView {
         }
     }
 
+    /// The emblems of a profile in a row, or nothing if it has none.
+    pub(super) fn render_badges(
+        &mut self,
+        profile: &rustcord_proto::rest::Profile,
+    ) -> Option<gpui_kit::Div> {
+        let cdn_base = self.endpoints.cdn.clone();
+        let mut strip = div()
+            .h(px(28.0))
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::divider());
+        let mut shown = 0;
+        for badge in profile.badges.iter().filter(|badge| !badge.icon.is_empty()) {
+            let url = format!("{cdn_base}/badge-icons/{}.png", badge.icon);
+            if let Some(image) = self.image(&url, 48, 48) {
+                strip = strip.child(super::widgets::picture(Some(image), 20.0, 20.0));
+                shown += 1;
+            }
+        }
+        (shown > 0).then_some(strip)
+    }
+
+    /// A heading and text of a profile card, such as "About Me".
+    pub(super) fn profile_section(title: &'static str, text: impl IntoElement) -> gpui_kit::Div {
+        div()
+            .pt_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text_bright())
+                    .child(t(title)),
+            )
+            .child(div().text_sm().child(text))
+    }
+
+    /// The servers shared with a user, each a row that opens it.
+    fn render_mutual_guilds(
+        &mut self,
+        profile: &rustcord_proto::rest::Profile,
+        handle: &Handle,
+    ) -> Option<gpui_kit::Div> {
+        let cdn_base = self.endpoints.cdn.clone();
+        let guilds: Vec<(Id, String, Option<String>)> = profile
+            .mutual_guilds
+            .iter()
+            .filter_map(|id| self.store.guild(*id))
+            .map(|guild| {
+                let icon = guild
+                    .icon
+                    .as_deref()
+                    .map(|hash| cdn::guild_icon(&cdn_base, guild.id, hash, 32));
+                (guild.id, guild.name.clone(), icon)
+            })
+            .collect();
+        if guilds.is_empty() {
+            return None;
+        }
+        let title = fill(t("Mutual Servers — {count}"), &[("count", &guilds.len())]);
+        let mut list = div().pt_3().flex().flex_col().child(
+            div()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme::text_bright())
+                .child(title),
+        );
+        for (id, name, icon) in guilds {
+            let image = icon.as_deref().and_then(|url| self.image(url, 64, 64));
+            let initial: String = name.chars().take(1).collect();
+            list = list.child(
+                div()
+                    .id(("mutual-guild", id.0))
+                    .h(px(40.0))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(match image {
+                        Some(image) => super::widgets::picture(Some(image), 32.0, 32.0),
+                        None => div()
+                            .size(px(32.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(theme::bg_chat())
+                            .text_sm()
+                            .child(initial),
+                    })
+                    .child(div().truncate().text_sm().child(name))
+                    .on_click(act(handle, Action::SelectGuild(Some(id)))),
+            );
+        }
+        Some(list)
+    }
+
     /// The other person of a conversation between two, beside the messages.
     fn render_dm_profile(
         &mut self,
@@ -237,6 +345,31 @@ impl AppView {
         let url = cdn::avatar(&self.endpoints.cdn, &user, 80);
         let image = url.as_deref().and_then(|url| self.image(url, 160, 160));
         let id = user.id;
+        let profile = self.profile_of(id);
+        let banner_url = profile
+            .as_ref()
+            .and_then(|profile| profile.banner.as_deref())
+            .map(|hash| cdn::banner(&self.endpoints.cdn, id, hash));
+        let banner_image = banner_url.and_then(|url| self.image(&url, 648, 240));
+        let banner = match banner_image {
+            Some(image) => super::widgets::picture(Some(image), 324.0, 120.0),
+            None => div().h(px(120.0)).flex_shrink_0().bg(
+                match profile.as_ref().and_then(|profile| profile.accent) {
+                    Some(color) => gpui_kit::rgb(color),
+                    None => theme::avatar_color(id.0),
+                },
+            ),
+        };
+        let badges = profile
+            .as_ref()
+            .and_then(|profile| self.render_badges(profile));
+        let bio = profile
+            .as_ref()
+            .map(|profile| profile.bio.clone())
+            .filter(|bio| !bio.is_empty());
+        let mutual = profile
+            .as_ref()
+            .and_then(|profile| self.render_mutual_guilds(profile, handle));
         div()
             .w(px(340.0))
             .h_full()
@@ -250,12 +383,7 @@ impl AppView {
                     .rounded_lg()
                     .overflow_hidden()
                     .bg(theme::bg_sidebar())
-                    .child(
-                        div()
-                            .h(px(120.0))
-                            .flex_shrink_0()
-                            .bg(theme::avatar_color(id.0)),
-                    )
+                    .child(banner)
                     .child(
                         div()
                             .px_4()
@@ -283,20 +411,20 @@ impl AppView {
                                     .text_color(theme::text_bright())
                                     .child(name),
                             )
-                            .child(div().text_sm().child(user.username.clone()))
                             .child(
                                 div()
-                                    .pt_4()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::text_bright())
-                                    .child(t("Member Since:")),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().child(user.username.clone()))
+                                    .children(badges),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(super::rows::date_of(id.timestamp_ms())),
-                            ),
+                            .children(bio.map(|bio| Self::profile_section("About Me", bio)))
+                            .child(Self::profile_section(
+                                "Member Since:",
+                                super::rows::date_of(id.timestamp_ms()),
+                            ))
+                            .children(mutual),
                     )
                     .child(div().flex_1())
                     .child(

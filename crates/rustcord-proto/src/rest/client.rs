@@ -22,9 +22,25 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
 
+/// An emblem on a profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct Badge {
+    pub id: String,
+    pub description: String,
+    /// The hash of its picture under `badge-icons`.
+    pub icon: String,
+}
+
 /// What a profile card shows beyond the user itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
+    /// Whose profile this is.
+    pub user: Id,
+    /// Small emblems beside the name: Nitro, account age and the like.
+    pub badges: Vec<Badge>,
+    /// The servers the user shares with whoever asked.
+    pub mutual_guilds: Vec<Id>,
     pub bio: String,
     pub pronouns: String,
     /// The hash of the banner picture.
@@ -724,13 +740,26 @@ impl Client {
     }
 
     /// The "about me" text, pronouns and banner of a user.
-    pub async fn get_profile(&self, user: Id) -> Result<Profile, RestError> {
-        let path =
-            format!("/users/{user}/profile?with_mutual_guilds=false&with_mutual_friends=false");
+    /// A user's profile as the card of a member shows it. `guild` is the
+    /// server the card was opened in, if any.
+    pub async fn get_profile(&self, user: Id, guild: Option<Id>) -> Result<Profile, RestError> {
+        let mut path = format!(
+            "/users/{user}/profile?type=popout&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false"
+        );
+        if let Some(guild) = guild {
+            path.push_str(&format!("&guild_id={guild}"));
+        }
         let response = self
             .call(Method::GET, "GET /users/:id/profile", &path, None)
             .await?;
-        let body: Value = response.json().await?;
+        let mut body: Value = response.json().await?;
+        let badges = serde_json::from_value(body["badges"].take()).unwrap_or_default();
+        let mutual_guilds = body["mutual_guilds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|guild| guild["id"].as_str()?.parse().ok().map(Id))
+            .collect();
         let text = |field: &str| {
             body["user_profile"][field]
                 .as_str()
@@ -746,6 +775,9 @@ impl Client {
             .or(body["user"]["accent_color"].as_u64())
             .and_then(|color| u32::try_from(color).ok());
         Ok(Profile {
+            user,
+            badges,
+            mutual_guilds,
             bio: text("bio"),
             pronouns: text("pronouns"),
             banner,

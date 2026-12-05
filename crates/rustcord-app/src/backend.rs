@@ -122,7 +122,8 @@ pub enum Command {
         nick: Option<String>,
     },
     /// Asks for the user's own "about me" and pronouns.
-    FetchProfile(Id),
+    /// A user's profile, as seen from a server if one is given.
+    FetchProfile(Id, Option<Id>),
     SaveProfile {
         /// `None` leaves the display name as it is.
         name: Option<Option<String>>,
@@ -1120,7 +1121,11 @@ async fn run(command: Command, context: Arc<Context>) {
             failed(rest.patch_guild_settings(guild, &patch).await)
         }
         Command::SetNick { guild, nick } => failed(rest.set_nick(guild, nick.as_deref()).await),
-        Command::FetchProfile(user) => rest.get_profile(user).await.ok().map(BackendEvent::Profile),
+        Command::FetchProfile(user, guild) => rest
+            .get_profile(user, guild)
+            .await
+            .ok()
+            .map(BackendEvent::Profile),
         Command::SaveProfile {
             name,
             bio,

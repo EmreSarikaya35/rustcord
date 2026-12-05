@@ -698,3 +698,29 @@ async fn search_sends_filters_as_parameters() {
     assert_eq!(page.total, 1);
     assert_eq!(page.messages.len(), 1);
 }
+
+#[tokio::test]
+async fn profile_reads_badges_and_shared_servers() {
+    use wiremock::matchers::query_param;
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/users/7/profile"))
+        .and(query_param("type", "popout"))
+        .and(query_param("guild_id", "5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user": {"id": "7", "username": "a", "banner": "a_b1", "accent_color": null},
+            "user_profile": {"bio": "hi", "pronouns": "", "banner": null, "accent_color": 255},
+            "badges": [{"id": "account_age", "description": "Account Age", "icon": "h1",
+                "simple_icon_url": "https://x/y.svg"}],
+            "mutual_guilds": [{"id": "5", "nick": null}, {"id": "6", "nick": "n"}]
+        })))
+        .mount(&server)
+        .await;
+    let profile = client.get_profile(Id(7), Some(Id(5))).await.unwrap();
+    assert_eq!(profile.user, Id(7));
+    assert_eq!(profile.bio, "hi");
+    assert_eq!(profile.banner.as_deref(), Some("a_b1"));
+    assert_eq!(profile.accent, Some(255));
+    assert_eq!(profile.badges[0].icon, "h1");
+    assert_eq!(profile.mutual_guilds, vec![Id(5), Id(6)]);
+}

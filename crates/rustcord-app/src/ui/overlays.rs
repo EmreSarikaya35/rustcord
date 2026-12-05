@@ -586,6 +586,39 @@ impl AppView {
             _ => known.username.clone(),
         };
 
+        let profile = self.profile_of(user);
+        let banner_url = profile
+            .as_ref()
+            .and_then(|profile| profile.banner.as_deref())
+            .map(|hash| cdn::banner(&self.endpoints.cdn, user, hash));
+        let banner_image = banner_url.and_then(|url| self.image(&url, 600, 210));
+        let banner = match banner_image {
+            Some(image) => picture(Some(image), 300.0, 105.0),
+            None => div().h(px(105.0)).flex_shrink_0().bg(
+                match profile.as_ref().and_then(|profile| profile.accent) {
+                    Some(color) => rgb(color),
+                    None => theme::avatar_color(user.0),
+                },
+            ),
+        };
+        let badges = profile
+            .as_ref()
+            .and_then(|profile| self.render_badges(profile));
+        let bio = profile
+            .as_ref()
+            .map(|profile| profile.bio.clone())
+            .filter(|bio| !bio.is_empty());
+        let shared = profile
+            .as_ref()
+            .map(|profile| {
+                profile
+                    .mutual_guilds
+                    .iter()
+                    .filter(|id| self.store.guild(**id).is_some())
+                    .count()
+            })
+            .filter(|count| *count > 0 && !is_me);
+
         let mut card = swallow_clicks(
             floating()
                 .absolute()
@@ -596,12 +629,7 @@ impl AppView {
                 .flex_col()
                 .overflow_hidden(),
         )
-        .child(
-            div()
-                .h(px(105.0))
-                .flex_shrink_0()
-                .bg(theme::avatar_color(user.0)),
-        )
+        .child(banner)
         .child(div().px_4().mt(px(-40.0)).child(avatar_with_status(
             image,
             &name,
@@ -629,6 +657,7 @@ impl AppView {
                     .gap_2()
                     .text_sm()
                     .child(tag)
+                    .children(badges)
                     .children(known.bot.then(|| {
                         div()
                             .px_1()
@@ -649,7 +678,18 @@ impl AppView {
                     .text_color(theme::text_muted())
                     .child(div().size(px(8.0)).rounded_full().bg(status_color(status)))
                     .child(activity.unwrap_or_else(|| status_label(status).to_owned())),
-            );
+            )
+            .children(shared.map(|count| {
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(if count == 1 {
+                        t("1 Mutual Server").to_owned()
+                    } else {
+                        crate::i18n::fill(t("{count} Mutual Servers"), &[("count", &count)])
+                    })
+            }))
+            .children(bio.map(|bio| Self::profile_section("About Me", bio)));
         if !roles.is_empty() {
             body = body
                 .child(

@@ -1110,6 +1110,35 @@ impl World {
             "user_profile": {"bio": self.profile.0, "pronouns": self.profile.1}})
     }
 
+    /// Anybody's profile: the signed-in user's own, or one made up from
+    /// the id, with emblems and shared servers.
+    pub fn profile_of(&self, id: &str) -> Value {
+        if id == ME {
+            return self.profile();
+        }
+        let number: u64 = id.parse().unwrap_or(0);
+        let mut badges =
+            vec![json!({"id": "account_age", "description": "Account Age", "icon": "age1"})];
+        if number.is_multiple_of(2) {
+            badges.push(
+                json!({"id": "premium", "description": "Nitro", "icon": "nitro1",
+                "link": "https://discord.com/settings/premium"}),
+            );
+        }
+        if number.is_multiple_of(3) {
+            badges
+                .push(json!({"id": "quest_completed", "description": "Quests", "icon": "quest1"}));
+        }
+        json!({
+            "user": user(id),
+            "user_profile": {"bio": format!("Mostly here for the compiler errors. #{number}"), "pronouns": "",
+                "accent_color": 0x0035_6bc4 + number * 0x0010_2030 % 0x00ff_ffff, "banner": null},
+            "badges": badges,
+            "mutual_guilds": [{"id": "100", "nick": null}, {"id": "200", "nick": null}],
+            "mutual_friends": [], "connected_accounts": [], "premium_type": 0
+        })
+    }
+
     pub fn set_profile(&mut self, patch: &Value) -> Value {
         if let Some(bio) = patch["bio"].as_str() {
             self.profile.0 = bio.to_owned();
