@@ -30,7 +30,7 @@ jobs:
             os: macos-15
             file: rustcord-macos-arm64.zip
           - name: Linux (x86_64)
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             file: rustcord-linux-x86_64.tar.gz
           - name: Windows (x86_64)
             os: windows-latest

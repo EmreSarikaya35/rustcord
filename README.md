@@ -1,5 +1,7 @@
 # rustcord
 
+Website and downloads: https://emresarikaya35.github.io/rustcord/
+
 A fast, native Discord client written in Rust. No Electron, no browser engine.
 
 rustcord aims to be a daily-driver replacement for the official desktop app that
