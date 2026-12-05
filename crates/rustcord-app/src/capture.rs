@@ -1,0 +1,325 @@
+//! Taking pictures from the camera or the screen for a call.
+//!
+//! A source is opened on a thread of its own, which then hands a steady
+//! stream of pictures to the call and, for the user's own tile, to the
+//! window. Dropping the [`Capture`] stops it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use image::RgbaImage;
+use rustcord_voice::{Picture, VideoInput, VideoShape};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Camera,
+    Screen,
+}
+
+impl Kind {
+    /// Pictures per second.
+    fn rate(self) -> u32 {
+        match self {
+            Kind::Camera => 30,
+            Kind::Screen => 15,
+        }
+    }
+
+    fn bits_per_second(self) -> u32 {
+        match self {
+            Kind::Camera => 1_500_000,
+            Kind::Screen => 2_500_000,
+        }
+    }
+}
+
+/// Sent pictures are at most this high; larger sources are scaled down.
+const MAX_HEIGHT: u32 = 720;
+/// How long a source gets to open before it counts as failed. A first use
+/// may wait on the system asking the user for permission.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The shape video from a source of this size is sent in: the same
+/// proportions, at most [`MAX_HEIGHT`] high, with even sides as the codec
+/// requires.
+pub fn shape_for(width: u32, height: u32, kind: Kind) -> VideoShape {
+    let (width, height) = (width.max(2), height.max(2));
+    let scale = f64::from(MAX_HEIGHT.min(height)) / f64::from(height);
+    let even = |side: f64| ((side.round() as u32) / 2 * 2).max(2);
+    VideoShape {
+        width: even(f64::from(width) * scale),
+        height: even(f64::from(height) * scale),
+        frames_per_second: kind.rate(),
+        bits_per_second: kind.bits_per_second(),
+    }
+}
+
+/// Scales a picture to exactly `width` by `height` and reorders its bytes
+/// to blue, green, red, alpha.
+pub fn fit(picture: &RgbaImage, width: u32, height: u32) -> Vec<u8> {
+    let scaled;
+    let picture = if picture.dimensions() == (width, height) {
+        picture
+    } else {
+        scaled = image::imageops::thumbnail(picture, width, height);
+        &scaled
+    };
+    let mut bgra = picture.as_raw().clone();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    bgra
+}
+
+/// Something that yields pictures.
+trait Source {
+    fn size(&self) -> (u32, u32);
+    fn next(&mut self) -> Result<RgbaImage, String>;
+}
+
+/// A running camera or screen capture.
+pub struct Capture {
+    stop: Arc<AtomicBool>,
+    pub shape: VideoShape,
+    feed: mpsc::Sender<VideoInput>,
+}
+
+impl std::fmt::Debug for Capture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Capture({}x{})", self.shape.width, self.shape.height)
+    }
+}
+
+impl Capture {
+    /// Where the pictures go from now on. Until this is called they are
+    /// only shown to the user.
+    pub fn send_to(&self, input: VideoInput) {
+        let _ = self.feed.send(input);
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Opens the camera or the main screen. Blocks until the source is open,
+/// which can take as long as the user needs to answer a permission prompt.
+/// `preview` gets every picture that is taken.
+pub fn start(kind: Kind, preview: impl Fn(Picture) + Send + 'static) -> Result<Capture, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (opened, wait_opened) = mpsc::channel::<Result<(u32, u32), String>>();
+    let (feed, inputs) = mpsc::channel::<VideoInput>();
+    let stopped = stop.clone();
+    std::thread::Builder::new()
+        .name("rustcord-capture".to_owned())
+        .spawn(move || {
+            // Opened here: capture handles must stay on their thread.
+            let mut source = match open(kind) {
+                Ok(source) => source,
+                Err(reason) => {
+                    let _ = opened.send(Err(reason));
+                    return;
+                }
+            };
+            let (width, height) = source.size();
+            let shape = shape_for(width, height, kind);
+            if opened.send(Ok((width, height))).is_err() {
+                return;
+            }
+            let pause = Duration::from_secs(1) / kind.rate();
+            let mut input: Option<VideoInput> = None;
+            let mut failures = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                let started = Instant::now();
+                if let Ok(newer) = inputs.try_recv() {
+                    input = Some(newer);
+                }
+                match source.next() {
+                    Ok(picture) => {
+                        failures = 0;
+                        let bgra = fit(&picture, shape.width, shape.height);
+                        if let Some(sink) = &input
+                            && !sink.push(bgra.clone())
+                        {
+                            // The call ended; keep showing the preview
+                            // until the owner lets go.
+                            input = None;
+                        }
+                        preview(Picture {
+                            width: shape.width,
+                            height: shape.height,
+                            bgra: Arc::new(bgra),
+                        });
+                    }
+                    Err(_) => {
+                        failures += 1;
+                        if failures > 50 {
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(pause.saturating_sub(started.elapsed()));
+            }
+        })
+        .map_err(|_| "could not start the capture thread".to_owned())?;
+    let (width, height) = wait_opened
+        .recv_timeout(OPEN_TIMEOUT)
+        .map_err(|_| "the device did not answer".to_owned())??;
+    Ok(Capture {
+        stop,
+        shape: shape_for(width, height, kind),
+        feed,
+    })
+}
+
+fn open(kind: Kind) -> Result<Box<dyn Source>, String> {
+    match kind {
+        Kind::Camera => camera::open(),
+        Kind::Screen => screen::open(),
+    }
+}
+
+#[cfg(feature = "camera")]
+mod camera {
+    use image::RgbaImage;
+    use nokhwa::Camera;
+    use nokhwa::pixel_format::RgbAFormat;
+    use nokhwa::utils::{
+        CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType, Resolution,
+    };
+
+    use super::Source;
+
+    struct Webcam(Camera);
+
+    impl Source for Webcam {
+        fn size(&self) -> (u32, u32) {
+            let resolution = self.0.resolution();
+            (resolution.width(), resolution.height())
+        }
+
+        fn next(&mut self) -> Result<RgbaImage, String> {
+            let frame = self.0.frame().map_err(|error| error.to_string())?;
+            frame
+                .decode_image::<RgbAFormat>()
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    /// Asks the system for permission where it wants to be asked.
+    fn allowed() -> bool {
+        if !cfg!(target_os = "macos") {
+            return true;
+        }
+        let (answer, answered) = std::sync::mpsc::channel();
+        nokhwa::nokhwa_initialize(move |granted| {
+            let _ = answer.send(granted);
+        });
+        answered
+            .recv_timeout(std::time::Duration::from_secs(55))
+            .unwrap_or(false)
+    }
+
+    pub fn open() -> Result<Box<dyn Source>, String> {
+        if !allowed() {
+            return Err("the system did not allow using the camera".to_owned());
+        }
+        let wanted = CameraFormat::new(Resolution::new(1280, 720), FrameFormat::MJPEG, 30);
+        let request = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
+        let mut camera =
+            Camera::new(CameraIndex::Index(0), request).map_err(|error| error.to_string())?;
+        camera.open_stream().map_err(|error| error.to_string())?;
+        Ok(Box::new(Webcam(camera)))
+    }
+}
+
+#[cfg(not(feature = "camera"))]
+mod camera {
+    pub fn open() -> Result<Box<dyn super::Source>, String> {
+        Err("this build has no camera support".to_owned())
+    }
+}
+
+#[cfg(feature = "screen-share")]
+mod screen {
+    use image::RgbaImage;
+    use xcap::Monitor;
+
+    use super::Source;
+
+    struct Screen {
+        monitor: Monitor,
+        size: (u32, u32),
+    }
+
+    impl Source for Screen {
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+
+        fn next(&mut self) -> Result<RgbaImage, String> {
+            self.monitor
+                .capture_image()
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    pub fn open() -> Result<Box<dyn Source>, String> {
+        let monitors = Monitor::all().map_err(|error| error.to_string())?;
+        let monitor = monitors
+            .iter()
+            .find(|monitor| monitor.is_primary().unwrap_or(false))
+            .or(monitors.first())
+            .cloned()
+            .ok_or_else(|| "no screen was found".to_owned())?;
+        // The first picture tells the real size, which on high-density
+        // screens is larger than what the monitor reports.
+        let first = monitor.capture_image().map_err(|error| error.to_string())?;
+        Ok(Box::new(Screen {
+            monitor,
+            size: first.dimensions(),
+        }))
+    }
+}
+
+#[cfg(not(feature = "screen-share"))]
+mod screen {
+    pub fn open() -> Result<Box<dyn super::Source>, String> {
+        Err("this build has no screen sharing support".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_sources_are_scaled_down_and_sides_are_even() {
+        let shape = shape_for(3456, 2234, Kind::Screen);
+        assert_eq!((shape.width, shape.height), (1114, 720));
+        assert_eq!(shape.frames_per_second, 15);
+        let shape = shape_for(1280, 720, Kind::Camera);
+        assert_eq!(
+            (shape.width, shape.height, shape.frames_per_second),
+            (1280, 720, 30)
+        );
+        // Small sources are not blown up; odd sides are made even.
+        let shape = shape_for(641, 481, Kind::Camera);
+        assert_eq!((shape.width, shape.height), (640, 480));
+        let shape = shape_for(0, 0, Kind::Camera);
+        assert_eq!((shape.width, shape.height), (2, 2));
+    }
+
+    #[test]
+    fn pictures_are_fitted_and_reordered() {
+        let picture = RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        assert_eq!(fit(&picture, 4, 4)[..4], [30, 20, 10, 255]);
+        let small = fit(&picture, 2, 2);
+        assert_eq!(small.len(), 2 * 2 * 4);
+        assert_eq!(small[..4], [30, 20, 10, 255]);
+    }
+}

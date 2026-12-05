@@ -4,8 +4,9 @@
 //! receives [`BackendEvent`]s back. Everything runs on one shared tokio
 //! runtime with two worker threads.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::RenderImage;
@@ -14,14 +15,15 @@ use rustcord_proto::client::{ClientProperties, DEFAULT_BUILD_NUMBER};
 use rustcord_proto::gateway::conn::{
     Backoff, DEFAULT_HANDSHAKE_TIMEOUT, GatewayConfig, GatewayUpdate, connect,
 };
-use rustcord_proto::gateway::{Identify, Outgoing};
+use rustcord_proto::gateway::{Identify, Outgoing, StreamKey};
 use rustcord_proto::model::{Channel, Emoji, Message};
 use rustcord_proto::rest::{self, Client, CreateMessage, Login, RestError, SearchPage, Upload};
-use rustcord_voice::{Devices, VoiceEvent, VoiceHandle, VoiceParams};
+use rustcord_voice::{Content, Devices, Picture, VoiceEvent, VoiceHandle, VoiceParams};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Semaphore, oneshot};
 
+use crate::capture::{self, Capture};
 use crate::config::{Endpoints, Settings};
 use crate::images;
 use crate::voice::{Coordinator, Effect, Target, VoicePrefs};
@@ -121,6 +123,76 @@ pub enum Command {
     ListAudioDevices,
     /// Sent by the backend to itself when the wait after a removal is over.
     VoiceWaitOver,
+    /// Whether the others' cameras are looked at, so that their video is
+    /// only received while it is shown.
+    WantVideo(bool),
+    /// Turns the user's camera on or off in the call.
+    Camera(bool),
+    /// Starts or stops sharing the user's screen in the call.
+    ShareScreen(bool),
+    /// Starts watching the screen this person shares.
+    WatchStream(Id),
+    /// Stops watching the screen this person shares.
+    StopStream(Id),
+    /// Sent by the backend to itself when a camera or screen was opened,
+    /// or could not be.
+    CaptureOpened {
+        kind: capture::Kind,
+        result: Result<Capture, String>,
+    },
+}
+
+/// Whose moving pictures: someone's camera in the call, or the screen they
+/// share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VideoSource {
+    Camera(Id),
+    Screen(Id),
+}
+
+/// The newest picture of every video source, ready to draw.
+///
+/// The network side puts pictures in and announces each with
+/// [`BackendEvent::PictureReady`], unless the one before is still waiting;
+/// the window takes them out when it gets to it. A window that is busy or
+/// hidden so skips pictures instead of queueing them up.
+#[derive(Clone, Default)]
+pub struct VideoFrames(Arc<Mutex<HashMap<VideoSource, Arc<RenderImage>>>>);
+
+impl VideoFrames {
+    /// Stores a picture; `true` when the window has to be told.
+    fn put(&self, source: VideoSource, picture: Picture) -> bool {
+        // The decoder has let go of the picture, so its bytes are usually
+        // taken over without a copy.
+        let bytes = Arc::try_unwrap(picture.bgra).unwrap_or_else(|shared| (*shared).clone());
+        let Some(image) = image::RgbaImage::from_raw(picture.width, picture.height, bytes) else {
+            return false;
+        };
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+        match self.0.lock() {
+            Ok(mut slots) => slots.insert(source, image).is_none(),
+            Err(_) => false,
+        }
+    }
+
+    pub fn take(&self, source: VideoSource) -> Option<Arc<RenderImage>> {
+        self.0.lock().ok()?.remove(&source)
+    }
+
+    fn forget(&self, source: VideoSource) {
+        if let Ok(mut slots) = self.0.lock() {
+            slots.remove(&source);
+        }
+    }
+}
+
+/// What became of a shared screen the user asked to watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamState {
+    Connecting,
+    Live,
+    /// Over; the text is Discord's reason, empty when the user stopped it.
+    Ended(String),
 }
 
 #[derive(Debug)]
@@ -163,11 +235,27 @@ pub enum BackendEvent {
     VoiceJoining(Target),
     Voice(VoiceEvent),
     AudioDevices(Devices),
+    /// A new picture waits in [`Backend::frames`].
+    PictureReady(VideoSource),
+    /// News about the shared screen of `user` that the user watches.
+    Stream {
+        user: Id,
+        state: StreamState,
+    },
+    /// The user's own camera or screen share went on or off; `error` says
+    /// why it could not be turned on.
+    Capture {
+        kind: capture::Kind,
+        on: bool,
+        error: Option<String>,
+    },
 }
 
 /// Handle to the network tasks of one login. Dropping it disconnects.
 pub struct Backend {
     commands: UnboundedSender<Command>,
+    /// Where the pictures of cameras and shared screens wait to be drawn.
+    pub frames: VideoFrames,
 }
 
 impl Backend {
@@ -303,6 +391,8 @@ pub fn start(
     // A weak sender, so that timers do not keep the backend alive.
     let own_commands = commands.downgrade();
     let (events, event_rx) = unbounded_channel::<BackendEvent>();
+    let frames = VideoFrames::default();
+    let task_frames = frames.clone();
     let config = GatewayConfig {
         url: endpoints.gateway.clone(),
         identify: Identify::new(token, properties),
@@ -319,11 +409,20 @@ pub fn start(
         let (mut gateway, handle) = connect(config);
         let mut gateway_open = true;
         let (voice_events, mut voice_event_rx) = unbounded_channel::<(u64, VoiceEvent)>();
+        let (stream_events, mut stream_event_rx) =
+            unbounded_channel::<(StreamKey, u64, VoiceEvent)>();
         let mut voice = VoiceRunner {
             coordinator,
             call: None,
             generation: 0,
             events: voice_events,
+            want_video: false,
+            camera: None,
+            screen: None,
+            streams: HashMap::new(),
+            stream_events,
+            frames: task_frames,
+            ui: context.events.clone(),
         };
         loop {
             let effects = tokio::select! {
@@ -354,7 +453,18 @@ pub fn start(
                     match event {
                         VoiceEvent::Ended(reason) => {
                             voice.call = None;
+                            voice.stop_camera(None);
                             voice.coordinator.on_ended(reason)
+                        }
+                        VoiceEvent::PictureReady { user_id } => {
+                            let picture = voice
+                                .call
+                                .as_ref()
+                                .and_then(|call| call.pictures().take(user_id));
+                            if let Some(picture) = picture {
+                                voice.show(VideoSource::Camera(user_id), picture);
+                            }
+                            Vec::new()
                         }
                         event => {
                             if event == VoiceEvent::Connected {
@@ -365,7 +475,78 @@ pub fn start(
                         }
                     }
                 }
+                Some((key, generation, event)) = stream_event_rx.recv() => {
+                    if voice.streams.get(&key).is_none_or(|stream| stream.generation != generation) {
+                        continue;
+                    }
+                    match event {
+                        VoiceEvent::Connected => {
+                            let _ = context.events.send(BackendEvent::Stream {
+                                user: key.user_id,
+                                state: StreamState::Live,
+                            });
+                            Vec::new()
+                        }
+                        VoiceEvent::PictureReady { user_id } => {
+                            let picture = voice
+                                .streams
+                                .get(&key)
+                                .and_then(|stream| stream.handle.pictures().take(user_id));
+                            if let Some(picture) = picture {
+                                voice.show(VideoSource::Screen(key.user_id), picture);
+                            }
+                            Vec::new()
+                        }
+                        VoiceEvent::Ended(reason) => {
+                            voice.streams.remove(&key);
+                            voice.coordinator.on_stream_ended(key, &reason)
+                        }
+                        _ => Vec::new(),
+                    }
+                }
                 command = command_rx.recv() => match command {
+                    Some(Command::WantVideo(wanted)) => {
+                        voice.want_video = wanted;
+                        if let Some(call) = &voice.call {
+                            call.set_video_wanted(wanted);
+                        }
+                        Vec::new()
+                    }
+                    Some(Command::Camera(true)) => {
+                        if voice.call.is_some() && voice.camera.is_none() {
+                            voice.open(capture::Kind::Camera, own_commands.clone());
+                        }
+                        Vec::new()
+                    }
+                    Some(Command::Camera(false)) => {
+                        voice.stop_camera(None);
+                        voice.coordinator.set_camera(false)
+                    }
+                    Some(Command::ShareScreen(true)) => {
+                        if voice.call.is_some() && voice.screen.is_none() {
+                            voice.open(capture::Kind::Screen, own_commands.clone());
+                        }
+                        Vec::new()
+                    }
+                    Some(Command::ShareScreen(false)) => match voice.coordinator.me() {
+                        Some(me) => {
+                            voice.stop_screen(None);
+                            voice.coordinator.stop_stream(me)
+                        }
+                        None => Vec::new(),
+                    },
+                    Some(Command::WatchStream(user)) => {
+                        let effects = voice.coordinator.watch(user);
+                        if !effects.is_empty() {
+                            let _ = context.events.send(BackendEvent::Stream {
+                                user,
+                                state: StreamState::Connecting,
+                            });
+                        }
+                        effects
+                    }
+                    Some(Command::StopStream(user)) => voice.coordinator.stop_stream(user),
+                    Some(Command::CaptureOpened { kind, result }) => voice.on_capture_opened(kind, result),
                     Some(Command::Gateway(frame)) => {
                         handle.send(frame);
                         Vec::new()
@@ -408,6 +589,26 @@ pub fn start(
                     Effect::Send(frame) => handle.send(frame),
                     Effect::Connect(params) => voice.connect(*params),
                     Effect::Hangup => voice.hangup(),
+                    Effect::StreamConnect { key, own, params } => {
+                        voice.connect_stream(key, own, *params)
+                    }
+                    Effect::StreamHangup(key) => {
+                        voice.streams.remove(&key);
+                        if Some(key.user_id) == voice.coordinator.me() {
+                            voice.stop_screen(None);
+                        }
+                    }
+                    Effect::StreamEnded { key, reason } => {
+                        voice.frames.forget(VideoSource::Screen(key.user_id));
+                        if Some(key.user_id) == voice.coordinator.me() {
+                            voice.stop_screen((!reason.is_empty()).then_some(reason));
+                        } else {
+                            let _ = context.events.send(BackendEvent::Stream {
+                                user: key.user_id,
+                                state: StreamState::Ended(reason),
+                            });
+                        }
+                    }
                     Effect::Joining(target) => {
                         let _ = context.events.send(BackendEvent::VoiceJoining(target));
                     }
@@ -429,7 +630,7 @@ pub fn start(
         }
     });
 
-    Ok((Backend { commands }, event_rx))
+    Ok((Backend { commands, frames }, event_rx))
 }
 
 /// The open voice connection and what decides about it.
@@ -439,6 +640,21 @@ struct VoiceRunner {
     /// Counts connections, to tell a current event from a stale one.
     generation: u64,
     events: UnboundedSender<(u64, VoiceEvent)>,
+    want_video: bool,
+    /// The user's camera, while it is on.
+    camera: Option<Capture>,
+    /// The user's screen, from the moment it is opened for sharing.
+    screen: Option<Capture>,
+    /// The connections of the shared screens being watched or sent.
+    streams: HashMap<StreamKey, StreamConn>,
+    stream_events: UnboundedSender<(StreamKey, u64, VoiceEvent)>,
+    frames: VideoFrames,
+    ui: UnboundedSender<BackendEvent>,
+}
+
+struct StreamConn {
+    handle: VoiceHandle,
+    generation: u64,
 }
 
 impl VoiceRunner {
@@ -454,13 +670,147 @@ impl VoiceRunner {
                 }
             }
         });
-        self.call = Some(rustcord_voice::connect(params, events));
+        let call = rustcord_voice::connect(params, events);
+        call.set_video_wanted(self.want_video);
+        self.call = Some(call);
     }
 
     fn hangup(&mut self) {
         // Whatever the old connection still reports no longer matters.
         self.generation += 1;
         self.call = None;
+        self.stop_camera(None);
+    }
+
+    /// Puts a picture where the window finds it and says so.
+    fn show(&self, source: VideoSource, picture: Picture) {
+        if self.frames.put(source, picture) {
+            let _ = self.ui.send(BackendEvent::PictureReady(source));
+        }
+    }
+
+    fn connect_stream(&mut self, key: StreamKey, own: bool, params: VoiceParams) {
+        self.generation += 1;
+        let generation = self.generation;
+        let (events, mut received) = unbounded_channel();
+        let forward = self.stream_events.clone();
+        tokio::spawn(async move {
+            while let Some(event) = received.recv().await {
+                if forward.send((key, generation, event)).is_err() {
+                    break;
+                }
+            }
+        });
+        let handle = rustcord_voice::connect(params, events);
+        if own && let Some(screen) = &self.screen {
+            match handle.start_video(screen.shape, Content::Screen) {
+                Ok(input) => {
+                    screen.send_to(input);
+                    let _ = self.ui.send(BackendEvent::Capture {
+                        kind: capture::Kind::Screen,
+                        on: true,
+                        error: None,
+                    });
+                }
+                Err(error) => self.stop_screen(Some(error.to_string())),
+            }
+        }
+        self.streams.insert(key, StreamConn { handle, generation });
+    }
+
+    /// Opens the camera or the screen off the network threads; the answer
+    /// comes back as [`Command::CaptureOpened`].
+    fn open(&self, kind: capture::Kind, commands: tokio::sync::mpsc::WeakUnboundedSender<Command>) {
+        let Some(me) = self.coordinator.me() else {
+            return;
+        };
+        let source = match kind {
+            capture::Kind::Camera => VideoSource::Camera(me),
+            capture::Kind::Screen => VideoSource::Screen(me),
+        };
+        let (frames, ui) = (self.frames.clone(), self.ui.clone());
+        tokio::task::spawn_blocking(move || {
+            let result = capture::start(kind, move |picture| {
+                if frames.put(source, picture) {
+                    let _ = ui.send(BackendEvent::PictureReady(source));
+                }
+            });
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(Command::CaptureOpened { kind, result });
+            }
+        });
+    }
+
+    fn on_capture_opened(
+        &mut self,
+        kind: capture::Kind,
+        result: Result<Capture, String>,
+    ) -> Vec<Effect> {
+        let capture = match result {
+            Ok(capture) => capture,
+            Err(error) => {
+                let _ = self.ui.send(BackendEvent::Capture {
+                    kind,
+                    on: false,
+                    error: Some(error),
+                });
+                return Vec::new();
+            }
+        };
+        // The call may have ended while the device was opening.
+        let Some(call) = &self.call else {
+            return Vec::new();
+        };
+        match kind {
+            capture::Kind::Camera => match call.start_video(capture.shape, Content::Camera) {
+                Ok(input) => {
+                    capture.send_to(input);
+                    self.camera = Some(capture);
+                    let _ = self.ui.send(BackendEvent::Capture {
+                        kind,
+                        on: true,
+                        error: None,
+                    });
+                    self.coordinator.set_camera(true)
+                }
+                Err(error) => {
+                    self.stop_camera(Some(error.to_string()));
+                    Vec::new()
+                }
+            },
+            capture::Kind::Screen => {
+                // The stream's own connection does the sending; it is
+                // opened once the gateway has set the stream up.
+                self.screen = Some(capture);
+                self.coordinator.share()
+            }
+        }
+    }
+
+    fn stop_camera(&mut self, error: Option<String>) {
+        if self.camera.take().is_some() || error.is_some() {
+            if let Some(me) = self.coordinator.me() {
+                self.frames.forget(VideoSource::Camera(me));
+            }
+            let _ = self.ui.send(BackendEvent::Capture {
+                kind: capture::Kind::Camera,
+                on: false,
+                error,
+            });
+        }
+    }
+
+    fn stop_screen(&mut self, error: Option<String>) {
+        if self.screen.take().is_some() || error.is_some() {
+            if let Some(me) = self.coordinator.me() {
+                self.frames.forget(VideoSource::Screen(me));
+            }
+            let _ = self.ui.send(BackendEvent::Capture {
+                kind: capture::Kind::Screen,
+                on: false,
+                error,
+            });
+        }
     }
 }
 
@@ -618,7 +968,13 @@ async fn run(command: Command, context: Arc<Context>) {
         | Command::LeaveVoice
         | Command::VoiceWaitOver
         | Command::VoiceFlags { .. }
-        | Command::VoicePrefs(_) => None,
+        | Command::VoicePrefs(_)
+        | Command::WantVideo(_)
+        | Command::Camera(_)
+        | Command::ShareScreen(_)
+        | Command::WatchStream(_)
+        | Command::StopStream(_)
+        | Command::CaptureOpened { .. } => None,
     };
     if let Some(event) = event {
         let _ = context.events.send(event);

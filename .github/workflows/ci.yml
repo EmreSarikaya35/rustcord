@@ -17,11 +17,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: System libraries for the app and the audio backend
+      - name: System libraries for the app, audio and screen capture
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libxcb1-dev libx11-xcb-dev libfontconfig1-dev libasound2-dev
+            libxcb1-dev libx11-xcb-dev libfontconfig1-dev libasound2-dev \
+            libegl1-mesa-dev libpipewire-0.3-dev libgbm-dev libdbus-1-dev libxrandr-dev libclang-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

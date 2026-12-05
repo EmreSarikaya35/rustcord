@@ -8,9 +8,9 @@ dropping frames. The interface follows the familiar four-column layout with far
 fewer animations.
 
 > **Status:** early development. Text chat is feature-complete enough for daily
-> use. Voice channels and calls are implemented, including end-to-end
-> encryption, but have only been tested against the bundled mock server so
-> far. Camera and screen sharing are not there yet.
+> use. Voice, cameras and screen sharing are implemented, including
+> end-to-end encryption, but have only been tested against the bundled mock
+> server so far.
 
 ## Warning
 
@@ -74,7 +74,9 @@ local machine; anything else is ignored and noted in the log.
 
 The first target platform is macOS on Apple Silicon. The app also builds on
 Linux, which needs the development packages for xkbcommon, Wayland, XCB,
-Vulkan, fontconfig and ALSA.
+Vulkan, fontconfig and ALSA, plus EGL, GBM, PipeWire, D-Bus, XRandR and
+libclang for camera and screen capture (not needed with
+`--no-default-features`).
 
 ## What works
 
@@ -98,11 +100,13 @@ Vulkan, fontconfig and ALSA.
   end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
 
-The channel list shows who has a camera on or shares a screen, but the
-pictures themselves cannot be watched or sent yet.
+- Cameras and screen sharing: watch the others' cameras and shared screens,
+  turn on your own camera, share your screen (H.264)
 
-Not there yet: camera and screen sharing, animated pictures (the first frame is shown),
-forum channels, slash commands, creating servers and channels.
+Not there yet: sound of a shared screen when sharing your own, choosing a
+single window or a second monitor to share, animated pictures (the first
+frame is shown), forum channels, slash commands, creating servers and
+channels.
 
 ## Shortcuts
 
@@ -119,7 +123,12 @@ forum channels, slash commands, creating servers and channels.
 
 ## Voice
 
-Click a voice channel to join it; click it again to open its chat. The phone
+Click a voice channel to join it; click it again, or the strip above your
+name, to see the call: a tile for everyone in it, with their camera when it
+is on. A shared screen has a tile of its own with a Watch Stream button.
+Click a tile to show it large. The round buttons under the tiles turn your
+microphone, sound, camera and screen share on and off; the speech bubble at
+the top right opens the channel's chat. The phone
 button in a direct message starts a call or joins the one going on. The strip
 above your name shows the connection, the round trip to the voice server and
 a lock while the call is end-to-end encrypted. Microphone, speakers, output
@@ -128,9 +137,26 @@ volume and microphone sensitivity are under Settings, Voice & Audio.
 The microphone transmits on voice activity. If the start of your sentences
 is cut off, lower the sensitivity threshold.
 
-On macOS the first call asks for microphone access. When rustcord is started
-from a terminal, the permission belongs to the terminal application: allow it
-under System Settings, Privacy & Security, Microphone.
+On macOS the first call asks for microphone access, the first use of the
+camera for camera access and the first screen share for screen recording.
+When rustcord is started from a terminal, the permissions belong to the
+terminal application: allow them under System Settings, Privacy & Security
+(Microphone, Camera, Screen & System Audio Recording). Screen recording only
+takes effect after the terminal is restarted.
+
+Others' cameras are only received while the call is on screen, so a call in
+the background costs no more than its audio. Your camera is sent at up to
+720p and 30 pictures a second, your screen at up to 720p and 15.
+
+Video uses OpenH264, which cargo builds from source; nothing has to be
+installed for it. If the camera or screen capture library does not build on
+your system, leave it out and keep everything else:
+
+```sh
+cargo run --release -p rustcord-app --no-default-features --features screen-share
+cargo run --release -p rustcord-app --no-default-features --features camera
+cargo run --release -p rustcord-app --no-default-features
+```
 
 ## Troubleshooting
 

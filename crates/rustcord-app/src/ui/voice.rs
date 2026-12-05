@@ -1,17 +1,19 @@
 //! Calls: what the window knows about the one in progress, the panel that
 //! controls it and the audio settings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, div, px};
+use gpui_kit::{AnyElement, Context, Div, FontWeight, RenderImage, SharedString, div, px};
 use rustcord_proto::Id;
 use rustcord_voice::{AudioStatus, EndReason, VoiceEvent};
 
 use super::widgets::{Handle, act, button, icon, icon_button};
 use super::{Action, AppView, dm_name};
-use crate::backend::Command;
+use crate::backend::{Command, StreamState, VideoSource};
+use crate::capture;
 use crate::icons::Icon;
 use crate::theme;
 use crate::voice::Target;
@@ -31,6 +33,18 @@ pub(crate) struct VoiceUi {
     pub encrypted: bool,
     pub latency: Option<Duration>,
     pub speaking: HashSet<Id>,
+    /// Whose camera is on, as the voice server tells it.
+    pub cameras: HashSet<Id>,
+    /// The newest picture of every camera and shared screen.
+    pub pictures: HashMap<VideoSource, Arc<RenderImage>>,
+    /// The shared screens the user asked to watch.
+    pub streams: HashMap<Id, StreamState>,
+    /// The user's own camera and screen share: `None` is off,
+    /// `Some(false)` is being turned on, `Some(true)` is on.
+    pub camera: Option<bool>,
+    pub sharing: Option<bool>,
+    /// The tile that is shown large.
+    pub focused: Option<VideoSource>,
 }
 
 /// The output volume moves in steps of this many percent.
@@ -46,12 +60,25 @@ impl AppView {
             encrypted: false,
             latency: None,
             speaking: HashSet::new(),
+            cameras: HashSet::new(),
+            pictures: HashMap::new(),
+            streams: HashMap::new(),
+            camera: None,
+            sharing: None,
+            focused: None,
         });
     }
 
-    pub(super) fn on_voice_event(&mut self, event: VoiceEvent) {
+    pub(super) fn on_voice_event(&mut self, event: VoiceEvent, cx: &mut Context<Self>) {
         if let VoiceEvent::Ended(reason) = event {
-            self.voice = None;
+            if let Some(voice) = self.voice.take() {
+                for (_, picture) in voice.pictures {
+                    cx.drop_image(picture, None);
+                }
+            }
+            if self.view == super::MainView::Call {
+                self.view = super::MainView::Chat;
+            }
             match reason {
                 EndReason::Left => {}
                 EndReason::Removed => {
@@ -89,7 +116,155 @@ impl AppView {
                 }
             }
             VoiceEvent::Latency(latency) => voice.latency = Some(latency),
-            VoiceEvent::Audio(_) | VoiceEvent::Ended(_) => {}
+            VoiceEvent::Video { user_id, on } => {
+                if on {
+                    voice.cameras.insert(user_id);
+                } else {
+                    voice.cameras.remove(&user_id);
+                    let source = VideoSource::Camera(user_id);
+                    if voice.focused == Some(source) {
+                        voice.focused = None;
+                    }
+                    if let Some(picture) = voice.pictures.remove(&source) {
+                        cx.drop_image(picture, None);
+                    }
+                }
+            }
+            VoiceEvent::Audio(_) | VoiceEvent::Ended(_) | VoiceEvent::PictureReady { .. } => {}
+        }
+    }
+
+    /// A new picture of a camera or shared screen is ready to draw.
+    pub(super) fn on_picture(&mut self, source: VideoSource, cx: &mut Context<Self>) {
+        let Some(picture) = self
+            .backend
+            .as_ref()
+            .and_then(|backend| backend.frames.take(source))
+        else {
+            return;
+        };
+        let me = self.store.me().map(|me| me.id);
+        let Some(voice) = &mut self.voice else {
+            return;
+        };
+        // A picture that arrives after its source was switched off would
+        // stay on the tile forever.
+        let live = match source {
+            VideoSource::Camera(user) if Some(user) == me => voice.camera.is_some(),
+            VideoSource::Camera(user) => voice.cameras.contains(&user),
+            VideoSource::Screen(user) if Some(user) == me => voice.sharing.is_some(),
+            VideoSource::Screen(user) => voice.streams.contains_key(&user),
+        };
+        if !live {
+            return;
+        }
+        if let Some(old) = voice.pictures.insert(source, picture) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    pub(super) fn on_stream(&mut self, user: Id, state: StreamState, cx: &mut Context<Self>) {
+        let Some(voice) = &mut self.voice else {
+            return;
+        };
+        if let StreamState::Ended(reason) = state {
+            voice.streams.remove(&user);
+            let source = VideoSource::Screen(user);
+            if voice.focused == Some(source) {
+                voice.focused = None;
+            }
+            if let Some(picture) = voice.pictures.remove(&source) {
+                cx.drop_image(picture, None);
+            }
+            match reason.as_str() {
+                "" | "stream_ended" | "user_requested" => {}
+                "stream_full" => self.notice = Some("This stream is full.".into()),
+                "unauthorized" => {
+                    self.notice = Some("You are not allowed to watch this stream.".into())
+                }
+                other => {
+                    crate::log::line(&format!("stream ended: {other}"));
+                    self.notice = Some("The stream could not be shown.".into());
+                }
+            }
+        } else {
+            voice.streams.insert(user, state);
+        }
+    }
+
+    pub(super) fn on_capture(
+        &mut self,
+        kind: capture::Kind,
+        on: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = error {
+            crate::log::line(&format!("capture failed: {error}"));
+            let what = match kind {
+                capture::Kind::Camera => "The camera could not be turned on",
+                capture::Kind::Screen => "The screen could not be shared",
+            };
+            self.notice = Some(format!("{what}: {}.", error.trim_end_matches('.')).into());
+        }
+        let me = self.store.me().map(|me| me.id);
+        let (Some(voice), Some(me)) = (&mut self.voice, me) else {
+            return;
+        };
+        let (flag, source) = match kind {
+            capture::Kind::Camera => (&mut voice.camera, VideoSource::Camera(me)),
+            capture::Kind::Screen => (&mut voice.sharing, VideoSource::Screen(me)),
+        };
+        *flag = on.then_some(true);
+        if !on {
+            if voice.focused == Some(source) {
+                voice.focused = None;
+            }
+            if let Some(picture) = voice.pictures.remove(&source) {
+                cx.drop_image(picture, None);
+            }
+        }
+    }
+
+    pub(super) fn toggle_camera(&mut self) {
+        let Some(voice) = &mut self.voice else {
+            return;
+        };
+        let on = voice.camera.is_none();
+        voice.camera = on.then_some(false);
+        self.command(Command::Camera(on));
+    }
+
+    pub(super) fn toggle_screen_share(&mut self) {
+        let Some(voice) = &mut self.voice else {
+            return;
+        };
+        let on = voice.sharing.is_none();
+        voice.sharing = on.then_some(false);
+        self.command(Command::ShareScreen(on));
+    }
+
+    /// Others' cameras are only received while the call is on screen.
+    pub(super) fn sync_video_wanted(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.voice.is_some() && self.view == super::MainView::Call;
+        if wanted == self.video_wanted {
+            return;
+        }
+        self.video_wanted = wanted;
+        self.command(Command::WantVideo(wanted));
+        if !wanted && let Some(voice) = &mut self.voice {
+            let me = self.store.me().map(|me| me.id);
+            let stale: Vec<VideoSource> = voice
+                .pictures
+                .keys()
+                .filter(|source| matches!(source, VideoSource::Camera(user) if Some(*user) != me))
+                .copied()
+                .collect();
+            for source in stale {
+                if let Some(picture) = voice.pictures.remove(&source) {
+                    cx.drop_image(picture, None);
+                }
+            }
         }
     }
 
@@ -121,14 +296,17 @@ impl AppView {
             .is_some_and(|voice| voice.target.channel == channel && voice.speaking.contains(&user))
     }
 
-    /// A voice channel was clicked: join it, or open its chat when already in it.
+    /// A voice channel was clicked: join it, or show the call when already
+    /// in it.
     pub(super) fn click_voice_channel(&mut self, channel: Id, cx: &mut Context<Self>) {
         if self
             .voice
             .as_ref()
             .is_some_and(|voice| voice.target.channel == channel)
         {
-            self.select_channel(channel, cx);
+            self.view = super::MainView::Call;
+            self.overlay = None;
+            cx.notify();
             return;
         }
         let guild = self
@@ -242,10 +420,13 @@ impl AppView {
                 .child(icon(Icon::Signal, 18.0, color))
                 .child(
                     div()
+                        .id("open-call")
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .cursor_pointer()
+                        .on_click(act(handle, Action::OpenCall))
                         .child(
                             div()
                                 .flex()

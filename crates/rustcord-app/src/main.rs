@@ -1,6 +1,7 @@
 //! rustcord: a native chat client.
 
 mod backend;
+mod capture;
 mod cdn;
 mod config;
 mod icons;

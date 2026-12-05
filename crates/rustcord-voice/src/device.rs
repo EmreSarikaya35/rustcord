@@ -358,7 +358,8 @@ fn open_output(
 
 impl AudioIo {
     /// Opens the named devices, or the system defaults. Either side may fail
-    /// on its own; a call still works one way. `problems` hears about
+    /// on its own; a call still works one way. Without `capture` no
+    /// microphone is opened at all. `problems` hears about
     /// devices that stop working later. Blocks until the devices are open.
     pub fn start(
         mixer: Arc<Mutex<Mixer>>,
@@ -366,6 +367,7 @@ impl AudioIo {
         problems: UnboundedSender<Side>,
         input: Option<String>,
         output: Option<String>,
+        capture: bool,
     ) -> AudioIo {
         let (stop, stopped) = std_mpsc::channel::<()>();
         let (report, reported) = std_mpsc::channel();
@@ -373,7 +375,13 @@ impl AudioIo {
             .name("rustcord-audio".to_owned())
             .spawn(move || {
                 let host = cpal::default_host();
-                let input = open_input(&host, input.as_deref(), frames, problems.clone());
+                // A watched screen share is only listened to; the microphone
+                // stays closed so the system does not show it as in use.
+                let input = if capture {
+                    open_input(&host, input.as_deref(), frames, problems.clone())
+                } else {
+                    Err("not used".to_owned())
+                };
                 let output = open_output(&host, output.as_deref(), mixer, problems);
                 let status = AudioStatus {
                     input: input

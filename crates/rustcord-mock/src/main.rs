@@ -107,6 +107,7 @@ async fn main() {
     let router = Router::new()
         .route("/", any(gateway))
         .route("/voice/", any(voice_gateway))
+        .route("/stream/", any(stream_gateway))
         .nest("/api/v9", api)
         .route("/cdn/{*path}", get(cdn))
         .route("/mock/emit", post(mock_emit))
@@ -126,7 +127,11 @@ async fn gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response 
 }
 
 async fn voice_gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| app.voice.session(socket))
+    upgrade.on_upgrade(move |socket| app.voice.session(socket, voice::Kind::Call))
+}
+
+async fn stream_gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| app.voice.session(socket, voice::Kind::Stream))
 }
 
 async fn session(app: App, socket: WebSocket) {
@@ -189,6 +194,50 @@ async fn session(app: App, socket: WebSocket) {
                                 "guild_id": d["guild_id"], "channel_id": d["channel_id"],
                                 "token": "mock-voice-token",
                                 "endpoint": format!("ws://127.0.0.1:{}/voice", app.port)
+                            }));
+                        }
+                    }
+                    // Sharing a screen (18) and watching one (20) are answered
+                    // alike: the stream exists, and here is its server.
+                    Some(op @ (18 | 20)) => {
+                        let key = if op == 18 {
+                            match d["guild_id"].as_str() {
+                                Some(guild) => format!("guild:{guild}:{}:{ME}", d["channel_id"].as_str().unwrap_or("0")),
+                                None => format!("call:{}:{ME}", d["channel_id"].as_str().unwrap_or("0")),
+                            }
+                        } else {
+                            d["stream_key"].as_str().unwrap_or_default().to_owned()
+                        };
+                        app.emit("STREAM_CREATE", json!({
+                            "stream_key": key, "rtc_server_id": "777000", "region": "mock",
+                            "viewer_ids": [ME], "paused": false
+                        }));
+                        app.emit("STREAM_SERVER_UPDATE", json!({
+                            "stream_key": key, "token": "mock-stream-token",
+                            "endpoint": format!("ws://127.0.0.1:{}/stream", app.port)
+                        }));
+                        if op == 18 {
+                            app.emit("VOICE_STATE_UPDATE", json!({
+                                "guild_id": d["guild_id"], "channel_id": d["channel_id"], "user_id": ME,
+                                "session_id": "mock-session", "self_mute": false, "self_deaf": false,
+                                "self_stream": true, "mute": false, "deaf": false, "suppress": false
+                            }));
+                        }
+                    }
+                    Some(19) => {
+                        app.emit("STREAM_DELETE", json!({
+                            "stream_key": d["stream_key"], "reason": "user_requested"
+                        }));
+                        // Ending the own stream takes the LIVE mark away.
+                        let key = d["stream_key"].as_str().unwrap_or_default();
+                        let parts: Vec<&str> = key.split(':').collect();
+                        if let ["guild", guild, channel, user] = parts.as_slice()
+                            && *user == ME
+                        {
+                            app.emit("VOICE_STATE_UPDATE", json!({
+                                "guild_id": guild, "channel_id": channel, "user_id": ME,
+                                "session_id": "mock-session", "self_mute": false, "self_deaf": false,
+                                "self_stream": false, "mute": false, "deaf": false, "suppress": false
                             }));
                         }
                     }

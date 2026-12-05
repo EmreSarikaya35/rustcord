@@ -14,6 +14,18 @@ pub const VERSION: u8 = 8;
 
 /// The Opus payload type announced to the server.
 pub const OPUS_PAYLOAD_TYPE: u8 = 120;
+pub const H264_PAYLOAD_TYPE: u8 = 101;
+/// Retransmissions of video packets; received but not used.
+pub const H264_RTX_PAYLOAD_TYPE: u8 = 102;
+
+/// What a video stream sent by this client looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoShape {
+    pub width: u32,
+    pub height: u32,
+    pub frames_per_second: u32,
+    pub bits_per_second: u32,
+}
 
 /// Transport encryption modes this client implements, best first.
 pub const MODES: [&str; 2] = ["aead_aes256_gcm_rtpsize", "aead_xchacha20_poly1305_rtpsize"];
@@ -46,6 +58,20 @@ pub enum Command {
     Speaking {
         speaking: bool,
         ssrc: u32,
+    },
+    /// Announces the client's own video stream; `shape: None` turns it off.
+    Video {
+        audio_ssrc: u32,
+        video_ssrc: u32,
+        rtx_ssrc: u32,
+        shape: Option<VideoShape>,
+    },
+    /// How much of the others' streams the client wants, 0 to 100. Zero
+    /// stops the server from sending a stream.
+    MediaSinkWants {
+        any: u8,
+        /// Per stream id, overriding `any`.
+        streams: Vec<(u32, u8)>,
     },
     /// The client finished preparing a transition of the encryption state.
     TransitionReady {
@@ -87,7 +113,8 @@ impl Command {
                     "user_id": user_id.to_string(),
                     "session_id": session_id,
                     "token": token.as_str(),
-                    "video": false,
+                    "video": true,
+                    "streams": [{"type": "video", "rid": "100", "quality": 100}],
                     "max_dave_protocol_version": max_dave_version,
                 }),
             ),
@@ -119,6 +146,14 @@ impl Command {
                         "type": "audio",
                         "priority": 1000,
                         "payload_type": OPUS_PAYLOAD_TYPE,
+                    }, {
+                        "name": "H264",
+                        "type": "video",
+                        "priority": 1000,
+                        "payload_type": H264_PAYLOAD_TYPE,
+                        "rtx_payload_type": H264_RTX_PAYLOAD_TYPE,
+                        "encode": true,
+                        "decode": true,
                     }],
                 }),
             ),
@@ -129,6 +164,50 @@ impl Command {
                 5,
                 json!({"speaking": u8::from(*speaking), "delay": 0, "ssrc": ssrc}),
             ),
+            Command::Video {
+                audio_ssrc,
+                video_ssrc,
+                rtx_ssrc,
+                shape,
+            } => text(
+                12,
+                match shape {
+                    Some(shape) => json!({
+                        "audio_ssrc": audio_ssrc,
+                        "video_ssrc": video_ssrc,
+                        "rtx_ssrc": rtx_ssrc,
+                        "streams": [{
+                            "type": "video",
+                            "rid": "100",
+                            "ssrc": video_ssrc,
+                            "rtx_ssrc": rtx_ssrc,
+                            "active": true,
+                            "quality": 100,
+                            "max_bitrate": shape.bits_per_second,
+                            "max_framerate": shape.frames_per_second,
+                            "max_resolution": {
+                                "type": "fixed",
+                                "width": shape.width,
+                                "height": shape.height,
+                            },
+                        }],
+                    }),
+                    None => json!({
+                        "audio_ssrc": audio_ssrc,
+                        "video_ssrc": 0,
+                        "rtx_ssrc": 0,
+                        "streams": [],
+                    }),
+                },
+            ),
+            Command::MediaSinkWants { any, streams } => {
+                let mut wants = serde_json::Map::new();
+                wants.insert("any".to_owned(), json!(any));
+                for (ssrc, quality) in streams {
+                    wants.insert(ssrc.to_string(), json!(quality));
+                }
+                text(15, Value::Object(wants))
+            }
             Command::TransitionReady { transition_id } => {
                 text(23, json!({"transition_id": transition_id}))
             }
@@ -163,6 +242,9 @@ pub enum Message {
         ip: String,
         port: u16,
         modes: Vec<String>,
+        /// The stream ids given to this client's video and its
+        /// retransmissions.
+        video: Option<(u32, u32)>,
     },
     SessionDescription {
         mode: String,
@@ -173,6 +255,13 @@ pub enum Message {
         user_id: Id,
         ssrc: u32,
         speaking: bool,
+    },
+    /// Someone's camera or screen share started, changed or, with
+    /// `video_ssrc` 0, stopped.
+    Video {
+        user_id: Id,
+        audio_ssrc: u32,
+        video_ssrc: u32,
     },
     HeartbeatAck,
     Resumed,
@@ -279,6 +368,15 @@ pub fn decode_text(text: &str) -> Result<Received, DecodeError> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            video: d
+                .get("streams")
+                .and_then(Value::as_array)
+                .and_then(|streams| streams.first())
+                .and_then(|stream| {
+                    let ssrc = stream.get("ssrc")?.as_u64()? as u32;
+                    let rtx = stream.get("rtx_ssrc").and_then(Value::as_u64).unwrap_or(0);
+                    (ssrc != 0).then_some((ssrc, rtx as u32))
+                }),
         },
         4 => Message::SessionDescription {
             mode: string("mode")?,
@@ -312,6 +410,44 @@ pub fn decode_text(text: &str) -> Result<Received, DecodeError> {
             ssrc: number("ssrc")? as u32,
             speaking: number("speaking").unwrap_or(1) & 1 == 1,
         },
+        12 => {
+            let listed = d.get("streams").and_then(Value::as_array);
+            // Of several qualities of the same picture the best is taken.
+            let best = listed.and_then(|streams| {
+                streams
+                    .iter()
+                    .filter(|stream| {
+                        stream
+                            .get("active")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|stream| {
+                        let ssrc = stream.get("ssrc")?.as_u64()? as u32;
+                        let quality = stream.get("quality").and_then(Value::as_u64).unwrap_or(0);
+                        (ssrc != 0).then_some((quality, ssrc))
+                    })
+                    .max()
+                    .map(|(_, ssrc)| ssrc)
+            });
+            let video_ssrc = match (listed, best) {
+                (_, Some(ssrc)) => ssrc,
+                // Streams are listed and none is on.
+                (Some(streams), None) if !streams.is_empty() => 0,
+                _ => number("video_ssrc").unwrap_or(0) as u32,
+            };
+            Message::Video {
+                user_id: d
+                    .get("user_id")
+                    .and_then(snowflake)
+                    .ok_or(DecodeError::Field {
+                        op,
+                        field: "user_id",
+                    })?,
+                audio_ssrc: number("audio_ssrc").unwrap_or(0) as u32,
+                video_ssrc,
+            }
+        }
         6 => Message::HeartbeatAck,
         9 => Message::Resumed,
         11 => Message::ClientsConnect(
@@ -406,7 +542,8 @@ mod tests {
         assert_eq!(
             value,
             json!({"op": 0, "d": {"server_id": "1", "user_id": "2", "session_id": "s", "token": "t",
-                "video": false, "max_dave_protocol_version": 1}})
+                "video": true, "streams": [{"type": "video", "rid": "100", "quality": 100}],
+                "max_dave_protocol_version": 1}})
         );
     }
 
@@ -424,6 +561,9 @@ mod tests {
             json!({"address": "203.0.113.7", "port": 50_000, "mode": "aead_aes256_gcm_rtpsize"})
         );
         assert_eq!(value["d"]["codecs"][0]["payload_type"], 120);
+        assert_eq!(value["d"]["codecs"][1]["name"], "H264");
+        assert_eq!(value["d"]["codecs"][1]["payload_type"], 101);
+        assert_eq!(value["d"]["codecs"][1]["rtx_payload_type"], 102);
     }
 
     #[test]
@@ -483,8 +623,21 @@ mod tests {
                 ip: "198.51.100.2".into(),
                 port: 50_001,
                 modes: vec!["aead_xchacha20_poly1305_rtpsize".into()],
+                video: None,
             }
         );
+        let ready = decode_text(
+            r#"{"op":2,"d":{"ssrc":5,"ip":"198.51.100.2","port":50001,"modes":[],
+                "streams":[{"type":"video","rid":"100","ssrc":6,"rtx_ssrc":7,"active":false,"quality":100}]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ready.message,
+            Message::Ready {
+                video: Some((6, 7)),
+                ..
+            }
+        ));
 
         let description = decode_text(
             r#"{"op":4,"d":{"mode":"aead_aes256_gcm_rtpsize","secret_key":[1,2,255],
@@ -581,5 +734,93 @@ mod tests {
             Err(DecodeError::Field { op: 2, field: "ip" })
         );
         assert_eq!(decode_text("nope"), Err(DecodeError::Json));
+    }
+
+    #[test]
+    fn own_video_is_announced_and_withdrawn() {
+        let on = json_of(Command::Video {
+            audio_ssrc: 5,
+            video_ssrc: 6,
+            rtx_ssrc: 7,
+            shape: Some(VideoShape {
+                width: 1280,
+                height: 720,
+                frames_per_second: 30,
+                bits_per_second: 2_500_000,
+            }),
+        });
+        assert_eq!(on["op"], 12);
+        assert_eq!(on["d"]["video_ssrc"], 6);
+        let stream = &on["d"]["streams"][0];
+        assert_eq!(
+            (&stream["ssrc"], &stream["rtx_ssrc"], &stream["active"]),
+            (&json!(6), &json!(7), &json!(true))
+        );
+        assert_eq!(
+            stream["max_resolution"],
+            json!({"type": "fixed", "width": 1280, "height": 720})
+        );
+        assert_eq!(stream["max_framerate"], 30);
+
+        let off = json_of(Command::Video {
+            audio_ssrc: 5,
+            video_ssrc: 6,
+            rtx_ssrc: 7,
+            shape: None,
+        });
+        assert_eq!(
+            off["d"],
+            json!({"audio_ssrc": 5, "video_ssrc": 0, "rtx_ssrc": 0, "streams": []})
+        );
+        assert_eq!(
+            json_of(Command::MediaSinkWants {
+                any: 100,
+                streams: vec![(6, 0), (8, 100)],
+            }),
+            json!({"op": 15, "d": {"any": 100, "6": 0, "8": 100}})
+        );
+    }
+
+    #[test]
+    fn the_video_of_others_is_understood() {
+        let video = |d: &str| match decode_text(&format!(r#"{{"op":12,"d":{d}}}"#))
+            .unwrap()
+            .message
+        {
+            Message::Video {
+                user_id,
+                audio_ssrc,
+                video_ssrc,
+            } => (user_id.0, audio_ssrc, video_ssrc),
+            other => panic!("{other:?}"),
+        };
+        // Two qualities of one picture: the better one that is on wins.
+        assert_eq!(
+            video(
+                r#"{"user_id":"9","audio_ssrc":1,"video_ssrc":2,"streams":[
+                {"ssrc":2,"rtx_ssrc":3,"rid":"50","quality":50,"active":true},
+                {"ssrc":4,"rtx_ssrc":5,"rid":"100","quality":100,"active":true},
+                {"ssrc":6,"rid":"100","quality":100,"active":false}]}"#
+            ),
+            (9, 1, 4)
+        );
+        // Everything switched off.
+        assert_eq!(
+            video(
+                r#"{"user_id":"9","audio_ssrc":1,"video_ssrc":2,"streams":[
+                {"ssrc":2,"quality":100,"active":false}]}"#
+            ),
+            (9, 1, 0)
+        );
+        // The short form older servers use.
+        assert_eq!(
+            video(r#"{"user_id":"9","audio_ssrc":1,"video_ssrc":2}"#),
+            (9, 1, 2)
+        );
+        assert_eq!(
+            video(r#"{"user_id":"9","audio_ssrc":1,"video_ssrc":0,"streams":[]}"#),
+            (9, 1, 0)
+        );
+        assert!(decode_text(r#"{"op":12,"d":{"video_ssrc":2}}"#).is_err());
     }
 }

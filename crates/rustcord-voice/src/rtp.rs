@@ -13,6 +13,8 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 pub const HEADER_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const NONCE_SUFFIX_LEN: usize = 4;
+/// The playout delay extension (id 5) with a delay of zero, padded to a word.
+const PLAYOUT_DELAY: [u8; 4] = [0x51, 0x00, 0x00, 0x00];
 
 /// Samples per 20 ms frame at 48 kHz; also the RTP timestamp step.
 pub const FRAME_SAMPLES: u32 = 960;
@@ -120,15 +122,64 @@ impl Transport {
         ssrc: u32,
         frame: &[u8],
     ) -> Vec<u8> {
-        let mut packet = Vec::with_capacity(HEADER_LEN + frame.len() + TAG_LEN + NONCE_SUFFIX_LEN);
-        packet.extend_from_slice(&[0x80, payload_type & 0x7f]);
-        packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(&timestamp.to_be_bytes());
-        packet.extend_from_slice(&ssrc.to_be_bytes());
+        let mut clear = Vec::with_capacity(HEADER_LEN);
+        clear.extend_from_slice(&[0x80, payload_type & 0x7f]);
+        clear.extend_from_slice(&sequence.to_be_bytes());
+        clear.extend_from_slice(&timestamp.to_be_bytes());
+        clear.extend_from_slice(&ssrc.to_be_bytes());
+        self.seal_parts(clear, frame.to_vec())
+    }
 
+    /// Builds an encrypted video packet. Discord wants the playout delay
+    /// header extension on every one of them; `marker` goes on the last
+    /// packet of a frame.
+    pub fn seal_video(
+        &mut self,
+        payload_type: u8,
+        marker: bool,
+        sequence: u16,
+        timestamp: u32,
+        ssrc: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut clear = Vec::with_capacity(HEADER_LEN + 4);
+        clear.extend_from_slice(&[0x90, (payload_type & 0x7f) | (u8::from(marker) << 7)]);
+        clear.extend_from_slice(&sequence.to_be_bytes());
+        clear.extend_from_slice(&timestamp.to_be_bytes());
+        clear.extend_from_slice(&ssrc.to_be_bytes());
+        // One-byte extensions, one 32-bit word of them.
+        clear.extend_from_slice(&[0xbe, 0xde, 0x00, 0x01]);
+        let mut body = Vec::with_capacity(PLAYOUT_DELAY.len() + payload.len());
+        body.extend_from_slice(&PLAYOUT_DELAY);
+        body.extend_from_slice(payload);
+        self.seal_parts(clear, body)
+    }
+
+    /// Builds an encrypted RTCP sender report, which tells the server how
+    /// the stream's clock relates to wall time and how much was sent.
+    pub fn seal_sender_report(
+        &mut self,
+        ssrc: u32,
+        ntp: u64,
+        rtp_timestamp: u32,
+        packets: u32,
+        bytes: u32,
+    ) -> Vec<u8> {
+        let mut clear = vec![0x80, 200, 0x00, 0x06];
+        clear.extend_from_slice(&ssrc.to_be_bytes());
+        let mut body = Vec::with_capacity(20);
+        body.extend_from_slice(&ntp.to_be_bytes());
+        body.extend_from_slice(&rtp_timestamp.to_be_bytes());
+        body.extend_from_slice(&packets.to_be_bytes());
+        body.extend_from_slice(&bytes.to_be_bytes());
+        self.seal_parts(clear, body)
+    }
+
+    /// Encrypts `body` with `clear` as the authenticated, readable part.
+    fn seal_parts(&mut self, clear: Vec<u8>, mut body: Vec<u8>) -> Vec<u8> {
+        let mut packet = clear;
         self.counter = self.counter.wrapping_add(1);
         let suffix = self.counter.to_be_bytes();
-        let mut body = frame.to_vec();
         let tag = match &self.cipher {
             Cipher::Aes(cipher) => {
                 let mut nonce = [0u8; 12];
@@ -147,6 +198,7 @@ impl Transport {
         }
         // Encryption only fails for inputs far larger than a datagram.
         .unwrap_or_else(|_| vec![0; TAG_LEN]);
+        packet.reserve(body.len() + TAG_LEN + NONCE_SUFFIX_LEN);
         packet.extend_from_slice(&body);
         packet.extend_from_slice(&tag);
         packet.extend_from_slice(&suffix);
@@ -194,6 +246,15 @@ impl Transport {
             return Err(RtpError::Short);
         }
         body.drain(..header.extension_len);
+        if packet[0] & 0x20 != 0 {
+            // Padding: the last byte says how many bytes to cut, itself
+            // included.
+            let padding = usize::from(body.last().copied().unwrap_or(0));
+            if padding == 0 || padding > body.len() {
+                return Err(RtpError::Short);
+            }
+            body.truncate(body.len() - padding);
+        }
         Ok((header, body))
     }
 }
@@ -291,5 +352,47 @@ mod tests {
         assert!(is_rtcp(&[0x81, 201, 0, 0]));
         assert!(!is_rtcp(&[0x80, 120, 0, 0]));
         assert!(!is_rtcp(&[0x80, 0x80 | 120, 0, 0]));
+    }
+
+    #[test]
+    fn video_packets_carry_the_marker_and_lose_their_extension_on_arrival() {
+        for mode in ["aead_aes256_gcm_rtpsize", "aead_xchacha20_poly1305_rtpsize"] {
+            let mut sender = Transport::new(mode, &[7; 32]).unwrap();
+            let receiver = Transport::new(mode, &[7; 32]).unwrap();
+            let packet = sender.seal_video(101, true, 9, 90_000, 77, b"nal unit");
+            assert_eq!(packet[0], 0x90);
+            assert_eq!(&packet[12..16], [0xbe, 0xde, 0, 1]);
+            let (header, payload) = receiver.open(&packet).unwrap();
+            assert!(header.marker);
+            assert_eq!(
+                (header.payload_type, header.sequence, header.ssrc),
+                (101, 9, 77)
+            );
+            assert_eq!(payload, b"nal unit");
+            let packet = sender.seal_video(101, false, 10, 90_000, 77, b"x");
+            assert!(!receiver.open(&packet).unwrap().0.marker);
+        }
+    }
+
+    #[test]
+    fn padding_is_cut_off() {
+        let mut sender = Transport::new("aead_aes256_gcm_rtpsize", &[7; 32]).unwrap();
+        let receiver = Transport::new("aead_aes256_gcm_rtpsize", &[7; 32]).unwrap();
+        let mut clear = vec![0xa0, 101];
+        clear.extend_from_slice(&[0, 1, 0, 0, 0, 2, 0, 0, 0, 3]);
+        let packet = sender.seal_parts(clear.clone(), vec![1, 2, 3, 0, 0, 3]);
+        assert_eq!(receiver.open(&packet).unwrap().1, [1, 2, 3]);
+        // A padding length that makes no sense is refused.
+        let packet = sender.seal_parts(clear, vec![1, 2, 9]);
+        assert_eq!(receiver.open(&packet), Err(RtpError::Short));
+    }
+
+    #[test]
+    fn sender_reports_look_like_rtcp() {
+        let mut sender = Transport::new("aead_aes256_gcm_rtpsize", &[7; 32]).unwrap();
+        let report = sender.seal_sender_report(77, 1 << 40, 90_000, 10, 1000);
+        assert!(is_rtcp(&report));
+        assert_eq!(&report[..8], [0x80, 200, 0, 6, 0, 0, 0, 77]);
+        assert_eq!(report.len(), 8 + 20 + 16 + 4);
     }
 }

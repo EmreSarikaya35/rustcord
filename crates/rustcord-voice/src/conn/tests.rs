@@ -11,6 +11,7 @@ use crate::codec::SAMPLE_RATE;
 const KEY: [u8; 32] = [7; 32];
 const MODE: &str = "aead_xchacha20_poly1305_rtpsize";
 const OWN_SSRC: u32 = 77;
+const OWN_VIDEO_SSRC: u32 = 78;
 const WAIT: Duration = Duration::from_secs(5);
 
 fn tone() -> Vec<i16> {
@@ -90,6 +91,8 @@ fn a_failed_device_falls_back_on_its_own_side_only() {
         deafened: false,
         threshold_db: -45.0,
         output_volume: 1.0,
+        listen_only: false,
+        want_video: false,
     };
     let mut fallback = Fallback::default();
     assert_eq!(
@@ -145,6 +148,8 @@ impl Server {
             deafened: false,
             threshold_db: -45.0,
             output_volume: 1.0,
+            listen_only: false,
+            want_video: false,
         }
     }
 
@@ -176,7 +181,8 @@ impl Server {
         let port = self.udp.local_addr().unwrap().port();
         send_json(
             &mut socket,
-            json!({"op": 2, "seq": 1, "d": {"ssrc": OWN_SSRC, "ip": "127.0.0.1", "port": port, "modes": [MODE, "unknown"]}}),
+            json!({"op": 2, "seq": 1, "d": {"ssrc": OWN_SSRC, "ip": "127.0.0.1", "port": port, "modes": [MODE, "unknown"],
+                "streams": [{"type": "video", "rid": "100", "ssrc": OWN_VIDEO_SSRC, "rtx_ssrc": OWN_VIDEO_SSRC + 1, "active": false, "quality": 100}]}}),
         )
         .await;
 
@@ -533,4 +539,232 @@ async fn deafening_keeps_received_audio_out_of_the_mixer() {
     let mut heard = vec![0i16; FRAME_LEN * 4];
     client.mixer.lock().unwrap().mix(&mut heard);
     assert!(heard.iter().all(|sample| *sample == 0));
+}
+
+/// A picture with a bright block that moves with `step`.
+fn test_picture(width: usize, height: usize, step: usize) -> Vec<u8> {
+    let mut bgra = vec![255u8; width * height * 4];
+    for (index, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (index % width, index / width);
+        let inside = (x + step * 16) % width < width / 3 && y < height / 2;
+        pixel[..3].copy_from_slice(if inside {
+            &[30, 60, 230]
+        } else {
+            &[40, 40, 40]
+        });
+    }
+    bgra
+}
+
+/// Sends pictures as the video of `ssrc` until the client reports one.
+async fn stream_video_until_seen(
+    server: &Server,
+    client_addr: std::net::SocketAddr,
+    events: &mut UnboundedReceiver<VoiceEvent>,
+    ssrc: u32,
+) -> VoiceEvent {
+    let mut encoder = VideoEncoder::new(320, 240, 30.0, 500_000, Content::Camera).unwrap();
+    let mut transport = Transport::new(MODE, &KEY).unwrap();
+    let mut sequence = 0u16;
+    for step in 0..60usize {
+        let frame = encoder.encode(&test_picture(320, 240, step)).unwrap();
+        let payloads = h264::packetize(&frame);
+        let last = payloads.len() - 1;
+        for (index, payload) in payloads.iter().enumerate() {
+            sequence = sequence.wrapping_add(1);
+            let packet = transport.seal_video(
+                H264_PAYLOAD_TYPE,
+                index == last,
+                sequence,
+                step as u32 * 3000,
+                ssrc,
+                payload,
+            );
+            server.udp.send_to(&packet, client_addr).await.unwrap();
+        }
+        let seen = timeout(Duration::from_millis(40), async {
+            loop {
+                match events.recv().await {
+                    Some(event @ VoiceEvent::PictureReady { .. }) => return event,
+                    Some(_) => {}
+                    None => panic!("the call ended early"),
+                }
+            }
+        })
+        .await;
+        if let Ok(event) = seen {
+            return event;
+        }
+    }
+    panic!("no picture was reported");
+}
+
+#[tokio::test]
+async fn the_video_of_others_is_asked_for_decoded_and_dropped_when_it_ends() {
+    let server = Server::start().await;
+    let mut params = server.params();
+    params.want_video = true;
+    let mut client = join(params);
+    let (mut socket, client_addr) = server.handshake().await;
+    next_event(&mut client.events, |event| *event == VoiceEvent::Connected).await;
+    assert_eq!(next_op(&mut socket, 15).await["d"], json!({"any": 100}));
+
+    send_json(
+        &mut socket,
+        json!({"op": 12, "d": {"user_id": "40", "audio_ssrc": 499, "video_ssrc": 500, "streams": [
+            {"type": "video", "rid": "100", "ssrc": 500, "rtx_ssrc": 501, "active": true, "quality": 100}]}}),
+    )
+    .await;
+    assert_eq!(
+        next_op(&mut socket, 15).await["d"],
+        json!({"any": 100, "500": 100})
+    );
+    assert_eq!(
+        next_event(&mut client.events, |event| matches!(
+            event,
+            VoiceEvent::Video { .. }
+        ))
+        .await,
+        VoiceEvent::Video {
+            user_id: Id(40),
+            on: true
+        }
+    );
+
+    let seen = stream_video_until_seen(&server, client_addr, &mut client.events, 500).await;
+    assert_eq!(seen, VoiceEvent::PictureReady { user_id: Id(40) });
+    let picture = client.handle.pictures().take(Id(40)).unwrap();
+    assert_eq!((picture.width, picture.height), (320, 240));
+    // Bottom right is the dark ground of the test picture.
+    let pixel = &picture.bgra[(230 * 320 + 310) * 4..][..3];
+    assert!(pixel.iter().all(|value| *value < 90), "{pixel:?}");
+
+    send_json(
+        &mut socket,
+        json!({"op": 12, "d": {"user_id": "40", "audio_ssrc": 499, "video_ssrc": 0, "streams": []}}),
+    )
+    .await;
+    assert_eq!(
+        next_event(&mut client.events, |event| matches!(
+            event,
+            VoiceEvent::Video { .. }
+        ))
+        .await,
+        VoiceEvent::Video {
+            user_id: Id(40),
+            on: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn video_that_is_not_watched_is_switched_off_at_the_server() {
+    let server = Server::start().await;
+    let mut client = join(server.params());
+    let (mut socket, _) = server.handshake().await;
+    next_event(&mut client.events, |event| *event == VoiceEvent::Connected).await;
+    next_op(&mut socket, 15).await;
+    send_json(
+        &mut socket,
+        json!({"op": 12, "d": {"user_id": "40", "audio_ssrc": 499, "video_ssrc": 500}}),
+    )
+    .await;
+    assert_eq!(
+        next_op(&mut socket, 15).await["d"],
+        json!({"any": 100, "500": 0})
+    );
+    client.handle.set_video_wanted(true);
+    assert_eq!(
+        next_op(&mut socket, 15).await["d"],
+        json!({"any": 100, "500": 100})
+    );
+    // Whoever leaves takes their video along.
+    send_json(&mut socket, json!({"op": 13, "d": {"user_id": "40"}})).await;
+    assert_eq!(
+        next_event(&mut client.events, |event| matches!(
+            event,
+            VoiceEvent::Video { on: false, .. }
+        ))
+        .await,
+        VoiceEvent::Video {
+            user_id: Id(40),
+            on: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn own_video_is_announced_sent_and_withdrawn() {
+    let server = Server::start().await;
+    let mut client = join(server.params());
+    let (mut socket, _) = server.handshake().await;
+    next_event(&mut client.events, |event| *event == VoiceEvent::Connected).await;
+
+    let shape = VideoShape {
+        width: 320,
+        height: 240,
+        frames_per_second: 15,
+        bits_per_second: 400_000,
+    };
+    let input = client.handle.start_video(shape, Content::Screen).unwrap();
+    assert_eq!(input.size(), (320, 240));
+    let announced = next_op(&mut socket, 12).await;
+    assert_eq!(announced["d"]["audio_ssrc"], OWN_SSRC);
+    assert_eq!(announced["d"]["video_ssrc"], OWN_VIDEO_SSRC);
+    assert_eq!(announced["d"]["streams"][0]["active"], true);
+
+    let transport = Transport::new(MODE, &KEY).unwrap();
+    let mut depacketizer = Depacketizer::new();
+    let mut decoder = VideoDecoder::new().unwrap();
+    let mut buffer = [0u8; 2048];
+    let mut shown = 0;
+    let mut step = 0;
+    while shown < 3 {
+        assert!(input.push(test_picture(320, 240, step)));
+        step += 1;
+        assert!(step < 200, "no video arrived");
+        let Ok(received) = timeout(Duration::from_millis(50), server.udp.recv(&mut buffer)).await
+        else {
+            continue;
+        };
+        let len = received.unwrap();
+        if len == 8 || rtp::is_rtcp(&buffer[..len]) {
+            continue;
+        }
+        let (header, payload) = transport.open(&buffer[..len]).unwrap();
+        assert_eq!(
+            (header.payload_type, header.ssrc),
+            (H264_PAYLOAD_TYPE, OWN_VIDEO_SSRC)
+        );
+        if let Some(frame) =
+            depacketizer.push(header.sequence, header.timestamp, header.marker, &payload)
+            && let Ok(Some(picture)) = decoder.decode(&frame.data)
+        {
+            assert_eq!((picture.width, picture.height), (320, 240));
+            shown += 1;
+        }
+    }
+
+    drop(input);
+    let withdrawn = next_op(&mut socket, 12).await;
+    assert_eq!(withdrawn["d"]["video_ssrc"], 0);
+    assert_eq!(withdrawn["d"]["streams"], json!([]));
+}
+
+#[tokio::test]
+async fn a_watching_connection_sends_no_audio() {
+    let server = Server::start().await;
+    let mut params = server.params();
+    params.listen_only = true;
+    let mut client = join(params);
+    let (mut socket, _) = server.handshake().await;
+    next_event(&mut client.events, |event| *event == VoiceEvent::Connected).await;
+    for _ in 0..5 {
+        client.frames.send(tone()).unwrap();
+    }
+    learned(&mut socket).await;
+    let mut buffer = [0u8; 2048];
+    while let Ok(Ok(len)) = timeout(Duration::from_millis(50), server.udp.recv(&mut buffer)).await {
+        assert_eq!(len, 8, "only keepalives may be sent");
+    }
 }

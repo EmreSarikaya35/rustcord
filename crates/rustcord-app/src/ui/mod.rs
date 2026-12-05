@@ -1,6 +1,7 @@
 //! The application window: its state, and what happens when something is
 //! clicked, typed or received. Drawing lives in the submodules.
 
+mod call;
 mod chat;
 mod login;
 mod memo;
@@ -31,7 +32,7 @@ use rustcord_proto::model::{Channel, ChannelKind, Emoji, Message, Status};
 use rustcord_proto::rest::SearchPage;
 use rustcord_state::{Change, Store};
 
-use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome};
+use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome, VideoSource};
 use crate::config::{self, Endpoints, Settings};
 use crate::images::ImageCache;
 use crate::theme;
@@ -50,6 +51,8 @@ const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MainView {
     Chat,
+    /// The call the user is in: everyone's tile, cameras and screens.
+    Call,
     Friends(FriendsTab),
 }
 
@@ -208,6 +211,16 @@ pub(crate) enum Action {
     Call(Id),
     DismissCall(Id),
     LeaveVoice,
+    /// Shows the call the user is in.
+    OpenCall,
+    /// Opens the text chat that belongs to the call.
+    OpenCallChat,
+    ToggleCamera,
+    ToggleScreenShare,
+    WatchStream(Id),
+    StopStream(Id),
+    /// Shows one tile of the call large, or with `None` all the same size.
+    FocusTile(Option<VideoSource>),
     ToggleMute,
     ToggleDeafen,
     SettingsPage {
@@ -351,6 +364,8 @@ pub struct AppView {
     dm_model: memo::Memo<u64, Vec<sidebar::DmEntry>>,
     /// Set when the composer must be emptied at the next chance.
     pending_composer: Option<String>,
+    /// Whether the backend was told that others' cameras are looked at.
+    video_wanted: bool,
     /// How many hundreds of the member list are asked for.
     member_chunks: u32,
     /// What was being written in the channels left behind.
@@ -517,6 +532,7 @@ impl AppView {
             channel_model: memo::Memo::default(),
             dm_model: memo::Memo::default(),
             pending_composer: None,
+            video_wanted: false,
             drafts: HashMap::new(),
             voice: None,
             dismissed_calls: HashSet::new(),
@@ -909,9 +925,13 @@ impl AppView {
                 self.notice = Some(error.into());
             }
             BackendEvent::VoiceJoining(target) => self.on_voice_joining(target),
-            BackendEvent::Voice(event) => self.on_voice_event(event),
+            BackendEvent::Voice(event) => self.on_voice_event(event, cx),
             BackendEvent::AudioDevices(devices) => self.audio_devices = Some(devices),
+            BackendEvent::PictureReady(source) => self.on_picture(source, cx),
+            BackendEvent::Stream { user, state } => self.on_stream(user, state, cx),
+            BackendEvent::Capture { kind, on, error } => self.on_capture(kind, on, error, cx),
         }
+        self.sync_video_wanted(cx);
     }
 
     /// Rows for messages that are not part of the open channel's buffer,
@@ -1892,6 +1912,25 @@ impl AppView {
                 self.dismissed_calls.insert(channel);
             }
             Action::LeaveVoice => self.command(Command::LeaveVoice),
+            Action::OpenCall => {
+                if self.voice.is_some() {
+                    self.view = MainView::Call;
+                }
+            }
+            Action::OpenCallChat => {
+                if let Some(channel) = self.voice.as_ref().map(|voice| voice.target.channel) {
+                    self.select_channel(channel, cx);
+                }
+            }
+            Action::ToggleCamera => self.toggle_camera(),
+            Action::ToggleScreenShare => self.toggle_screen_share(),
+            Action::WatchStream(user) => self.command(Command::WatchStream(user)),
+            Action::StopStream(user) => self.command(Command::StopStream(user)),
+            Action::FocusTile(source) => {
+                if let Some(voice) = &mut self.voice {
+                    voice.focused = source;
+                }
+            }
             Action::ToggleMute => {
                 close_overlay = false;
                 self.toggle_mute();
@@ -1958,6 +1997,7 @@ impl AppView {
         if close_overlay {
             self.overlay = None;
         }
+        self.sync_video_wanted(cx);
         cx.notify();
     }
 
@@ -2215,6 +2255,7 @@ impl Render for AppView {
         }
         let main: AnyElement = match self.view {
             MainView::Chat => self.render_chat(window, cx),
+            MainView::Call => self.render_call(window, cx),
             MainView::Friends(tab) => self.render_friends(tab, cx),
         };
         div()

@@ -6,8 +6,10 @@
 //! changes. It does no I/O itself: every input returns the effects to carry
 //! out, which keeps the rules testable.
 
+use std::collections::HashMap;
+
 use rustcord_proto::Id;
-use rustcord_proto::gateway::{Event, Outgoing};
+use rustcord_proto::gateway::{Event, Outgoing, StreamKey};
 use rustcord_voice::{EndReason, VoiceParams};
 
 /// How often a lost voice session is joined again before giving up.
@@ -46,6 +48,31 @@ pub enum Effect {
     /// The voice server let go of the client without the gateway saying
     /// why yet. Call `on_wait_over` in a few seconds.
     Wait,
+    /// Open the connection of a shared screen: to watch it, or, when it is
+    /// the user's `own`, to send it.
+    StreamConnect {
+        key: StreamKey,
+        own: bool,
+        params: Box<VoiceParams>,
+    },
+    /// Close the connection of a shared screen, if it is open.
+    StreamHangup(StreamKey),
+    /// Tell the UI a shared screen is no longer watched or sent.
+    StreamEnded {
+        key: StreamKey,
+        /// Why, in Discord's words; empty when the user ended it.
+        reason: String,
+    },
+}
+
+/// A shared screen the client watches or sends.
+#[derive(Default)]
+struct Stream {
+    /// Stands in for the server id on the stream's connection.
+    rtc_server_id: Option<Id>,
+    /// Endpoint and token of the stream's server.
+    server: Option<(String, String)>,
+    connected: bool,
 }
 
 pub struct Coordinator {
@@ -65,6 +92,9 @@ pub struct Coordinator {
     own_leaves: u32,
     /// Set while waiting for the gateway to explain a removal.
     waiting: bool,
+    /// Whether the camera is on, which the others see in the voice state.
+    camera: bool,
+    streams: HashMap<StreamKey, Stream>,
     pub prefs: VoicePrefs,
 }
 
@@ -82,6 +112,8 @@ impl Coordinator {
             rejoins: 0,
             own_leaves: 0,
             waiting: false,
+            camera: false,
+            streams: HashMap::new(),
             prefs,
         }
     }
@@ -92,21 +124,183 @@ impl Coordinator {
             channel_id: target.map(|target| target.channel),
             self_mute: self.muted || self.deafened,
             self_deaf: self.deafened,
-            self_video: false,
+            self_video: self.camera && target.is_some(),
         })
     }
 
-    fn hangup(&mut self) -> Option<Effect> {
+    /// Closes the call's connection and everything that hangs on it.
+    fn hangup(&mut self) -> Vec<Effect> {
         self.session_id = None;
         self.server = None;
-        std::mem::take(&mut self.connected).then_some(Effect::Hangup)
+        let mut effects = self.end_streams("");
+        if std::mem::take(&mut self.connected) {
+            effects.push(Effect::Hangup);
+        }
+        effects
+    }
+
+    /// Shared screens live inside a call: without it they all end.
+    fn end_streams(&mut self, reason: &str) -> Vec<Effect> {
+        self.camera = false;
+        let mut keys: Vec<StreamKey> = self.streams.drain().map(|(key, _)| key).collect();
+        keys.sort_by_key(|key| key.user_id);
+        keys.into_iter()
+            .flat_map(|key| {
+                [
+                    Effect::StreamHangup(key),
+                    Effect::StreamEnded {
+                        key,
+                        reason: reason.to_owned(),
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    /// The logged-in user, once the gateway said who that is.
+    pub fn me(&self) -> Option<Id> {
+        self.me
+    }
+
+    /// The key of `user`'s shared screen in the call the client is in.
+    pub fn stream_key(&self, user: Id) -> Option<StreamKey> {
+        let target = self.target?;
+        Some(StreamKey {
+            guild_id: target.guild,
+            channel_id: target.channel,
+            user_id: user,
+        })
+    }
+
+    /// Turns the camera on or off. Only possible inside a call.
+    pub fn set_camera(&mut self, on: bool) -> Vec<Effect> {
+        let Some(target) = self.target else {
+            return Vec::new();
+        };
+        if self.camera == on {
+            return Vec::new();
+        }
+        self.camera = on;
+        vec![self.state_frame(Some(target), target.guild)]
+    }
+
+    /// Starts watching the screen `user` shares in the call the client is in.
+    pub fn watch(&mut self, user: Id) -> Vec<Effect> {
+        let Some(key) = self.stream_key(user).filter(|_| self.connected) else {
+            return Vec::new();
+        };
+        if Some(user) == self.me || self.streams.contains_key(&key) {
+            return Vec::new();
+        }
+        self.streams.insert(key, Stream::default());
+        vec![Effect::Send(Outgoing::StreamWatch {
+            stream_key: key.to_string(),
+        })]
+    }
+
+    /// Starts sharing the user's own screen in the call the client is in.
+    pub fn share(&mut self) -> Vec<Effect> {
+        let (Some(target), Some(me)) = (self.target.filter(|_| self.connected), self.me) else {
+            return Vec::new();
+        };
+        let Some(key) = self.stream_key(me) else {
+            return Vec::new();
+        };
+        if self.streams.contains_key(&key) {
+            return Vec::new();
+        }
+        self.streams.insert(key, Stream::default());
+        vec![
+            Effect::Send(Outgoing::StreamCreate {
+                guild_id: target.guild,
+                channel_id: target.channel,
+            }),
+            Effect::Send(Outgoing::StreamSetPaused {
+                stream_key: key.to_string(),
+                paused: false,
+            }),
+        ]
+    }
+
+    /// Stops watching, or sharing, the screen of `user`.
+    pub fn stop_stream(&mut self, user: Id) -> Vec<Effect> {
+        let Some(key) = self.stream_key(user) else {
+            return Vec::new();
+        };
+        if self.streams.remove(&key).is_none() {
+            return Vec::new();
+        }
+        vec![
+            Effect::Send(Outgoing::StreamDelete {
+                stream_key: key.to_string(),
+            }),
+            Effect::StreamHangup(key),
+            Effect::StreamEnded {
+                key,
+                reason: String::new(),
+            },
+        ]
+    }
+
+    /// The connection of a shared screen ended by itself.
+    pub fn on_stream_ended(&mut self, key: StreamKey, reason: &EndReason) -> Vec<Effect> {
+        if self.streams.remove(&key).is_none() {
+            return Vec::new();
+        }
+        let reason = match reason {
+            EndReason::Left => String::new(),
+            EndReason::Removed => "stream_ended".to_owned(),
+            EndReason::SessionLost => "connection lost".to_owned(),
+            EndReason::Failed(reason) => reason.clone(),
+        };
+        vec![
+            Effect::Send(Outgoing::StreamDelete {
+                stream_key: key.to_string(),
+            }),
+            Effect::StreamEnded { key, reason },
+        ]
+    }
+
+    fn try_connect_stream(&mut self, key: StreamKey) -> Option<Effect> {
+        let me = self.me?;
+        let session_id = self.session_id.clone()?;
+        let stream = self.streams.get_mut(&key)?;
+        if stream.connected {
+            return None;
+        }
+        let rtc_server_id = stream.rtc_server_id?;
+        let (endpoint, token) = stream.server.clone()?;
+        stream.connected = true;
+        let own = key.user_id == me;
+        Some(Effect::StreamConnect {
+            key,
+            own,
+            params: Box::new(VoiceParams {
+                endpoint,
+                server_id: rtc_server_id,
+                // The encryption group of a stream is named after the id
+                // before its server id.
+                channel_id: Id(rtc_server_id.0.saturating_sub(1)),
+                user_id: me,
+                session_id,
+                token: token.into(),
+                input_device: None,
+                output_device: self.prefs.output_device.clone(),
+                muted: true,
+                deafened: self.deafened,
+                threshold_db: self.prefs.threshold_db,
+                output_volume: self.prefs.output_volume,
+                listen_only: true,
+                want_video: !own,
+            }),
+        })
     }
 
     pub fn join(&mut self, target: Target) -> Vec<Effect> {
         if self.target == Some(target) {
             return Vec::new();
         }
-        let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
+        let mut effects = self.hangup();
         self.target = Some(target);
         self.rejoins = 0;
         self.own_leaves = 0;
@@ -121,7 +315,7 @@ impl Coordinator {
             return Vec::new();
         };
         self.waiting = false;
-        let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
+        let mut effects = self.hangup();
         effects.push(self.state_frame(None, target.guild));
         effects.push(Effect::Ended(EndReason::Left));
         effects
@@ -146,7 +340,7 @@ impl Coordinator {
                 let Some(target) = self.target else {
                     return Vec::new();
                 };
-                let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
+                let mut effects = self.hangup();
                 effects.push(self.state_frame(Some(target), target.guild));
                 effects
             }
@@ -173,7 +367,7 @@ impl Coordinator {
                     // another device, which takes the call over.
                     self.target = None;
                     self.waiting = false;
-                    let mut effects: Vec<Effect> = self.hangup().into_iter().collect();
+                    let mut effects = self.hangup();
                     effects.push(Effect::Ended(EndReason::Removed));
                     return effects;
                 };
@@ -203,7 +397,7 @@ impl Coordinator {
                     return Vec::new();
                 }
                 // Any open connection points at the old server.
-                let mut effects: Vec<Effect> = Vec::new();
+                let mut effects = self.end_streams("");
                 if std::mem::take(&mut self.connected) {
                     effects.push(Effect::Hangup);
                 }
@@ -213,6 +407,54 @@ impl Coordinator {
                     .map(|endpoint| (endpoint, server.token.clone()));
                 effects.extend(self.try_connect());
                 effects
+            }
+            Event::StreamCreate {
+                stream_key,
+                rtc_server_id,
+                ..
+            } => {
+                let Some(key) = StreamKey::parse(stream_key) else {
+                    return Vec::new();
+                };
+                let Some(stream) = self.streams.get_mut(&key) else {
+                    return Vec::new();
+                };
+                stream.rtc_server_id = Some(*rtc_server_id);
+                self.try_connect_stream(key).into_iter().collect()
+            }
+            Event::StreamServerUpdate(server) => {
+                let Some(key) = StreamKey::parse(&server.stream_key) else {
+                    return Vec::new();
+                };
+                let Some(stream) = self.streams.get_mut(&key) else {
+                    return Vec::new();
+                };
+                let mut effects = Vec::new();
+                if std::mem::take(&mut stream.connected) {
+                    // The stream moved to another server.
+                    effects.push(Effect::StreamHangup(key));
+                }
+                stream.server = server
+                    .endpoint
+                    .clone()
+                    .map(|endpoint| (endpoint, server.token.clone()));
+                effects.extend(self.try_connect_stream(key));
+                effects
+            }
+            Event::StreamDelete { stream_key, reason } => {
+                let Some(key) = StreamKey::parse(stream_key) else {
+                    return Vec::new();
+                };
+                if self.streams.remove(&key).is_none() {
+                    return Vec::new();
+                }
+                vec![
+                    Effect::StreamHangup(key),
+                    Effect::StreamEnded {
+                        key,
+                        reason: reason.clone(),
+                    },
+                ]
             }
             _ => Vec::new(),
         }
@@ -240,6 +482,8 @@ impl Coordinator {
             deafened: self.deafened,
             threshold_db: self.prefs.threshold_db,
             output_volume: self.prefs.output_volume,
+            listen_only: false,
+            want_video: false,
         })))
     }
 
@@ -251,6 +495,12 @@ impl Coordinator {
     /// The open voice connection ended by itself.
     pub fn on_ended(&mut self, reason: EndReason) -> Vec<Effect> {
         self.connected = false;
+        let mut effects = self.end_streams("");
+        effects.extend(self.after_ended(reason));
+        effects
+    }
+
+    fn after_ended(&mut self, reason: EndReason) -> Vec<Effect> {
         let Some(target) = self.target else {
             return Vec::new();
         };
@@ -647,5 +897,228 @@ mod tests {
         assert_eq!(sent(&effects[0]).0, None);
         assert!(matches!(effects[1], Effect::Ended(EndReason::Removed)));
         assert!(voice.on_wait_over().is_empty());
+    }
+
+    /// A coordinator inside a connected call in channel 10 of server 1.
+    fn in_call() -> Coordinator {
+        let mut voice = coordinator();
+        voice.join(GUILD);
+        voice.on_gateway(&state(7, Some(10), "gateway"));
+        voice.on_gateway(&server(Some(1), None, Some("voice.example")));
+        voice
+    }
+
+    fn key(user: u64) -> StreamKey {
+        StreamKey {
+            guild_id: Some(Id(1)),
+            channel_id: Id(10),
+            user_id: Id(user),
+        }
+    }
+
+    fn stream_created(user: u64) -> Event {
+        Event::StreamCreate {
+            stream_key: key(user).to_string(),
+            rtc_server_id: Id(900),
+            paused: false,
+        }
+    }
+
+    fn stream_server(user: u64, endpoint: &str) -> Event {
+        Event::StreamServerUpdate(rustcord_proto::gateway::StreamServer {
+            stream_key: key(user).to_string(),
+            token: "stream-secret".to_owned(),
+            endpoint: Some(endpoint.to_owned()),
+        })
+    }
+
+    #[test]
+    fn the_camera_shows_in_the_voice_state_and_only_inside_a_call() {
+        let mut voice = coordinator();
+        assert!(voice.set_camera(true).is_empty());
+        let mut voice = in_call();
+        let effects = voice.set_camera(true);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(Outgoing::UpdateVoiceState {
+                self_video: true,
+                channel_id: Some(Id(10)),
+                ..
+            })]
+        ));
+        assert!(voice.set_camera(true).is_empty());
+        // Muting keeps the camera on.
+        assert!(matches!(
+            voice.set_flags(true, false).as_slice(),
+            [Effect::Send(Outgoing::UpdateVoiceState {
+                self_video: true,
+                ..
+            })]
+        ));
+        // Leaving turns it off.
+        let effects = voice.leave();
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(Outgoing::UpdateVoiceState {
+                self_video: false,
+                channel_id: None,
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn watching_a_screen_asks_the_gateway_then_connects_to_its_server() {
+        let mut voice = in_call();
+        let effects = voice.watch(Id(6));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(Outgoing::StreamWatch { stream_key })] if stream_key == "guild:1:10:6"
+        ));
+        // Asking twice changes nothing.
+        assert!(voice.watch(Id(6)).is_empty());
+        assert!(voice.on_gateway(&stream_created(6)).is_empty());
+        let effects = voice.on_gateway(&stream_server(6, "stream.example:443"));
+        let [
+            Effect::StreamConnect {
+                key: got,
+                own,
+                params,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("expected a stream connection, got {effects:?}");
+        };
+        assert_eq!((*got, *own), (key(6), false));
+        assert_eq!(params.endpoint, "stream.example:443");
+        assert_eq!((params.server_id, params.channel_id), (Id(900), Id(899)));
+        assert_eq!(
+            (params.session_id.as_str(), params.token.as_str()),
+            ("gateway", "stream-secret")
+        );
+        assert!(params.listen_only && params.want_video);
+        assert_eq!(params.output_device.as_deref(), Some("Speakers"));
+    }
+
+    #[test]
+    fn streams_nobody_asked_for_are_ignored() {
+        let mut voice = in_call();
+        assert!(voice.on_gateway(&stream_created(6)).is_empty());
+        assert!(
+            voice
+                .on_gateway(&stream_server(6, "stream.example"))
+                .is_empty()
+        );
+        // Outside a call there is nothing to watch.
+        let mut voice = coordinator();
+        assert!(voice.watch(Id(6)).is_empty());
+        assert!(voice.share().is_empty());
+        // One does not watch oneself.
+        let mut voice = in_call();
+        assert!(voice.watch(Id(7)).is_empty());
+    }
+
+    #[test]
+    fn sharing_the_own_screen_creates_a_stream_that_only_sends() {
+        let mut voice = in_call();
+        let effects = voice.share();
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Effect::Send(Outgoing::StreamCreate {
+                    guild_id: Some(Id(1)),
+                    channel_id: Id(10)
+                }),
+                Effect::Send(Outgoing::StreamSetPaused { paused: false, .. })
+            ]
+        ));
+        assert!(voice.share().is_empty());
+        voice.on_gateway(&stream_server(7, "stream.example"));
+        let effects = voice.on_gateway(&stream_created(7));
+        let [
+            Effect::StreamConnect {
+                own: true, params, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("expected the own stream to connect, got {effects:?}");
+        };
+        assert!(params.listen_only && !params.want_video);
+
+        let effects = voice.stop_stream(Id(7));
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Effect::Send(Outgoing::StreamDelete { stream_key }),
+                Effect::StreamHangup(_),
+                Effect::StreamEnded { reason, .. }
+            ] if stream_key == "guild:1:10:7" && reason.is_empty()
+        ));
+        assert!(voice.stop_stream(Id(7)).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_ends_is_closed_and_reported_with_its_reason() {
+        let mut voice = in_call();
+        voice.watch(Id(6));
+        voice.on_gateway(&stream_created(6));
+        voice.on_gateway(&stream_server(6, "stream.example"));
+        let effects = voice.on_gateway(&Event::StreamDelete {
+            stream_key: key(6).to_string(),
+            reason: "stream_ended".to_owned(),
+        });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::StreamHangup(_), Effect::StreamEnded { reason, .. }] if reason == "stream_ended"
+        ));
+        // It can be watched again later.
+        assert_eq!(voice.watch(Id(6)).len(), 1);
+        // A connection that fails on its own tells the gateway to let go.
+        voice.on_gateway(&stream_created(6));
+        voice.on_gateway(&stream_server(6, "stream.example"));
+        let effects = voice.on_stream_ended(key(6), &EndReason::Failed("no route".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(Outgoing::StreamDelete { .. }), Effect::StreamEnded { reason, .. }] if reason == "no route"
+        ));
+    }
+
+    #[test]
+    fn leaving_the_call_ends_every_stream() {
+        let mut voice = in_call();
+        voice.watch(Id(6));
+        voice.share();
+        let effects = voice.leave();
+        let hung_up: Vec<Id> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::StreamHangup(key) => Some(key.user_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hung_up, [Id(6), Id(7)]);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Hangup))
+        );
+        // And so does losing the call's own connection.
+        let mut voice = in_call();
+        voice.watch(Id(6));
+        let effects = voice.on_ended(EndReason::Failed("gone".to_owned()));
+        assert!(matches!(effects[0], Effect::StreamHangup(_)));
+    }
+
+    #[test]
+    fn a_stream_that_moves_servers_is_reconnected() {
+        let mut voice = in_call();
+        voice.watch(Id(6));
+        voice.on_gateway(&stream_created(6));
+        voice.on_gateway(&stream_server(6, "one.example"));
+        let effects = voice.on_gateway(&stream_server(6, "two.example"));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::StreamHangup(_), Effect::StreamConnect { params, .. }] if params.endpoint == "two.example"
+        ));
     }
 }

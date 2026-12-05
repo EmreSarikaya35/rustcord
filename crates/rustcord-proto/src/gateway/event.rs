@@ -108,6 +108,20 @@ pub enum Event {
         member: Option<Box<Member>>,
     },
     VoiceServerUpdate(VoiceServer),
+    /// A shared screen can be connected to: the client's own, or one it
+    /// asked to watch.
+    StreamCreate {
+        stream_key: String,
+        /// Stands in for the server id on the stream's own connection.
+        rtc_server_id: Id,
+        paused: bool,
+    },
+    StreamServerUpdate(StreamServer),
+    /// A shared screen ended or could not be watched.
+    StreamDelete {
+        stream_key: String,
+        reason: String,
+    },
     CallCreate(Box<Call>),
     CallUpdate(Box<Call>),
     CallDelete {
@@ -139,6 +153,65 @@ pub struct ReactionEvent {
     pub channel_id: Id,
     pub message_id: Id,
     pub emoji: Emoji,
+}
+
+/// Names one person's shared screen in one voice channel or private call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StreamKey {
+    pub guild_id: Option<Id>,
+    pub channel_id: Id,
+    pub user_id: Id,
+}
+
+impl StreamKey {
+    /// `guild:<server>:<channel>:<user>` or `call:<channel>:<user>`.
+    pub fn parse(key: &str) -> Option<Self> {
+        let mut parts = key.split(':');
+        let kind = parts.next()?;
+        let mut number = || parts.next()?.parse().ok().map(Id);
+        let key = match kind {
+            "guild" => Self {
+                guild_id: Some(number()?),
+                channel_id: number()?,
+                user_id: number()?,
+            },
+            "call" => Self {
+                guild_id: None,
+                channel_id: number()?,
+                user_id: number()?,
+            },
+            _ => return None,
+        };
+        parts.next().is_none().then_some(key)
+    }
+}
+
+impl std::fmt::Display for StreamKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.guild_id {
+            Some(guild) => write!(f, "guild:{guild}:{}:{}", self.channel_id, self.user_id),
+            None => write!(f, "call:{}:{}", self.channel_id, self.user_id),
+        }
+    }
+}
+
+/// Connection details for the server of a shared screen.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct StreamServer {
+    pub stream_key: String,
+    pub token: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for StreamServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamServer")
+            .field("stream_key", &self.stream_key)
+            .field("token", &"<redacted>")
+            .field("endpoint", &self.endpoint)
+            .finish()
+    }
 }
 
 /// Connection details for a voice server, sent after joining a channel.
@@ -561,6 +634,20 @@ impl Event {
                 }
             }
             "VOICE_SERVER_UPDATE" => Event::VoiceServerUpdate(parse(d)?),
+            "STREAM_CREATE" => Event::StreamCreate {
+                stream_key: d.get("stream_key")?.as_str()?.to_owned(),
+                rtc_server_id: id(&d, "rtc_server_id")?,
+                paused: d.get("paused").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "STREAM_SERVER_UPDATE" => Event::StreamServerUpdate(parse(d)?),
+            "STREAM_DELETE" => Event::StreamDelete {
+                stream_key: d.get("stream_key")?.as_str()?.to_owned(),
+                reason: d
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
             "CALL_CREATE" => Event::CallCreate(parse(d)?),
             "CALL_UPDATE" => Event::CallUpdate(parse(d)?),
             "CALL_DELETE" => Event::CallDelete {

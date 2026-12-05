@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 
-use davey::{DaveSession, MediaType, ProposalsOperationType};
+use davey::{Codec, DaveSession, MediaType, ProposalsOperationType};
 
 use crate::codec::SILENCE;
 use crate::payload::Command;
@@ -239,6 +239,35 @@ impl Dave {
         if frame == SILENCE {
             return (Some(frame.to_vec()), Vec::new());
         }
+        self.decrypt_media(user_id, MediaType::AUDIO, frame)
+    }
+
+    /// Encrypts one outgoing H.264 frame, under the same rule as audio:
+    /// `None` means it must not be sent.
+    pub fn encrypt_video(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
+        if self.version == 0 {
+            return Some(frame.to_vec());
+        }
+        match &mut self.session {
+            Some(session) if session.is_ready() => session
+                .encrypt(MediaType::VIDEO, Codec::H264, frame)
+                .ok()
+                .map(|frame| frame.into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Decrypts a whole video frame received from `user_id`.
+    pub fn decrypt_video(&mut self, user_id: u64, frame: &[u8]) -> (Option<Vec<u8>>, Vec<Command>) {
+        self.decrypt_media(user_id, MediaType::VIDEO, frame)
+    }
+
+    fn decrypt_media(
+        &mut self,
+        user_id: u64,
+        media: MediaType,
+        frame: &[u8],
+    ) -> (Option<Vec<u8>>, Vec<Command>) {
         let clear = (Some(frame.to_vec()), Vec::new());
         let Some(session) = &mut self.session else {
             // No keys were ever set up. In an encrypted call that frame is
@@ -256,7 +285,7 @@ impl Dave {
         } else if !session.is_ready() {
             return (None, Vec::new());
         }
-        match session.decrypt(user_id, MediaType::AUDIO, frame) {
+        match session.decrypt(user_id, media, frame) {
             Ok(frame) => {
                 self.failures = 0;
                 (Some(frame), Vec::new())
@@ -370,5 +399,22 @@ mod tests {
         dave.on_session_description(1);
         dave.on_external_sender(&[1, 2, 3]);
         assert!(dave.on_proposals(false, &[1, 2, 3]).is_empty());
+    }
+
+    #[test]
+    fn video_follows_the_same_rule_as_audio() {
+        let frame = [0, 0, 0, 1, 0x65, 1, 2, 3];
+        let mut clear = Dave::new(1, 2);
+        clear.on_session_description(0);
+        assert_eq!(clear.encrypt_video(&frame).as_deref(), Some(&frame[..]));
+        assert_eq!(
+            clear.decrypt_video(9, &frame).0.as_deref(),
+            Some(&frame[..])
+        );
+
+        let mut waiting = Dave::new(1, 2);
+        waiting.on_session_description(1);
+        assert_eq!(waiting.encrypt_video(&frame), None);
+        assert_eq!(waiting.decrypt_video(9, &frame).0, None);
     }
 }

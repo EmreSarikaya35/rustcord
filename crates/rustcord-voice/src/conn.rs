@@ -8,6 +8,7 @@
 use crate::secret::Secret;
 use std::collections::HashMap;
 use std::future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,8 +25,14 @@ use crate::device::{AudioIo, AudioStatus, Side};
 use crate::discovery;
 use crate::e2ee::{self, Dave};
 use crate::mixer::Mixer;
-use crate::payload::{self, Command, Frame, MODES, Message, OPUS_PAYLOAD_TYPE, Received};
+use crate::payload::{
+    self, Command, Frame, H264_PAYLOAD_TYPE, MODES, Message, OPUS_PAYLOAD_TYPE, Received,
+    VideoShape,
+};
 use crate::rtp::{self, FRAME_SAMPLES, Transport};
+use crate::video::codec::{VideoDecoder, VideoEncoder};
+use crate::video::h264::{self, Depacketizer};
+use crate::video::{Content, Pictures, VideoError};
 
 /// How loud the microphone must be to count as speech, by default.
 pub const DEFAULT_THRESHOLD_DB: f32 = -45.0;
@@ -43,6 +50,10 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const KEEPALIVE: Duration = Duration::from_secs(5);
 /// Attempts to get the signaling socket back before the call is given up.
 const MAX_ATTEMPTS: u32 = 5;
+/// Decoded-frame backlog per video stream before frames are dropped.
+const VIDEO_QUEUE: usize = 30;
+/// The client's own video offers a fresh start this often.
+const KEYFRAME_EVERY: Duration = Duration::from_secs(3);
 
 /// What is needed to join a call. `session_id` comes from the client's own
 /// voice state, `endpoint` and `token` from the voice server update.
@@ -61,6 +72,11 @@ pub struct VoiceParams {
     pub deafened: bool,
     pub threshold_db: f32,
     pub output_volume: f32,
+    /// Nothing is captured or sent: the connection only watches, as with
+    /// someone else's screen share.
+    pub listen_only: bool,
+    /// Whether the others' video is wanted from the start.
+    pub want_video: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +107,16 @@ pub enum VoiceEvent {
         user_id: Id,
         speaking: bool,
     },
+    /// Someone's video started or stopped. In a call it is their camera, on
+    /// a stream connection the shared screen.
+    Video {
+        user_id: Id,
+        on: bool,
+    },
+    /// A new picture of `user_id` waits in [`VoiceHandle::pictures`].
+    PictureReady {
+        user_id: Id,
+    },
     /// The round trip to the voice server.
     Latency(Duration),
     /// The signaling socket dropped and is being restored.
@@ -108,12 +134,45 @@ enum Control {
         input: Option<String>,
         output: Option<String>,
     },
+    WantVideo(bool),
+    /// The client's own video starts with this shape, or stops.
+    Video(Option<VideoShape>),
+    /// One encoded frame of the client's own video.
+    VideoFrame(Vec<u8>),
     Stop,
 }
 
 /// Steers a running call. Dropping it leaves the call.
 pub struct VoiceHandle {
     control: UnboundedSender<Control>,
+    pictures: Pictures,
+    /// Set when a viewer needs a frame that stands on its own.
+    keyframe_wanted: Arc<AtomicBool>,
+}
+
+/// Where the pictures of the client's own camera or screen go. Dropping it
+/// ends the video.
+pub struct VideoInput {
+    frames: std::sync::mpsc::SyncSender<Vec<u8>>,
+    width: usize,
+    height: usize,
+}
+
+impl VideoInput {
+    /// The size every picture must have.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Hands over one picture, four bytes per pixel in blue, green, red,
+    /// alpha order. A picture that comes while the last one is still being
+    /// encoded is dropped; `false` means the video has ended.
+    pub fn push(&self, bgra: Vec<u8>) -> bool {
+        !matches!(
+            self.frames.try_send(bgra),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_))
+        )
+    }
 }
 
 impl VoiceHandle {
@@ -136,6 +195,74 @@ impl VoiceHandle {
     /// Switches to other sound devices; `None` is the system default.
     pub fn set_devices(&self, input: Option<String>, output: Option<String>) {
         let _ = self.control.send(Control::Devices { input, output });
+    }
+
+    /// Where received pictures wait, see [`VoiceEvent::PictureReady`].
+    pub fn pictures(&self) -> Pictures {
+        self.pictures.clone()
+    }
+
+    /// Asks the server to send, or to stop sending, the others' video.
+    pub fn set_video_wanted(&self, wanted: bool) {
+        let _ = self.control.send(Control::WantVideo(wanted));
+    }
+
+    /// Starts sending video of the given shape. Pictures pushed into the
+    /// result are encoded on a thread of their own.
+    pub fn start_video(
+        &self,
+        shape: VideoShape,
+        content: Content,
+    ) -> Result<VideoInput, VideoError> {
+        let (width, height) = (shape.width as usize, shape.height as usize);
+        let mut encoder = VideoEncoder::new(
+            width,
+            height,
+            shape.frames_per_second as f32,
+            shape.bits_per_second,
+            content,
+        )?;
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let control = self.control.clone();
+        let keyframe_wanted = self.keyframe_wanted.clone();
+        keyframe_wanted.store(false, Ordering::Relaxed);
+        let _ = control.send(Control::Video(Some(shape)));
+        let spawned = std::thread::Builder::new()
+            .name("rustcord-video-out".to_owned())
+            .spawn(move || {
+                let mut last_keyframe = Instant::now();
+                while let Ok(picture) = incoming.recv() {
+                    // Viewers who lost a packet cannot ask again reliably,
+                    // so a fresh start is offered at a steady pace too.
+                    if keyframe_wanted.swap(false, Ordering::Relaxed)
+                        || last_keyframe.elapsed() >= KEYFRAME_EVERY
+                    {
+                        encoder.request_keyframe();
+                        last_keyframe = Instant::now();
+                    }
+                    match encoder.encode(&picture) {
+                        Ok(frame) if frame.is_empty() => {}
+                        Ok(frame) => {
+                            if control.send(Control::VideoFrame(frame)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = control.send(Control::Video(None));
+            });
+        if spawned.is_err() {
+            let _ = self.control.send(Control::Video(None));
+            return Err(VideoError::Codec(
+                "could not start the video thread".to_owned(),
+            ));
+        }
+        Ok(VideoInput {
+            frames,
+            width,
+            height,
+        })
     }
 
     pub fn disconnect(&self) {
@@ -174,6 +301,13 @@ fn start(
     external: Option<ExternalAudio>,
 ) -> VoiceHandle {
     let (control, controls) = mpsc::unbounded_channel();
+    let pictures = Pictures::default();
+    let keyframe_wanted = Arc::new(AtomicBool::new(false));
+    let handle = VoiceHandle {
+        control,
+        pictures: pictures.clone(),
+        keyframe_wanted: keyframe_wanted.clone(),
+    };
     tokio::spawn(async move {
         let (frames_tx, own_frames) = mpsc::unbounded_channel();
         let (problems_tx, problems) = mpsc::unbounded_channel();
@@ -184,6 +318,7 @@ fn start(
         if let Ok(mut mixer) = mixer.lock() {
             mixer.set_volume(params.output_volume);
         }
+        let want_video = params.want_video;
         let Ok(encoder) = Encoder::new() else {
             let _ = events.send(VoiceEvent::Ended(EndReason::Failed(
                 "the audio codec did not start".to_owned(),
@@ -212,6 +347,13 @@ fn start(
             use_devices,
             last_audio_restart: None,
             fallback: Fallback::default(),
+            pictures,
+            keyframe_wanted,
+            video_users: HashMap::new(),
+            video_in: HashMap::new(),
+            own_video: None,
+            want_video,
+            sending: None,
         };
         let mut io = Io {
             frames,
@@ -220,7 +362,7 @@ fn start(
         };
         call.run(&mut io).await;
     });
-    VoiceHandle { control }
+    handle
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -364,6 +506,61 @@ struct Call {
     use_devices: bool,
     last_audio_restart: Option<Instant>,
     fallback: Fallback,
+    pictures: Pictures,
+    keyframe_wanted: Arc<AtomicBool>,
+    /// Who sends video under which stream id.
+    video_users: HashMap<u32, Id>,
+    video_in: HashMap<u32, VideoInbound>,
+    /// The stream ids the server gave this client's video and its
+    /// retransmissions.
+    own_video: Option<(u32, u32)>,
+    want_video: bool,
+    sending: Option<VideoOut>,
+}
+
+/// The receiving side of one video stream. Decoding runs on a thread of
+/// its own; it ends when this is dropped.
+struct VideoInbound {
+    depacketizer: Depacketizer,
+    frames: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
+impl VideoInbound {
+    fn start(user: Id, pictures: Pictures, events: UnboundedSender<VoiceEvent>) -> Option<Self> {
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<Vec<u8>>(VIDEO_QUEUE);
+        let mut decoder = VideoDecoder::new().ok()?;
+        std::thread::Builder::new()
+            .name("rustcord-video-in".to_owned())
+            .spawn(move || {
+                while let Ok(frame) = incoming.recv() {
+                    // A frame the decoder rejects is skipped; the picture
+                    // repairs itself with the next keyframe.
+                    if let Ok(Some(picture)) = decoder.decode(&frame)
+                        && pictures.put(user, picture)
+                        && events
+                            .send(VoiceEvent::PictureReady { user_id: user })
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            depacketizer: Depacketizer::new(),
+            frames,
+        })
+    }
+}
+
+/// The sending side of the client's own video.
+struct VideoOut {
+    shape: VideoShape,
+    started: Instant,
+    sequence: u16,
+    last_timestamp: u32,
+    packets: u32,
+    bytes: u32,
 }
 
 /// Which chosen devices failed during this call and are replaced by the
@@ -420,8 +617,9 @@ impl Call {
         let frames = self.frames_tx.clone();
         let problems = self.problems_tx.clone();
         let (input, output) = self.fallback.devices(&self.params);
+        let capture = !self.params.listen_only;
         let opened = tokio::task::spawn_blocking(move || {
-            AudioIo::start(mixer, frames, problems, input, output)
+            AudioIo::start(mixer, frames, problems, input, output, capture)
         })
         .await;
         if let Ok(audio) = opened {
@@ -578,6 +776,7 @@ impl Call {
                         packet[..4].copy_from_slice(&keepalive_count.to_le_bytes());
                         let _ = media.udp.send(&packet).await;
                     }
+                    self.send_report().await;
                     Ok(())
                 }
                 Some(problem) = io.problems.recv() => {
@@ -590,8 +789,8 @@ impl Call {
                         Err(End::Stop)
                     }
                     Some(control) => {
-                        self.on_control(control).await;
-                        Ok(())
+                        let commands = self.on_control(control).await;
+                        self.send_all(&mut socket, commands).await
                     }
                 },
             };
@@ -621,8 +820,26 @@ impl Call {
         }
     }
 
-    async fn on_control(&mut self, control: Control) {
+    async fn on_control(&mut self, control: Control) -> Vec<Command> {
         match control {
+            Control::WantVideo(wanted) => {
+                if self.want_video != wanted {
+                    self.want_video = wanted;
+                    return self.wants();
+                }
+            }
+            Control::Video(shape) => {
+                self.sending = shape.map(|shape| VideoOut {
+                    shape,
+                    started: Instant::now(),
+                    sequence: 0,
+                    last_timestamp: 0,
+                    packets: 0,
+                    bytes: 0,
+                });
+                return self.announce_video();
+            }
+            Control::VideoFrame(frame) => self.send_video(&frame).await,
             Control::Mute(muted) => self.muted = muted,
             Control::Deafen(deafened) => {
                 self.deafened = deafened;
@@ -644,6 +861,93 @@ impl Call {
             }
             Control::Stop => {}
         }
+        Vec::new()
+    }
+
+    /// Tells the server which of the others' video to send. Audio is
+    /// always wanted; each video stream is switched on or off by its id.
+    fn wants(&self) -> Vec<Command> {
+        if self.media.is_none() {
+            return Vec::new();
+        }
+        let quality = if self.want_video { 100 } else { 0 };
+        let mut streams: Vec<(u32, u8)> = self
+            .video_users
+            .keys()
+            .map(|ssrc| (*ssrc, quality))
+            .collect();
+        streams.sort_unstable();
+        vec![Command::MediaSinkWants { any: 100, streams }]
+    }
+
+    /// Tells the server about the client's own video, on or off.
+    fn announce_video(&self) -> Vec<Command> {
+        let (Some(media), Some((video_ssrc, rtx_ssrc))) = (&self.media, self.own_video) else {
+            return Vec::new();
+        };
+        vec![Command::Video {
+            audio_ssrc: media.ssrc,
+            video_ssrc,
+            rtx_ssrc,
+            shape: self.sending.as_ref().map(|out| out.shape),
+        }]
+    }
+
+    /// Sends one encoded frame of the client's own video.
+    async fn send_video(&mut self, frame: &[u8]) {
+        let (Some(media), Some((ssrc, _)), Some(out)) =
+            (&mut self.media, self.own_video, &mut self.sending)
+        else {
+            return;
+        };
+        // Like audio: what cannot be encrypted yet is not sent at all. The
+        // viewers then need a frame that stands on its own.
+        let Some(frame) = self.dave.encrypt_video(frame) else {
+            self.keyframe_wanted.store(true, Ordering::Relaxed);
+            return;
+        };
+        let timestamp = (out.started.elapsed().as_micros() * 9 / 100) as u32;
+        out.last_timestamp = timestamp;
+        let payloads = h264::packetize(&frame);
+        let last = payloads.len().saturating_sub(1);
+        for (index, payload) in payloads.iter().enumerate() {
+            out.sequence = out.sequence.wrapping_add(1);
+            let packet = media.transport.seal_video(
+                H264_PAYLOAD_TYPE,
+                index == last,
+                out.sequence,
+                timestamp,
+                ssrc,
+                payload,
+            );
+            out.packets = out.packets.wrapping_add(1);
+            out.bytes = out.bytes.wrapping_add(payload.len() as u32);
+            let _ = media.udp.send(&packet).await;
+        }
+    }
+
+    /// The periodic sender report for the client's own video.
+    async fn send_report(&mut self) {
+        let (Some(media), Some((ssrc, _)), Some(out)) =
+            (&mut self.media, self.own_video, &self.sending)
+        else {
+            return;
+        };
+        if out.packets == 0 {
+            return;
+        }
+        // Seconds since 1900 in the upper half, the fraction in the lower.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let ntp = ((now.as_secs() + 2_208_988_800) << 32)
+            | ((u64::from(now.subsec_nanos()) << 32) / 1_000_000_000);
+        let timestamp = (out.started.elapsed().as_micros() * 9 / 100) as u32;
+        let report =
+            media
+                .transport
+                .seal_sender_report(ssrc, ntp, timestamp, out.packets, out.bytes);
+        let _ = media.udp.send(&report).await;
     }
 
     /// A sound device went away, often because it was unplugged: use the
@@ -693,7 +997,9 @@ impl Call {
                 ip,
                 port,
                 modes,
+                video,
             } => {
+                self.own_video = video;
                 let Some(mode) = MODES
                     .iter()
                     .find(|mode| modes.iter().any(|offered| offered == *mode))
@@ -728,7 +1034,42 @@ impl Call {
                     ssrc,
                 });
                 self.emit(VoiceEvent::Connected);
-                self.dave.on_session_description(dave_version)
+                let mut commands = self.dave.on_session_description(dave_version);
+                commands.extend(self.wants());
+                if self.sending.is_some() {
+                    commands.extend(self.announce_video());
+                }
+                commands
+            }
+            Message::Video {
+                user_id,
+                audio_ssrc,
+                video_ssrc,
+            } => {
+                if audio_ssrc != 0 {
+                    self.users.insert(audio_ssrc, user_id);
+                }
+                let previous = self
+                    .video_users
+                    .iter()
+                    .find(|(_, user)| **user == user_id)
+                    .map(|(ssrc, _)| *ssrc);
+                let now = (video_ssrc != 0).then_some(video_ssrc);
+                if previous != now {
+                    if let Some(previous) = previous {
+                        self.video_users.remove(&previous);
+                        self.video_in.remove(&previous);
+                    }
+                    if let Some(now) = now {
+                        self.video_users.insert(now, user_id);
+                    }
+                    self.pictures.take(user_id);
+                    self.emit(VoiceEvent::Video {
+                        user_id,
+                        on: now.is_some(),
+                    });
+                }
+                self.wants()
             }
             Message::Resumed => {
                 self.emit(VoiceEvent::Connected);
@@ -819,6 +1160,17 @@ impl Call {
                 mixer.remove(ssrc);
             }
         }
+        let had_video = self.video_users.values().any(|owner| *owner == user);
+        self.video_users.retain(|_, owner| *owner != user);
+        self.video_in
+            .retain(|ssrc, _| self.video_users.contains_key(ssrc));
+        if had_video {
+            self.pictures.take(user);
+            self.emit(VoiceEvent::Video {
+                user_id: user,
+                on: false,
+            });
+        }
     }
 
     fn expire_speaking(&mut self) {
@@ -840,7 +1192,7 @@ impl Call {
         let Ok(frame) = <&[i16; FRAME_LEN]>::try_from(frame) else {
             return Ok(());
         };
-        if self.media.is_none() {
+        if self.media.is_none() || self.params.listen_only {
             return Ok(());
         }
         for out in self.outbound.on_frame(frame, self.muted, self.threshold_db) {
@@ -885,12 +1237,24 @@ impl Call {
         let Some(media) = &self.media else {
             return Vec::new();
         };
-        if packet.len() < rtp::HEADER_LEN || rtp::is_rtcp(packet) {
+        if packet.len() < rtp::HEADER_LEN {
+            return Vec::new();
+        }
+        if rtp::is_rtcp(packet) {
+            // Payload-specific feedback 1 and 4 are a viewer asking, through
+            // the server, for a frame that stands on its own. Both the kind
+            // and the request are readable without decrypting.
+            if packet[1] == 206 && matches!(packet[0] & 0x1f, 1 | 4) {
+                self.keyframe_wanted.store(true, Ordering::Relaxed);
+            }
             return Vec::new();
         }
         let Ok((header, body)) = media.transport.open(packet) else {
             return Vec::new();
         };
+        if header.payload_type == H264_PAYLOAD_TYPE {
+            return self.on_video_packet(&header, &body);
+        }
         if header.payload_type != OPUS_PAYLOAD_TYPE {
             return Vec::new();
         }
@@ -950,6 +1314,49 @@ impl Call {
                     speaking: true,
                 });
             }
+        }
+        commands
+    }
+}
+
+impl Call {
+    /// One decrypted packet of someone's video.
+    fn on_video_packet(&mut self, header: &rtp::Header, payload: &[u8]) -> Vec<Command> {
+        if !self.want_video {
+            return Vec::new();
+        }
+        let Some(user) = self.video_users.get(&header.ssrc).copied() else {
+            return Vec::new();
+        };
+        let inbound = match self.video_in.entry(header.ssrc) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let Some(inbound) =
+                    VideoInbound::start(user, self.pictures.clone(), self.events.clone())
+                else {
+                    return Vec::new();
+                };
+                entry.insert(inbound)
+            }
+        };
+        let Some(assembled) =
+            inbound
+                .depacketizer
+                .push(header.sequence, header.timestamp, header.marker, payload)
+        else {
+            return Vec::new();
+        };
+        let (frame, commands) = self.dave.decrypt_video(user.0, &assembled.data);
+        match frame {
+            Some(frame) => {
+                if inbound.frames.try_send(frame).is_err() {
+                    // The decoder cannot keep up. Frames build on each
+                    // other, so after dropping one the next keyframe is
+                    // the place to pick up again.
+                    inbound.depacketizer = Depacketizer::new();
+                }
+            }
+            None => inbound.depacketizer = Depacketizer::new(),
         }
         commands
     }

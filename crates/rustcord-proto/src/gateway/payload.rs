@@ -128,6 +128,23 @@ pub enum Outgoing {
     RequestCallConnect {
         channel_id: Id,
     },
+    /// Starts sharing the screen in the voice channel the client is in.
+    StreamCreate {
+        guild_id: Option<Id>,
+        channel_id: Id,
+    },
+    /// Starts watching someone's shared screen.
+    StreamWatch {
+        stream_key: String,
+    },
+    /// Stops watching a shared screen, or ends the client's own.
+    StreamDelete {
+        stream_key: String,
+    },
+    StreamSetPaused {
+        stream_key: String,
+        paused: bool,
+    },
 }
 
 impl Outgoing {
@@ -193,6 +210,30 @@ impl Outgoing {
                 }),
             ),
             Self::RequestCallConnect { channel_id } => (13, json!({"channel_id": channel_id})),
+            Self::StreamCreate {
+                guild_id,
+                channel_id,
+            } => (
+                18,
+                match guild_id {
+                    Some(guild_id) => json!({
+                        "type": "guild",
+                        "guild_id": guild_id,
+                        "channel_id": channel_id,
+                        "preferred_region": null,
+                    }),
+                    None => json!({
+                        "type": "call",
+                        "channel_id": channel_id,
+                        "preferred_region": null,
+                    }),
+                },
+            ),
+            Self::StreamWatch { stream_key } => (20, json!({"stream_key": stream_key})),
+            Self::StreamDelete { stream_key } => (19, json!({"stream_key": stream_key})),
+            Self::StreamSetPaused { stream_key, paused } => {
+                (22, json!({"stream_key": stream_key, "paused": paused}))
+            }
         };
         // Built by hand so that `op` always comes first, which keeps frames
         // easy to read in logs and stable in tests.

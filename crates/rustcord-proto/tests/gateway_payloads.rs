@@ -1,6 +1,6 @@
 use rustcord_proto::Id;
 use rustcord_proto::client::ClientProperties;
-use rustcord_proto::gateway::{Event, Identify, Incoming, Opcode, Outgoing};
+use rustcord_proto::gateway::{Event, Identify, Incoming, Opcode, Outgoing, StreamKey};
 use serde_json::{Value, json};
 
 fn identify() -> Identify {
@@ -491,4 +491,80 @@ fn voice_server_debug_hides_token() {
         json!({"guild_id": "1", "token": "voice-secret", "endpoint": "x.discord.media:443"}),
     );
     assert!(!format!("{event:?}").contains("voice-secret"));
+}
+
+#[test]
+fn stream_frames_and_events() {
+    let frame = |outgoing: Outgoing| -> serde_json::Value {
+        serde_json::from_str(&outgoing.to_json()).unwrap()
+    };
+    assert_eq!(
+        frame(Outgoing::StreamCreate {
+            guild_id: Some(Id(1)),
+            channel_id: Id(2)
+        }),
+        serde_json::json!({"op": 18, "d": {"type": "guild", "guild_id": "1", "channel_id": "2", "preferred_region": null}})
+    );
+    assert_eq!(
+        frame(Outgoing::StreamCreate {
+            guild_id: None,
+            channel_id: Id(2)
+        }),
+        serde_json::json!({"op": 18, "d": {"type": "call", "channel_id": "2", "preferred_region": null}})
+    );
+    assert_eq!(
+        frame(Outgoing::StreamWatch {
+            stream_key: "guild:1:2:3".into()
+        }),
+        serde_json::json!({"op": 20, "d": {"stream_key": "guild:1:2:3"}})
+    );
+    assert_eq!(
+        frame(Outgoing::StreamDelete {
+            stream_key: "call:2:3".into()
+        }),
+        serde_json::json!({"op": 19, "d": {"stream_key": "call:2:3"}})
+    );
+
+    let key = StreamKey::parse("guild:1:2:3").unwrap();
+    assert_eq!(
+        (key.guild_id, key.channel_id, key.user_id),
+        (Some(Id(1)), Id(2), Id(3))
+    );
+    assert_eq!(key.to_string(), "guild:1:2:3");
+    let key = StreamKey::parse("call:2:3").unwrap();
+    assert_eq!((key.guild_id, key.to_string().as_str()), (None, "call:2:3"));
+    for bad in ["", "guild:1:2", "call:2:3:4", "lobby:1:2", "guild:a:2:3"] {
+        assert_eq!(StreamKey::parse(bad), None, "{bad}");
+    }
+
+    let created = Event::from_dispatch(
+        "STREAM_CREATE",
+        serde_json::json!({"stream_key": "guild:1:2:3", "rtc_server_id": "99", "region": "x", "viewer_ids": [], "paused": false}),
+    );
+    assert_eq!(
+        created,
+        Event::StreamCreate {
+            stream_key: "guild:1:2:3".into(),
+            rtc_server_id: Id(99),
+            paused: false
+        }
+    );
+    let server = Event::from_dispatch(
+        "STREAM_SERVER_UPDATE",
+        serde_json::json!({"stream_key": "guild:1:2:3", "endpoint": "x.discord.media:443", "token": "stream-secret"}),
+    );
+    assert!(!format!("{server:?}").contains("stream-secret"));
+    assert!(
+        matches!(server, Event::StreamServerUpdate(server) if server.endpoint.as_deref() == Some("x.discord.media:443"))
+    );
+    assert_eq!(
+        Event::from_dispatch(
+            "STREAM_DELETE",
+            serde_json::json!({"stream_key": "guild:1:2:3", "reason": "stream_ended"})
+        ),
+        Event::StreamDelete {
+            stream_key: "guild:1:2:3".into(),
+            reason: "stream_ended".into()
+        }
+    );
 }

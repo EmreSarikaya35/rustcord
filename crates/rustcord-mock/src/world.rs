@@ -363,7 +363,8 @@ impl World {
         json!({
             "guilds": [
                 {"id": "100", "voice_states": [
-                    {"user_id": "5", "channel_id": "121", "session_id": "v5", "self_mute": false, "self_deaf": false},
+                    {"user_id": "5", "channel_id": "121", "session_id": "v5", "self_mute": false, "self_deaf": false,
+                        "self_video": true},
                     {"user_id": "6", "channel_id": "121", "session_id": "v6", "self_mute": true, "self_deaf": false,
                         "self_stream": true}
                 ]},

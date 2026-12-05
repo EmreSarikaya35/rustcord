@@ -829,6 +829,9 @@ impl Store {
                 vec![Change::GuildsChanged, Change::ChannelsChanged(guild)]
             }
             Event::VoiceServerUpdate(_)
+            | Event::StreamCreate { .. }
+            | Event::StreamServerUpdate(_)
+            | Event::StreamDelete { .. }
             | Event::Resumed
             | Event::Unknown { .. }
             | Event::Malformed { .. } => Vec::new(),

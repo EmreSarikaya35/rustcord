@@ -10,6 +10,14 @@ repository.workspace = true
 name = "rustcord"
 path = "src/main.rs"
 
+[features]
+default = ["camera", "screen-share"]
+# Sending the camera. Leave out with `--no-default-features` if the camera
+# library does not build on a system; everything else keeps working.
+camera = ["dep:nokhwa"]
+# Sending the screen.
+screen-share = ["dep:xcap"]
+
 [dependencies]
 rustcord-proto = { path = "../rustcord-proto" }
 rustcord-state = { path = "../rustcord-state" }
@@ -26,3 +34,5 @@ dirs = "6"
 keyring = "4.2"
 notify-rust = "4.19"
 iana-time-zone = "0.1"
+nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
+xcap = { version = "0.9.11", optional = true }

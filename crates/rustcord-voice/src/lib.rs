@@ -14,7 +14,12 @@ pub mod mixer;
 pub mod payload;
 pub mod rtp;
 pub mod secret;
+pub mod video;
 
-pub use conn::{EndReason, VoiceEvent, VoiceHandle, VoiceParams, connect, connect_with_audio};
+pub use conn::{
+    EndReason, VideoInput, VoiceEvent, VoiceHandle, VoiceParams, connect, connect_with_audio,
+};
 pub use device::{AudioStatus, Devices, devices};
+pub use payload::VideoShape;
 pub use secret::Secret;
+pub use video::{Content, Picture, Pictures};
