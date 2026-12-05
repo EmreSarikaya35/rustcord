@@ -66,7 +66,7 @@ pub fn bg_sidebar() -> Rgba {
     pick([0xfbfbfb, 0x323339, 0x1a1a1e, 0x000000])
 }
 pub fn bg_chat() -> Rgba {
-    pick([0xffffff, 0x393a41, 0x222327, 0x101013])
+    pick([0xffffff, 0x393a41, 0x222327, 0x000000])
 }
 pub fn bg_hover() -> Rgba {
     pick([0xefeff0, 0x3e3f45, 0x29292d, 0x121213])
@@ -75,7 +75,7 @@ pub fn bg_selected() -> Rgba {
     pick([0xe3e3e5, 0x46474d, 0x333338, 0x242426])
 }
 pub fn bg_code() -> Rgba {
-    pick([0xf8f9fe, 0x3b3d4f, 0x262837, 0x161725])
+    pick([0xf8f9fe, 0x3b3d4f, 0x262837, 0x070813])
 }
 pub fn text() -> Rgba {
     pick([0x2e2e34, 0xf3f3f4, 0xefeff1, 0xd4d5d8])
@@ -93,7 +93,7 @@ pub fn link() -> Rgba {
     pick([0x006dd4, 0x76aff6, 0x4d96ee, 0x2781e7])
 }
 pub fn mention_bg() -> Rgba {
-    pick([0xd7dafc, 0x40446b, 0x2f3358, 0x212449])
+    pick([0xd7dafc, 0x40446b, 0x2f3358, 0x15183a])
 }
 pub fn mention_text() -> Rgba {
     pick([0x2e3c88, 0xcdd7ff, 0xa9bbff, 0x8ca0fd])
@@ -112,20 +112,20 @@ pub fn bg_floating() -> Rgba {
     pick([0xffffff, 0x393a41, 0x242429, 0x0a0a0c])
 }
 pub fn bg_input() -> Rgba {
-    pick([0xebeced, 0x393a41, 0x393a41, 0x131416])
+    pick([0xebeced, 0x393a41, 0x393a41, 0x101013])
 }
 pub fn bg_mentioned() -> Rgba {
-    pick([0xe4e6fd, 0x3e415d, 0x2b2e47, 0x1c1e37])
+    pick([0xe4e6fd, 0x3e415d, 0x2b2e47, 0x0e1027])
 }
 /// The thin lines between the parts of the window.
 pub fn divider() -> Rgba {
-    pick([0xe2e2e4, 0x44454c, 0x303135, 0x2b2b2f])
+    pick([0xe2e2e4, 0x44454c, 0x303135, 0x1e1e20])
 }
 pub fn bg_user_panel() -> Rgba {
     pick([0xf3f3f4, 0x2c2d32, 0x121214, 0x000000])
 }
 pub fn bg_message_hover() -> Rgba {
-    pick([0xf9f9f9, 0x3f4047, 0x292a2e, 0x18181b])
+    pick([0xf9f9f9, 0x3f4047, 0x292a2e, 0x09090a])
 }
 pub fn warning() -> Rgba {
     pick([0xbb7300, 0xfdb833, 0xfdb833, 0xfdb833])
