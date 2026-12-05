@@ -10,6 +10,7 @@ pub mod gateway;
 pub mod id;
 pub mod markdown;
 pub mod model;
+pub mod remote_auth;
 pub mod rest;
 
 pub use error::ProtoError;

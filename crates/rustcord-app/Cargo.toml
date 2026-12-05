@@ -38,6 +38,7 @@ notify-rust = "4.19"
 iana-time-zone = "0.1"
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 xcap = { version = "0.9.11", optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = "0.13.2"

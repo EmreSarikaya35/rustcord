@@ -37,6 +37,8 @@ struct App {
     events: broadcast::Sender<(String, Value)>,
     voice: voice::VoiceServer,
     port: u16,
+    /// The public key of the last QR code login, to seal its token to.
+    remote_key: Arc<Mutex<Option<String>>>,
 }
 
 impl App {
@@ -68,6 +70,7 @@ async fn main() {
             .await
             .expect("UDP port is free"),
         port,
+        remote_key: Arc::default(),
     };
 
     let api = Router::new()
@@ -132,6 +135,7 @@ async fn main() {
         .route("/users/{user}/profile", get(profile))
         .route("/users/@me/guilds/{guild}", delete(leave_guild))
         .route("/users/@me/relationships", post(add_friend))
+        .route("/users/@me/remote-auth/login", post(remote_auth_login))
         .route(
             "/users/@me/relationships/{user}",
             put(no_content).delete(no_content),
@@ -140,6 +144,7 @@ async fn main() {
     let router = Router::new()
         .route("/", any(gateway))
         .route("/voice/", any(voice_gateway))
+        .route("/remote-auth/", any(remote_auth_gateway))
         .route("/stream/", any(stream_gateway))
         .nest("/api/v9", api)
         .route("/cdn/{*path}", get(cdn))
@@ -468,6 +473,96 @@ async fn ack(State(app): State<App>, Path((channel, message)): Path<(String, Str
 
 async fn typing() -> StatusCode {
     StatusCode::NO_CONTENT
+}
+
+/// Seals bytes to the public key a QR code login sent.
+fn seal(public_key: &str, plain: &[u8]) -> Option<String> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use rsa::pkcs8::DecodePublicKey;
+    let der = STANDARD.decode(public_key).ok()?;
+    let key = rsa::PublicKey::from_public_key_der(&der).ok()?;
+    let sealed = key.oaep_encrypt::<rsa::sha2::Sha256>(plain).ok()?;
+    Some(STANDARD.encode(sealed))
+}
+
+async fn remote_auth_gateway(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| remote_auth_session(app, socket))
+}
+
+/// The QR code login, with a phone that scans after fifteen seconds and
+/// approves six seconds later.
+async fn remote_auth_session(app: App, mut socket: WebSocket) {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use rsa::sha2::{Digest, Sha256};
+    let say = |frame: Value| Message::text(frame.to_string());
+    let hello = json!({"op": "hello", "timeout_ms": 120_000, "heartbeat_interval": 41_250});
+    if socket.send(say(hello)).await.is_err() {
+        return;
+    }
+    let nonce = b"mock nonce 0123456789";
+    let mut key = String::new();
+    // When the phone's next step is due, and which one it is.
+    let mut phone: Option<(tokio::time::Instant, u8)> = None;
+    loop {
+        let due = phone.map(|(at, _)| at);
+        tokio::select! {
+            () = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
+                let step = phone.map_or(0, |(_, step)| step);
+                let frame = if step == 0 {
+                    phone = Some((tokio::time::Instant::now() + std::time::Duration::from_secs(6), 1));
+                    let Some(user) = seal(&key, b"1:0:0:Meyus") else { return };
+                    json!({"op": "pending_ticket", "encrypted_user_payload": user})
+                } else {
+                    phone = None;
+                    *app.remote_key.lock().expect("not poisoned") = Some(key.clone());
+                    json!({"op": "pending_login", "ticket": "mock-ticket"})
+                };
+                if socket.send(say(frame)).await.is_err() {
+                    return;
+                }
+            }
+            frame = socket.next() => {
+                let Some(Ok(Message::Text(text))) = frame else { return };
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                let reply = match frame["op"].as_str() {
+                    Some("heartbeat") => json!({"op": "heartbeat_ack"}),
+                    Some("init") => {
+                        key = frame["encoded_public_key"].as_str().unwrap_or_default().to_owned();
+                        let Some(sealed) = seal(&key, nonce) else { return };
+                        json!({"op": "nonce_proof", "encrypted_nonce": sealed})
+                    }
+                    Some("nonce_proof") => {
+                        if frame["nonce"].as_str() != Some(&URL_SAFE_NO_PAD.encode(nonce)) {
+                            return;
+                        }
+                        let Ok(der) = STANDARD.decode(&key) else { return };
+                        phone = Some((tokio::time::Instant::now() + std::time::Duration::from_secs(15), 0));
+                        json!({"op": "pending_remote_init",
+                            "fingerprint": URL_SAFE_NO_PAD.encode(Sha256::digest(&der))})
+                    }
+                    _ => continue,
+                };
+                if socket.send(say(reply)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn remote_auth_login(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let key = app.remote_key.lock().expect("not poisoned").clone();
+    match (
+        body["ticket"].as_str(),
+        key.and_then(|key| seal(&key, TOKEN.as_bytes())),
+    ) {
+        (Some("mock-ticket"), Some(sealed)) => {
+            Json(json!({"encrypted_token": sealed})).into_response()
+        }
+        _ => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 /// Any name is accepted but "nobody", which Discord would not find.

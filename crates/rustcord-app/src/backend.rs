@@ -17,11 +17,12 @@ use rustcord_proto::gateway::conn::{
 };
 use rustcord_proto::gateway::{Identify, Outgoing, StreamKey};
 use rustcord_proto::model::{Channel, Emoji, Message};
+use rustcord_proto::remote_auth;
 use rustcord_proto::rest::{self, Client, CreateMessage, Login, RestError, SearchPage, Upload};
 use rustcord_voice::{Content, Devices, Picture, VoiceEvent, VoiceHandle, VoiceParams};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::capture::{self, Capture};
 use crate::config::{Endpoints, Settings};
@@ -456,7 +457,7 @@ fn login_outcome(result: Result<Login, RestError>) -> LoginOutcome {
             LoginOutcome::Failed(t("Wrong email, password or code.").into())
         }
         Err(RestError::CaptchaRequired) => LoginOutcome::Failed(
-            t("Discord asks for a captcha here. Log in with a token instead.").into(),
+            t("Discord asks for a captcha here. Log in with the QR code instead.").into(),
         ),
         Err(error) => LoginOutcome::Failed(describe(error)),
     }
@@ -492,6 +493,25 @@ pub fn login_code(
         let _ = sender.send(login_outcome(result));
     });
     receiver
+}
+
+/// Starts a login by QR code. Its steps arrive on the receiver; aborting
+/// the handle abandons it.
+pub fn qr_login(
+    endpoints: &Endpoints,
+    settings: &Settings,
+) -> (
+    mpsc::Receiver<remote_auth::Update>,
+    tokio::task::AbortHandle,
+) {
+    let (sender, receiver) = mpsc::channel(8);
+    let config = remote_auth::Config {
+        gateway_url: endpoints.remote_auth.clone(),
+        api_url: endpoints.api.clone(),
+        properties: properties(settings),
+    };
+    let task = runtime().spawn(remote_auth::run(config, sender));
+    (receiver, task.abort_handle())
 }
 
 pub fn start(

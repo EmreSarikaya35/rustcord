@@ -200,6 +200,35 @@ pub async fn login_totp(
     login_request(base_url, properties, "/auth/mfa/totp", body).await
 }
 
+/// Trades the ticket of a QR code login for the token, which comes back
+/// encrypted to the key the code was made from.
+pub async fn remote_auth_login(
+    base_url: &str,
+    properties: &ClientProperties,
+    ticket: &str,
+) -> Result<String, RestError> {
+    let http = http_client(properties, base_headers(properties))?;
+    let url = format!(
+        "{}/users/@me/remote-auth/login",
+        base_url.trim_end_matches('/')
+    );
+    let response = http
+        .post(url)
+        .json(&json!({"ticket": ticket}))
+        .send()
+        .await?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if let Some(sealed) = body.get("encrypted_token").and_then(Value::as_str) {
+        return Ok(sealed.to_owned());
+    }
+    Err(if body.get("captcha_key").is_some() {
+        RestError::CaptchaRequired
+    } else {
+        RestError::Http(status.as_u16())
+    })
+}
+
 /// Percent-encodes one path segment.
 fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

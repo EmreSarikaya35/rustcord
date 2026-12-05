@@ -128,6 +128,39 @@ pub(crate) enum LoginMode {
     Token,
 }
 
+/// Where the login by QR code stands.
+#[derive(Clone)]
+pub(crate) enum QrState {
+    Loading,
+    /// The code to scan: its width in modules and which of them are dark.
+    Code(Rc<(usize, Vec<bool>)>),
+    /// Scanned by this user, who has yet to approve on the phone.
+    Scanned(SharedString),
+    Failed(SharedString),
+}
+
+struct QrTask {
+    abort: tokio::task::AbortHandle,
+    _reader: gpui_kit::Task<()>,
+}
+
+impl Drop for QrTask {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+/// The modules of the QR code for a text.
+fn qr_modules(text: &str) -> Option<(usize, Vec<bool>)> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let dark = code
+        .to_colors()
+        .into_iter()
+        .map(|color| color == qrcode::Color::Dark)
+        .collect();
+    Some((code.width(), dark))
+}
+
 pub(crate) struct LoginForm {
     mode: LoginMode,
     email: Entity<InputState>,
@@ -138,6 +171,10 @@ pub(crate) struct LoginForm {
     ticket: Option<String>,
     busy: bool,
     error: Option<SharedString>,
+    /// The login by QR code that runs next to the form.
+    pub(crate) qr: QrState,
+    /// Abandons the QR code login when dropped or replaced.
+    qr_task: Option<QrTask>,
 }
 
 /// Something drawn above everything else until dismissed.
@@ -683,6 +720,8 @@ impl AppView {
             ticket: None,
             busy: false,
             error: None,
+            qr: QrState::Loading,
+            qr_task: None,
         };
         let composer = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
@@ -889,10 +928,12 @@ impl AppView {
             });
         match token {
             Some(token) => view.start_session(token, false, cx),
-            None => view
-                .login
-                .email
-                .update(cx, |input, cx| input.focus(window, cx)),
+            None => {
+                view.login
+                    .email
+                    .update(cx, |input, cx| input.focus(window, cx));
+                view.start_qr_login(cx);
+            }
         }
         view
     }
@@ -902,6 +943,58 @@ impl AppView {
     }
 
     // ----- Logging in and out -----
+
+    /// Shows a fresh QR code to log in with and follows what the phone does.
+    pub(crate) fn start_qr_login(&mut self, cx: &mut Context<Self>) {
+        use rustcord_proto::remote_auth::Update;
+        let (mut updates, abort) = backend::qr_login(&self.endpoints, &self.settings);
+        self.login.qr = QrState::Loading;
+        let reader = cx.spawn(async move |this, cx| {
+            while let Some(update) = updates.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    match update {
+                        Update::Code(url) => match qr_modules(&url) {
+                            Some(modules) => this.login.qr = QrState::Code(Rc::new(modules)),
+                            None => {
+                                this.login.qr =
+                                    QrState::Failed(t("The QR code could not be drawn.").into());
+                            }
+                        },
+                        Update::Scanned(user) => {
+                            this.login.qr = QrState::Scanned(user.username.into());
+                        }
+                        Update::Token(token) => {
+                            this.login.error = None;
+                            this.start_session(token, true, cx);
+                        }
+                        // A code is good for one try: show the next one.
+                        Update::Cancelled | Update::Expired => this.start_qr_login(cx),
+                        Update::CaptchaRequired => {
+                            this.login.qr = QrState::Failed(
+                                t("Discord asked for a captcha. Try again in a little while.")
+                                    .into(),
+                            );
+                        }
+                        Update::Failed(error) => {
+                            crate::log::line(&format!("qr login failed: {error}"));
+                            this.login.qr = QrState::Failed(
+                                t("The QR code login is not available right now.").into(),
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.login.qr_task = Some(QrTask {
+            abort,
+            _reader: reader,
+        });
+        cx.notify();
+    }
 
     fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.login.busy {
@@ -996,6 +1089,7 @@ impl AppView {
                     );
                 }
                 self.backend = Some(backend);
+                self.login.qr_task = None;
                 self.gate = MicGate::default();
                 self.sync_gate();
                 self.status = Some(ConnStatus::Connecting);
@@ -1069,6 +1163,7 @@ impl AppView {
         self.login.error = error;
         self.login.ticket = None;
         self.images.clear();
+        self.start_qr_login(cx);
         cx.notify();
     }
 

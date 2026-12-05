@@ -5,9 +5,47 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, div, px};
 
 use super::widgets::button;
-use super::{AppView, LoginMode};
-use crate::i18n::t;
+use super::{AppView, LoginMode, QrState};
+use crate::i18n::{fill, t};
 use crate::theme;
+
+const QR_SIZE: f32 = 176.0;
+
+/// A QR code on white, as scanners expect it, drawn as runs of dark modules.
+fn qr_picture(width: usize, dark: &[bool]) -> gpui_kit::Div {
+    let quiet = 8.0;
+    let module = ((QR_SIZE - 2.0 * quiet) / width.max(1) as f32)
+        .floor()
+        .max(1.0);
+    let mut rows = div().flex().flex_col();
+    for row in dark.chunks(width.max(1)) {
+        let mut line = div().h(px(module)).flex();
+        let mut start = 0;
+        while start < row.len() {
+            let color = row[start];
+            let run = row[start..]
+                .iter()
+                .take_while(|cell| **cell == color)
+                .count();
+            let cell = div().w(px(module * run as f32)).h_full();
+            line = line.child(if color {
+                cell.bg(gpui_kit::black())
+            } else {
+                cell
+            });
+            start += run;
+        }
+        rows = rows.child(line);
+    }
+    div()
+        .size(px(QR_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(gpui_kit::white())
+        .child(rows)
+}
 
 impl AppView {
     pub(super) fn render_login(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -27,8 +65,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .bg(theme::bg_chat())
             .child(
                 div()
                     .text_2xl()
@@ -122,6 +158,74 @@ impl AppView {
                 })),
         );
 
+        // Next to the form, as in Discord: the code to scan with the phone.
+        let qr = div()
+            .w(px(240.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(match &self.login.qr {
+                QrState::Code(modules) => qr_picture(modules.0, &modules.1).into_any_element(),
+                QrState::Loading | QrState::Scanned(_) | QrState::Failed(_) => div()
+                    .size(px(QR_SIZE))
+                    .rounded_lg()
+                    .bg(theme::bg_tile())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_3xl()
+                    .text_color(theme::text_muted())
+                    .child(match &self.login.qr {
+                        QrState::Scanned(_) => "✓",
+                        QrState::Failed(_) => "!",
+                        _ => "…",
+                    })
+                    .into_any_element(),
+            })
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_bright())
+                    .text_center()
+                    .child(match &self.login.qr {
+                        QrState::Scanned(_) => t("Check your phone!"),
+                        _ => t("Log in with QR Code"),
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(theme::text_muted())
+                    .child(match &self.login.qr {
+                        QrState::Scanned(name) => fill(
+                            t("Confirm the login as {name} in the Discord app."),
+                            &[("name", name)],
+                        ),
+                        QrState::Failed(error) => error.to_string(),
+                        _ => t("Scan this with the Discord mobile app to log in instantly.")
+                            .to_owned(),
+                    }),
+            )
+            .when(
+                matches!(self.login.qr, QrState::Scanned(_) | QrState::Failed(_)),
+                |column| {
+                    column.child(
+                        div()
+                            .id("qr-again")
+                            .text_sm()
+                            .text_color(theme::link())
+                            .cursor_pointer()
+                            .child(t("Show a new code"))
+                            .on_click(cx.listener(|this, _, _, cx| this.start_qr_login(cx))),
+                    )
+                },
+            );
+
         div()
             .size_full()
             .flex()
@@ -129,7 +233,18 @@ impl AppView {
             .justify_center()
             .bg(theme::bg_darkest())
             .text_color(theme::text())
-            .child(card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .rounded_lg()
+                    .bg(theme::bg_chat())
+                    .border_1()
+                    .border_color(theme::divider())
+                    .child(card)
+                    .child(div().w(px(1.0)).h(px(280.0)).bg(theme::divider()))
+                    .child(div().p_8().child(qr)),
+            )
             .into_any_element()
     }
 }

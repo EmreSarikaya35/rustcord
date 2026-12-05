@@ -99,6 +99,8 @@ libclang for camera and screen capture (not needed with
   mute and deafen, speaking indicators, choice of microphone and speakers,
   end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
+- Login by QR code, scanned with the Discord app on a phone: no password
+  and no captcha on this side
 - English and Turkish interface, chosen from the system language or in the
   settings (texts live in `crates/rustcord-app/src/lang/`)
 - Nitro, Shop and Quests entries that open the official pages in the browser

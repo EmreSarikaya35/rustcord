@@ -6,6 +6,7 @@ mod ratelimit;
 
 pub use client::{
     AuditEntry, Ban, Client, CreateMessage, Login, SearchPage, Upload, login, login_totp,
+    remote_auth_login,
 };
 pub use error::RestError;
 

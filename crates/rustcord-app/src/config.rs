@@ -24,6 +24,8 @@ pub struct Endpoints {
     pub api: String,
     pub gateway: String,
     pub cdn: String,
+    /// Where the QR code login is negotiated.
+    pub remote_auth: String,
 }
 
 impl Endpoints {
@@ -47,6 +49,10 @@ impl Endpoints {
             api: var("RUSTCORD_API_URL", DEFAULT_BASE_URL),
             gateway: var("RUSTCORD_GATEWAY_URL", DEFAULT_GATEWAY_URL),
             cdn: var("RUSTCORD_CDN_URL", DEFAULT_CDN_URL),
+            remote_auth: var(
+                "RUSTCORD_REMOTE_AUTH_URL",
+                rustcord_proto::remote_auth::DEFAULT_REMOTE_AUTH_URL,
+            ),
         }
     }
 
@@ -56,6 +62,7 @@ impl Endpoints {
         self.api != DEFAULT_BASE_URL
             || self.gateway != DEFAULT_GATEWAY_URL
             || self.cdn != DEFAULT_CDN_URL
+            || self.remote_auth != rustcord_proto::remote_auth::DEFAULT_REMOTE_AUTH_URL
     }
 }
 
@@ -280,6 +287,7 @@ mod tests {
             api: DEFAULT_BASE_URL.to_owned(),
             gateway: DEFAULT_GATEWAY_URL.to_owned(),
             cdn: DEFAULT_CDN_URL.to_owned(),
+            remote_auth: rustcord_proto::remote_auth::DEFAULT_REMOTE_AUTH_URL.to_owned(),
         }
     }
 

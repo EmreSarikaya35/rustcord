@@ -518,3 +518,12 @@ Microphone sensitivity	Mikrofon hassasiyeti
 Sound quieter than this is not transmitted. Lower it if your voice cuts out.	Bundan daha kısık ses iletilmez. Sesin kesiliyorsa düşür.
 This call is end-to-end encrypted.	Bu arama uçtan uca şifreli.
 This call is encrypted in transit, but not end-to-end.	Bu arama aktarım sırasında şifreli, ancak uçtan uca değil.
+The QR code could not be drawn.	QR kod çizilemedi.
+Discord asked for a captcha. Try again in a little while.	Discord captcha istedi. Biraz sonra tekrar dene.
+The QR code login is not available right now.	QR kodla giriş şu anda kullanılamıyor.
+Check your phone!	Telefonunu kontrol et!
+Log in with QR Code	QR Kodu ile Giriş Yap
+Confirm the login as {name} in the Discord app.	Discord uygulamasında {name} olarak girişi onayla.
+Scan this with the Discord mobile app to log in instantly.	Anında giriş yapmak için bunu Discord mobil uygulamasıyla tara.
+Show a new code	Yeni kod göster
+Discord asks for a captcha here. Log in with the QR code instead.	Discord burada captcha istiyor. Bunun yerine QR kodla giriş yap.

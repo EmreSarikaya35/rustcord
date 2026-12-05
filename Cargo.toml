@@ -19,3 +19,11 @@ thiserror = "2"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Making an RSA key for the QR code login takes most of a minute unoptimized.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
