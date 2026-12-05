@@ -4,6 +4,7 @@
 //! carry MLS data for end-to-end encryption are binary: from the server
 //! `seq (u16) | op (u8) | body`, to the server `op (u8) | body`.
 
+use crate::secret::Secret;
 use rustcord_proto::Id;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,13 +25,13 @@ pub enum Command {
         server_id: Id,
         user_id: Id,
         session_id: String,
-        token: String,
+        token: Secret<String>,
         max_dave_version: u16,
     },
     Resume {
         server_id: Id,
         session_id: String,
-        token: String,
+        token: Secret<String>,
         seq_ack: Option<u16>,
     },
     SelectProtocol {
@@ -85,7 +86,7 @@ impl Command {
                     "server_id": server_id.to_string(),
                     "user_id": user_id.to_string(),
                     "session_id": session_id,
-                    "token": token,
+                    "token": token.as_str(),
                     "video": false,
                     "max_dave_protocol_version": max_dave_version,
                 }),
@@ -100,7 +101,7 @@ impl Command {
                 json!({
                     "server_id": server_id.to_string(),
                     "session_id": session_id,
-                    "token": token,
+                    "token": token.as_str(),
                     "seq_ack": seq_ack,
                 }),
             ),
@@ -165,7 +166,7 @@ pub enum Message {
     },
     SessionDescription {
         mode: String,
-        secret_key: Vec<u8>,
+        secret_key: Secret<Vec<u8>>,
         dave_version: u16,
     },
     Speaking {
@@ -288,7 +289,8 @@ pub fn decode_text(text: &str) -> Result<Received, DecodeError> {
                     key.iter()
                         .filter_map(Value::as_u64)
                         .map(|byte| byte as u8)
-                        .collect()
+                        .collect::<Vec<u8>>()
+                        .into()
                 })
                 .ok_or(DecodeError::Field {
                     op,
@@ -493,7 +495,7 @@ mod tests {
             description.message,
             Message::SessionDescription {
                 mode: "aead_aes256_gcm_rtpsize".into(),
-                secret_key: vec![1, 2, 255],
+                secret_key: vec![1, 2, 255].into(),
                 dave_version: 1,
             }
         );

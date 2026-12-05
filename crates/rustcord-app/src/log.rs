@@ -25,14 +25,7 @@ fn file() -> &'static Mutex<Option<File>> {
         let open = || {
             let path = path()?;
             std::fs::create_dir_all(path.parent()?).ok()?;
-            let too_big = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_BYTES);
-            OpenOptions::new()
-                .create(true)
-                .append(!too_big)
-                .write(true)
-                .truncate(too_big)
-                .open(path)
-                .ok()
+            OpenOptions::new().create(true).append(true).open(path).ok()
         };
         Mutex::new(open())
     })
@@ -44,6 +37,10 @@ pub fn line(text: &str) {
         return;
     };
     if let Some(file) = guard.as_mut() {
+        // Checked on every line, so a long session cannot fill the disk.
+        if file.metadata().is_ok_and(|meta| meta.len() > MAX_BYTES) {
+            let _ = file.set_len(0);
+        }
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(file, "{now} {text}");
     }

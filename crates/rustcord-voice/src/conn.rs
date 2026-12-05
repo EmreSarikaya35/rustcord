@@ -5,6 +5,7 @@
 //! [`VoiceEvent`]s and is steered through the returned [`VoiceHandle`];
 //! dropping the handle leaves the call.
 
+use crate::secret::Secret;
 use std::collections::HashMap;
 use std::future;
 use std::sync::{Arc, Mutex};
@@ -53,7 +54,7 @@ pub struct VoiceParams {
     pub channel_id: Id,
     pub user_id: Id,
     pub session_id: String,
-    pub token: String,
+    pub token: Secret<String>,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub muted: bool,

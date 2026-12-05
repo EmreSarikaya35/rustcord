@@ -13,6 +13,8 @@ pub mod e2ee;
 pub mod mixer;
 pub mod payload;
 pub mod rtp;
+pub mod secret;
 
 pub use conn::{EndReason, VoiceEvent, VoiceHandle, VoiceParams, connect, connect_with_audio};
 pub use device::{AudioStatus, Devices, devices};
+pub use secret::Secret;

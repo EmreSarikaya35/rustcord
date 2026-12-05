@@ -233,7 +233,7 @@ impl Coordinator {
             channel_id: target.channel,
             user_id: me,
             session_id,
-            token,
+            token: token.into(),
             input_device: self.prefs.input_device.clone(),
             output_device: self.prefs.output_device.clone(),
             muted: self.muted || self.deafened,

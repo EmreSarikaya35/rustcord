@@ -303,6 +303,29 @@ impl AppView {
                     .child(self.render_person(person, theme::bg_sidebar(), handle)),
             });
         }
+        let shown = guild
+            .and_then(|guild| self.store.member_list(guild))
+            .map_or(0, |list| list.rows.len());
+        if self.member_chunks < super::MAX_MEMBER_CHUNKS
+            && shown >= (self.member_chunks * super::MEMBER_CHUNK) as usize
+        {
+            list = list.child(
+                div()
+                    .id("more-members")
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(theme::text_muted())
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child("Show more members")
+                    .on_click(act(handle, Action::MoreMembers)),
+            );
+        }
         Some(list.into_any_element())
     }
 

@@ -174,6 +174,7 @@ pub(crate) enum Action {
     LeaveGuild(Id),
     SetStatus(Status),
     ToggleMembers,
+    MoreMembers,
     ShowPins,
     ShowSearch,
     ClosePanel,
@@ -241,6 +242,59 @@ pub(crate) enum SidePanel {
     },
 }
 
+/// Discord keeps at most three ranges of a member list in sync at once.
+const MAX_MEMBER_CHUNKS: u32 = 3;
+const MEMBER_CHUNK: u32 = 100;
+
+/// The member list ranges to subscribe to: `[0, 99]`, `[100, 199]`, …
+fn member_ranges(chunks: u32) -> Vec<(u32, u32)> {
+    (0..chunks.clamp(1, MAX_MEMBER_CHUNKS))
+        .map(|chunk| (chunk * MEMBER_CHUNK, (chunk + 1) * MEMBER_CHUNK - 1))
+        .collect()
+}
+
+/// What was left unsent in a channel.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    replacements: Vec<(String, String)>,
+    attachments: Vec<PathBuf>,
+    reply_to: Option<Id>,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty() && self.reply_to.is_none()
+    }
+}
+
+/// Swaps the labels picked from completions (`@Anna`) for what is sent
+/// (`<@123>`). A label only counts where it stands as a whole word, so
+/// `@Ann` leaves `@Annabel` alone. `replacements` must be longest first.
+fn apply_replacements(content: &str, replacements: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    'scan: while !rest.is_empty() {
+        for (label, raw) in replacements {
+            if !label.is_empty()
+                && rest.starts_with(label.as_str())
+                && !rest[label.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                out.push_str(raw);
+                rest = &rest[label.len()..];
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// A completion offered while typing `@`, `#` or `:` in the composer.
 #[derive(Clone, Debug)]
 pub(crate) struct Suggestion {
@@ -296,7 +350,11 @@ pub struct AppView {
     channel_model: memo::Memo<(u64, Id), Vec<sidebar::Entry>>,
     dm_model: memo::Memo<u64, Vec<sidebar::DmEntry>>,
     /// Set when the composer must be emptied at the next chance.
-    discard_draft: bool,
+    pending_composer: Option<String>,
+    /// How many hundreds of the member list are asked for.
+    member_chunks: u32,
+    /// What was being written in the channels left behind.
+    drafts: HashMap<Id, Draft>,
     /// The call the user is in.
     voice: Option<voice::VoiceUi>,
     /// Incoming calls the user chose to ignore.
@@ -452,12 +510,14 @@ impl AppView {
             suggestions: Vec::new(),
             suggestion_selected: 0,
             last_typing_sent: None,
+            member_chunks: 1,
             malformed: HashMap::new(),
             epoch: 0,
             guild_bar_model: memo::Memo::default(),
             channel_model: memo::Memo::default(),
             dm_model: memo::Memo::default(),
-            discard_draft: false,
+            pending_composer: None,
+            drafts: HashMap::new(),
             voice: None,
             dismissed_calls: HashSet::new(),
             audio_devices: None,
@@ -1036,6 +1096,7 @@ impl AppView {
             return;
         }
         let guild = self.store.channel(channel).and_then(|c| c.guild_id);
+        let previous = self.selected_channel;
         self.selected_guild = guild;
         self.selected_channel = Some(channel);
         self.last_channel.insert(guild, channel);
@@ -1044,13 +1105,31 @@ impl AppView {
         self.settings.save();
         self.notice = None;
         self.panel = None;
-        self.reply_to = None;
-        if self.editing.take().is_some() {
-            // The composer holds the text of a message of the channel being
-            // left; sending it here would post it as a new message.
-            self.discard_draft = true;
+        // The composer holds the text of a message of the channel being
+        // left when editing; that is dropped rather than kept as a draft.
+        let editing = self.editing.take().is_some();
+        let left = Draft {
+            text: if editing {
+                String::new()
+            } else {
+                self.composer_text(cx)
+            },
+            replacements: std::mem::take(&mut self.replacements),
+            attachments: std::mem::take(&mut self.attachments),
+            reply_to: self.reply_to.take(),
+        };
+        if let Some(previous) = previous {
+            if left.is_empty() {
+                self.drafts.remove(&previous);
+            } else {
+                self.drafts.insert(previous, left);
+            }
         }
-        self.attachments.clear();
+        let draft = self.drafts.remove(&channel).unwrap_or_default();
+        self.replacements = draft.replacements;
+        self.attachments = draft.attachments;
+        self.reply_to = draft.reply_to;
+        self.pending_composer = Some(draft.text);
         self.suggestions.clear();
         self.jump_target = None;
         self.highlighted = None;
@@ -1058,6 +1137,7 @@ impl AppView {
         self.list.reset(0);
         self.loading_channel = true;
         self.loading_older = false;
+        self.member_chunks = 1;
         self.read_up_to = self.store.last_read(channel);
         self.command(Command::OpenChannel(channel));
         self.subscribe_to_selected();
@@ -1074,7 +1154,7 @@ impl AppView {
             typing: true,
             activities: true,
             threads: true,
-            channels: vec![(channel, vec![(0, 99)])],
+            channels: vec![(channel, member_ranges(self.member_chunks))],
         };
         self.command(Command::Gateway(Outgoing::GuildSubscriptions(vec![(
             guild,
@@ -1216,9 +1296,7 @@ impl AppView {
         // Longest labels first, so `@Ann` does not clip `@Anna`.
         self.replacements
             .sort_by_key(|(label, _)| std::cmp::Reverse(label.len()));
-        for (label, raw) in &self.replacements {
-            content = content.replace(label.as_str(), raw);
-        }
+        content = apply_replacements(&content, &self.replacements);
 
         if let Some(message) = self.editing.take() {
             if content.is_empty() {
@@ -1709,6 +1787,10 @@ impl AppView {
                 }));
                 self.store.apply(&Event::SessionsReplace(status));
             }
+            Action::MoreMembers => {
+                self.member_chunks = (self.member_chunks + 1).min(MAX_MEMBER_CHUNKS);
+                self.subscribe_to_selected();
+            }
             Action::ToggleMembers => {
                 if self.panel.is_some() {
                     self.panel = None;
@@ -2126,9 +2208,10 @@ impl Render for AppView {
         if !self.logged_in() {
             return self.render_login(cx);
         }
-        if std::mem::take(&mut self.discard_draft) {
-            self.replacements.clear();
-            self.set_composer("", window, cx);
+        if let Some(text) = self.pending_composer.take()
+            && text != self.composer_text(cx)
+        {
+            self.set_composer(&text, window, cx);
         }
         let main: AnyElement = match self.view {
             MainView::Chat => self.render_chat(window, cx),
@@ -2181,5 +2264,48 @@ mod tests {
             assert_eq!(&text[last_word_start(&text)..], "@bo");
         }
         assert_eq!(last_word_start(""), 0);
+    }
+
+    #[test]
+    fn a_picked_name_is_swapped_only_as_a_whole_word() {
+        let picked = vec![("@Ann".to_owned(), "<@1>".to_owned())];
+        assert_eq!(
+            apply_replacements("@Ann meet @Annabel, @Ann!", &picked),
+            "<@1> meet @Annabel, <@1>!"
+        );
+    }
+
+    #[test]
+    fn the_longer_of_two_picked_names_wins() {
+        let picked = vec![
+            ("@Ann Lee".to_owned(), "<@2>".to_owned()),
+            ("@Ann".to_owned(), "<@1>".to_owned()),
+        ];
+        assert_eq!(
+            apply_replacements("hi @Ann Lee ünlü", &picked),
+            "hi <@2> ünlü"
+        );
+    }
+
+    #[test]
+    fn a_draft_with_only_spaces_is_not_kept() {
+        let draft = Draft {
+            text: "  \n".into(),
+            ..Draft::default()
+        };
+        assert!(draft.is_empty());
+        let draft = Draft {
+            reply_to: Some(Id(1)),
+            ..Draft::default()
+        };
+        assert!(!draft.is_empty());
+    }
+
+    #[test]
+    fn member_ranges_grow_by_hundreds_up_to_three() {
+        assert_eq!(member_ranges(1), [(0, 99)]);
+        assert_eq!(member_ranges(3), [(0, 99), (100, 199), (200, 299)]);
+        assert_eq!(member_ranges(9).len(), 3);
+        assert_eq!(member_ranges(0), [(0, 99)]);
     }
 }
