@@ -202,6 +202,7 @@ impl AppView {
                 let (guild, role) = (*guild, *role);
                 self.render_roles(&handle, guild, role)
             }
+            Overlay::NewGuild => self.render_new_guild(&handle),
             Overlay::Bans(guild) => {
                 let guild = *guild;
                 self.render_bans(&handle, guild)

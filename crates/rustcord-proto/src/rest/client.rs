@@ -426,6 +426,21 @@ impl Client {
             .map(drop)
     }
 
+    /// Creates a server from Discord's default template: a text and a voice
+    /// channel. It arrives over the gateway like any server one joins.
+    pub async fn create_guild(&self, name: &str) -> Result<(), RestError> {
+        let body = json!({
+            "name": name,
+            "icon": null,
+            "channels": [],
+            "system_channel_id": null,
+            "guild_template_code": "2TffvPucqHkN",
+        });
+        self.call(Method::POST, "POST /guilds", "/guilds", Some(&body))
+            .await
+            .map(drop)
+    }
+
     /// Leaves a server.
     pub async fn leave_guild(&self, guild: Id) -> Result<(), RestError> {
         let path = format!("/users/@me/guilds/{guild}");

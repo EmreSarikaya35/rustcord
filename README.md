@@ -114,13 +114,17 @@ libclang for camera and screen capture (not needed with
   name and icon, creating, editing and deleting roles (name, color,
   permissions), giving and taking roles, nicknames of others, timeouts,
   kicking and banning, the ban list with unbanning, the audit log
+- Creating a server (the plus under the servers), slow mode shown and
+  counted down at the message box, the message box locked while you are
+  timed out
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
   turn on your own camera, share your screen (H.264)
 
 Not there yet: sound of a shared screen when sharing your own, choosing a
 single window or a second monitor to share, animated pictures (the first
-frame is shown), forum channels, slash commands, creating servers.
+frame is shown), forum channels, slash commands, joining a server
+by invite code.
 
 ## Shortcuts
 

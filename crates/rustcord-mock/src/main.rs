@@ -114,6 +114,7 @@ async fn main() {
             "/channels/{channel}/permissions/{target}",
             put(set_overwrite).delete(delete_overwrite),
         )
+        .route("/guilds", post(create_guild))
         .route("/guilds/{guild}/roles", post(create_role))
         .route(
             "/guilds/{guild}/roles/{role}",
@@ -677,6 +678,26 @@ async fn remove_member(
     let list = app.world().member_list("100");
     app.emit("GUILD_MEMBER_LIST_UPDATE", list);
     StatusCode::NO_CONTENT
+}
+
+/// A new server of the user's own, with the two channels of the template.
+async fn create_guild(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let name = body["name"].as_str().unwrap_or("New server");
+    let guild = json!({
+        "id": "300", "name": name, "icon": null, "owner_id": ME, "member_count": 1,
+        "roles": [{"id": "300", "name": "@everyone", "permissions": "1071698660929", "position": 0}],
+        "emojis": [],
+        "channels": [
+            {"id": "301", "type": 4, "name": "Text Channels", "position": 0},
+            {"id": "302", "type": 0, "name": "general", "position": 0, "parent_id": "301"},
+            {"id": "303", "type": 4, "name": "Voice Channels", "position": 1},
+            {"id": "304", "type": 2, "name": "General", "position": 0, "parent_id": "303"}
+        ],
+        "threads": [],
+        "members": [{"user": {"id": ME, "username": "meyus", "global_name": "Meyus"}, "roles": []}]
+    });
+    app.emit("GUILD_CREATE", guild.clone());
+    (StatusCode::CREATED, Json(guild)).into_response()
 }
 
 async fn create_role(

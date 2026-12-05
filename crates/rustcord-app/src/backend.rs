@@ -233,6 +233,8 @@ pub enum Manage {
     },
     DeleteChannel(Id),
     CreateRole(Id),
+    /// Creates a server with this name.
+    CreateGuild(String),
     Unban {
         guild: Id,
         user: Id,
@@ -1104,6 +1106,7 @@ async fn run(command: Command, context: Arc<Context>) {
                 }
                 Manage::DeleteChannel(channel) => failed(rest.delete_channel(channel).await),
                 Manage::CreateRole(guild) => failed(rest.create_role(guild).await),
+                Manage::CreateGuild(name) => failed(rest.create_guild(&name).await),
                 Manage::Unban { guild, user } => match rest.unban(guild, user).await {
                     // The list is asked for again so it shows who is left.
                     Ok(()) => Some(BackendEvent::Bans {

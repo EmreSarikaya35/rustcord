@@ -496,6 +496,17 @@ async fn server_management_requests() {
         .mount(&server)
         .await;
 
+    Mock::given(method("POST"))
+        .and(path("/guilds"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"name": "My place", "channels": []}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "5"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.create_guild("My place").await.unwrap();
+
     let (guild, user, role) = (Id(5), Id(7), Id(9));
     client.create_role(guild).await.unwrap();
     client

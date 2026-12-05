@@ -871,3 +871,26 @@ fn managing_needs_known_permissions_and_a_higher_role() {
         Some("2030-01-01T00:00:00+00:00")
     );
 }
+
+#[test]
+fn slow_mode_spares_those_who_manage() {
+    let mut store = Store::new();
+    store.apply(&rich_ready());
+    assert_eq!(store.slowmode(Id(101)), 0);
+    store.apply(&ev(
+        "CHANNEL_UPDATE",
+        json!({"id": "101", "type": 0, "guild_id": "100", "name": "general", "rate_limit_per_user": 30}),
+    ));
+    assert_eq!(store.slowmode(Id(101)), 30);
+    assert_eq!(store.slowmode(Id(999)), 0);
+    // "Manage messages" (8192) lifts it.
+    store.apply(&ev(
+        "GUILD_ROLE_UPDATE",
+        json!({"guild_id": "100", "role": {"id": "7", "name": "Mods", "permissions": "8192", "position": 2}}),
+    ));
+    store.apply(&ev(
+        "GUILD_MEMBER_UPDATE",
+        json!({"guild_id": "100", "user": {"id": "1", "username": "me"}, "roles": ["7"]}),
+    ));
+    assert_eq!(store.slowmode(Id(101)), 0);
+}

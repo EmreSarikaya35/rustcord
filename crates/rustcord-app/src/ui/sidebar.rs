@@ -155,7 +155,21 @@ impl AppView {
                     ),
             );
         }
-        bar.into_any_element()
+        // Like Discord: a plus under the servers creates one.
+        bar.child(
+            pill(false, false, 0)
+                .id("new-guild")
+                .child(tile(false).bg(theme::bg_chat()).child(icon(
+                    Icon::Plus,
+                    22.0,
+                    theme::online(),
+                )))
+                .on_click(act(
+                    &handle,
+                    Action::Manage(super::manage::ManageAction::NewGuild),
+                )),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_channel_column(&mut self, cx: &mut Context<Self>) -> AnyElement {

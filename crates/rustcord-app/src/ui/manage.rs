@@ -149,6 +149,8 @@ pub(crate) enum ManageAction {
         user: Id,
         seconds: Option<u32>,
     },
+    NewGuild,
+    SaveNewGuild,
     Bans(Id),
     AuditLog(Id),
     /// Opens what roles may do in a channel, on one of them if given.
@@ -243,6 +245,14 @@ pub(crate) fn icon_data_uri(path: &std::path::Path, bytes: &[u8]) -> Result<Stri
     }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{kind};base64,{data}"))
+}
+
+/// How many seconds are left before slow mode lets the next message
+/// through, if any.
+pub(crate) fn slowmode_wait(limit: u32, since_last: Option<std::time::Duration>) -> Option<u32> {
+    let passed = since_last?.as_secs();
+    let left = u64::from(limit).checked_sub(passed)?;
+    u32::try_from(left).ok().filter(|left| *left > 0)
 }
 
 /// When a timeout ends, if it has not ended yet.
@@ -435,6 +445,25 @@ impl AppView {
                 });
                 self.command(Command::Manage(Manage::Timeout { guild, user, until }));
                 false
+            }
+            ManageAction::NewGuild => {
+                let name = self
+                    .store
+                    .me()
+                    .map(|me| format!("{}'s server", me.display_name()))
+                    .unwrap_or_default();
+                Self::fill(&self.prompt_input, "Server name", name, true, window, cx);
+                self.overlay = Some(Overlay::NewGuild);
+                false
+            }
+            ManageAction::SaveNewGuild => {
+                let name = self.prompt_input.read(cx).value().trim().to_owned();
+                // Discord takes names of 2 to 100 characters.
+                if !(2..=100).contains(&name.chars().count()) {
+                    return false;
+                }
+                self.command(Command::Manage(Manage::CreateGuild(name)));
+                true
             }
             ManageAction::Bans(guild) => {
                 self.bans = None;
@@ -927,6 +956,22 @@ impl AppView {
             .into()
     }
 
+    pub(super) fn render_new_guild(&self, handle: &Handle) -> Div {
+        dialog(
+            handle,
+            "Create a Server",
+            "A place for you and your friends. It starts with a text and a voice channel.".into(),
+        )
+        .child(Self::label("NAME"))
+        .child(Input::new(&self.prompt_input))
+        .child(div().pt_4().flex().justify_end().child(Self::footer(
+            handle,
+            "Create",
+            ManageAction::SaveNewGuild,
+        )))
+        .into()
+    }
+
     pub(super) fn render_edit_guild(&self, handle: &Handle, guild: Id) -> Div {
         let name = self
             .store
@@ -1374,6 +1419,20 @@ mod tests {
         assert!(icon_data_uri(Path::new("noextension"), b"x").is_err());
         let huge = vec![0u8; 10 * 1024 * 1024 + 1];
         assert!(icon_data_uri(Path::new("big.png"), &huge).is_err());
+    }
+
+    #[test]
+    fn slow_mode_counts_down_from_the_last_message() {
+        use std::time::Duration;
+        assert_eq!(slowmode_wait(10, None), None);
+        assert_eq!(slowmode_wait(10, Some(Duration::from_secs(3))), Some(7));
+        assert_eq!(
+            slowmode_wait(10, Some(Duration::from_millis(9_900))),
+            Some(1)
+        );
+        assert_eq!(slowmode_wait(10, Some(Duration::from_secs(10))), None);
+        assert_eq!(slowmode_wait(10, Some(Duration::from_secs(500))), None);
+        assert_eq!(slowmode_wait(0, Some(Duration::from_secs(0))), None);
     }
 
     #[test]

@@ -270,7 +270,13 @@ impl AppView {
             .filter_map(|user| self.store.display_name(self.selected_guild, user))
             .collect();
         let text = match names.as_slice() {
-            [] => String::new(),
+            [] => match self.store.slowmode(channel_id) {
+                0 => String::new(),
+                seconds => format!(
+                    "Slow mode is on: one message every {}.",
+                    super::manage::span(seconds)
+                ),
+            },
             [one] => format!("{one} is typing…"),
             [one, two] => format!("{one} and {two} are typing…"),
             [one, two, three] => format!("{one}, {two} and {three} are typing…"),
@@ -301,6 +307,31 @@ impl AppView {
                 .text_sm()
                 .text_color(theme::text_muted())
                 .child("You do not have permission to send messages in this channel.")
+                .into_any_element();
+        }
+
+        // Someone who is timed out cannot write anywhere in the server.
+        let timed_out = self.selected_guild.and_then(|guild| {
+            let me = self.store.me()?.id;
+            let until = self.store.member(guild, me)?.timed_out_until.as_deref();
+            super::manage::timeout_end(until, chrono::Utc::now())
+        });
+        if let Some(end) = timed_out {
+            return div()
+                .flex_shrink_0()
+                .mx_4()
+                .px_4()
+                .h(px(44.0))
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .bg(theme::bg_input())
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child(format!(
+                    "You are timed out in this server until {}.",
+                    end.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M")
+                ))
                 .into_any_element();
         }
 

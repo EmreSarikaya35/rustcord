@@ -132,6 +132,8 @@ pub(crate) enum Overlay {
     },
     /// An invite link that was just made.
     Invite(SharedString),
+    /// Asks for the name of a server to create.
+    NewGuild,
     /// Who is banned from a server.
     Bans(Id),
     AuditLog(Id),
@@ -513,6 +515,8 @@ pub struct AppView {
     topic_input: Entity<InputState>,
     manage_form: manage::ManageForm,
     role_form: manage::RoleForm,
+    /// When the user last sent a message in a channel, for slow mode.
+    last_sent: HashMap<Id, Instant>,
     /// Allowed and denied bits of the channel permissions being changed.
     overwrite_form: (u64, u64),
     /// What a server's ban list and audit log answered; `None` while asked.
@@ -726,6 +730,7 @@ impl AppView {
             topic_input,
             manage_form: manage::ManageForm::default(),
             role_form: manage::RoleForm::default(),
+            last_sent: HashMap::new(),
             overwrite_form: (0, 0),
             bans: None,
             audit_log: None,
@@ -1576,6 +1581,19 @@ impl AppView {
                 cx.notify();
                 return;
             }
+            let since = self.last_sent.get(&channel).map(Instant::elapsed);
+            if let Some(left) = manage::slowmode_wait(self.store.slowmode(channel), since) {
+                self.notice = Some(
+                    format!(
+                        "Slow mode is on. You can write again in {}.",
+                        manage::span(left)
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.last_sent.insert(channel, Instant::now());
             let pending = Pending {
                 nonce: new_nonce(),
                 channel,
@@ -2522,6 +2540,7 @@ impl AppView {
                 Action::Manage(ManageAction::SaveNewChannel { guild, parent })
             }
             Overlay::EditGuild(guild) => Action::Manage(ManageAction::SaveGuild(guild)),
+            Overlay::NewGuild => Action::Manage(ManageAction::SaveNewGuild),
             Overlay::Roles {
                 guild,
                 role: Some(role),

@@ -395,6 +395,22 @@ impl Store {
         self.permissions(channel).contains(needed)
     }
 
+    /// How many seconds the user has to wait between messages in a channel;
+    /// 0 without slow mode and for those it does not apply to (whoever may
+    /// manage the channel or its messages).
+    pub fn slowmode(&self, channel: Id) -> u32 {
+        let Some(found) = self.channels.get(&channel) else {
+            return 0;
+        };
+        let permissions = self.permissions(channel);
+        if permissions.contains(Permissions::MANAGE_MESSAGES)
+            || permissions.contains(Permissions::MANAGE_CHANNELS)
+        {
+            return 0;
+        }
+        found.rate_limit_per_user
+    }
+
     /// Active threads of a channel that the user has joined.
     pub fn threads_in(&self, parent: Id) -> Vec<&Channel> {
         self.threads
