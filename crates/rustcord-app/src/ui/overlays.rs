@@ -129,7 +129,12 @@ impl AppView {
                     )
             }
             Overlay::Profile { user, position } => {
-                let (user, position) = (*user, *position);
+                let (user, mut position) = (*user, *position);
+                // Opened from the member list, the card stands to its left.
+                let list = f32::from(viewport.width) - theme::SIDE_PANEL_WIDTH;
+                if f32::from(position.x) > list {
+                    position.x = px(list - 310.0);
+                }
                 self.render_profile(user, place(position, 300.0, 420.0), &handle)?
             }
             Overlay::Switcher => {

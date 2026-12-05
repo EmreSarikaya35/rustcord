@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use rustcord_proto::Id;
 use rustcord_proto::gateway::conn::ConnStatus;
-use rustcord_proto::model::ChannelKind;
+use rustcord_proto::model::{ChannelKind, Emoji};
 
 use super::rows::{EmbedCard, Media, Row, SendState};
 use super::widgets::{
@@ -915,42 +915,77 @@ impl AppView {
             content = content.child(chips);
         }
 
-        let toolbar =
-            (interactive && sent).then(|| {
+        let toolbar = (interactive && sent).then(|| {
+            let tool = |id: &'static str, shape: Icon, action: Action| {
                 div()
-                    .absolute()
-                    .top(px(-14.0))
-                    .right_4()
-                    .p(px(2.0))
+                    .id(id)
+                    .size(px(28.0))
                     .flex()
-                    .rounded_md()
-                    .bg(theme::bg_sidebar())
-                    .border_1()
-                    .border_color(theme::divider())
-                    .invisible()
-                    .group_hover("message", |style| style.visible())
-                    .child(icon_button(
-                        "tool-react",
-                        Icon::Smile,
-                        handle,
-                        Action::OpenEmojiPicker(Some(message)),
-                    ))
-                    .child(icon_button(
-                        "tool-reply",
-                        Icon::Reply,
-                        handle,
-                        Action::Reply(message),
-                    ))
-                    .children(row.own.then(|| {
-                        icon_button("tool-edit", Icon::Edit, handle, Action::Edit(message))
-                    }))
-                    .child(icon_button(
-                        "tool-more",
-                        Icon::More,
-                        handle,
-                        Action::MessageMenu(message),
-                    ))
-            });
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(icon(shape, 20.0, theme::text_subtle()))
+                    .on_click(act(handle, action))
+            };
+            // The three reactions Discord offers first, one press away.
+            let quick = ["👍", "❤️", "😂"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, symbol)| {
+                    div()
+                        .id(("tool-quick", index))
+                        .size(px(28.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .text_size(px(18.0))
+                        .hover(|style| style.bg(theme::bg_selected()))
+                        .child(symbol)
+                        .on_click(act(
+                            handle,
+                            Action::React {
+                                message,
+                                emoji: Emoji {
+                                    id: None,
+                                    name: Some(symbol.to_owned()),
+                                    animated: false,
+                                },
+                                add: true,
+                            },
+                        ))
+                });
+            div()
+                .absolute()
+                .top(px(-16.0))
+                .right_4()
+                .h(px(34.0))
+                .px(px(2.0))
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .bg(theme::bg_floating())
+                .border_1()
+                .border_color(theme::divider())
+                .shadow_md()
+                .invisible()
+                .group_hover("message", |style| style.visible())
+                .children(quick)
+                .child(tool(
+                    "tool-react",
+                    Icon::Smile,
+                    Action::OpenEmojiPicker(Some(message)),
+                ))
+                .child(tool("tool-reply", Icon::Reply, Action::Reply(message)))
+                .children(
+                    row.own
+                        .then(|| tool("tool-edit", Icon::Edit, Action::Edit(message))),
+                )
+                .child(tool("tool-more", Icon::More, Action::MessageMenu(message)))
+        });
 
         let reply = row.reply.as_ref().map(|reply| {
             div()
