@@ -737,7 +737,10 @@ impl AppView {
 
     /// What the user may do to a server, for its menu.
     pub(super) fn manage_guild_items(&self, guild: Id) -> Vec<MenuItem> {
-        let item = |label: &'static str, action| MenuItem::new(label, Action::Manage(action));
+        use crate::icons::Icon;
+        let item = |label: &'static str, icon, action| {
+            MenuItem::new(label, Action::Manage(action)).icon(icon)
+        };
         let mut items = Vec::new();
         let invite_to = self
             .store
@@ -754,12 +757,14 @@ impl AppView {
         if let Some(channel) = invite_to {
             items.push(item(
                 t("Invite people"),
+                Icon::UserPlus,
                 ManageAction::Do(Manage::Invite(channel)),
             ));
         }
         if self.store.may(guild, None, Permissions::MANAGE_CHANNELS) {
             items.push(item(
                 t("Create channel"),
+                Icon::Plus,
                 ManageAction::NewChannel {
                     guild,
                     parent: None,
@@ -767,16 +772,28 @@ impl AppView {
             ));
         }
         if self.store.may(guild, None, Permissions::MANAGE_ROLES) {
-            items.push(item(t("Roles"), ManageAction::Roles { guild, role: None }));
+            items.push(item(
+                t("Roles"),
+                Icon::Shield,
+                ManageAction::Roles { guild, role: None },
+            ));
         }
         if self.store.may(guild, None, Permissions::BAN_MEMBERS) {
-            items.push(item(t("Bans"), ManageAction::Bans(guild)));
+            items.push(item(t("Bans"), Icon::Ban, ManageAction::Bans(guild)));
         }
         if self.store.may(guild, None, Permissions::VIEW_AUDIT_LOG) {
-            items.push(item(t("Audit log"), ManageAction::AuditLog(guild)));
+            items.push(item(
+                t("Audit log"),
+                Icon::List,
+                ManageAction::AuditLog(guild),
+            ));
         }
         if self.store.may(guild, None, Permissions::MANAGE_GUILD) {
-            items.push(item(t("Server settings"), ManageAction::EditGuild(guild)));
+            items.push(item(
+                t("Server settings"),
+                Icon::Settings,
+                ManageAction::EditGuild(guild),
+            ));
         }
         items
     }

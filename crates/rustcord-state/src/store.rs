@@ -589,6 +589,31 @@ impl Store {
             .any(|id| self.is_unread(*id) && !self.is_muted(*id) && self.can_view(*id))
     }
 
+    /// Every channel with unread messages that is not muted, private
+    /// conversations first, each group newest first.
+    pub fn unread_channels(&self) -> Vec<Id> {
+        let mut found: Vec<Id> = self
+            .private_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .filter(|id| self.is_unread(*id) && !self.is_muted(*id))
+            .collect();
+        for guild in &self.guilds {
+            if self.guild_is_muted(guild.id) {
+                continue;
+            }
+            let mut unread: Vec<&Channel> = self
+                .channels_in(guild.id)
+                .into_iter()
+                .filter(|c| c.kind.is_text_based() && !c.kind.is_voice())
+                .filter(|c| self.is_unread(c.id) && !self.is_muted(c.id) && self.can_view(c.id))
+                .collect();
+            unread.sort_by_key(|c| std::cmp::Reverse(c.last_message_id));
+            found.extend(unread.into_iter().map(|c| c.id));
+        }
+        found
+    }
+
     pub fn guild_mention_count(&self, guild: Id) -> u32 {
         self.guild_channels
             .get(&guild)

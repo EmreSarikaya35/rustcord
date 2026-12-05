@@ -62,6 +62,10 @@ impl AppView {
                 let sub = *sub;
                 self.render_self_menu(sub, f32::from(viewport.height), &handle)?
             }
+            Overlay::Inbox(tab) => {
+                let tab = *tab;
+                self.render_inbox(tab, f32::from(viewport.height), &handle)
+            }
             Overlay::Menu { position, items } => {
                 let items = items.clone();
                 let (x, y) = place(*position, 220.0, items.len() as f32 * 32.0 + 16.0);
@@ -997,7 +1001,9 @@ fn menu_row(index: usize, item: MenuItem, handle: &Handle) -> gpui_kit::Stateful
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
+        .gap_2()
         .hover(|style| style.bg(theme::bg_selected()))
+        .children(item.icon.map(|shape| icon(shape, 18.0, color)))
         .child(item.label.clone())
         .on_click(act(handle, item.action))
 }

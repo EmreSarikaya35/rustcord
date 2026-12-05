@@ -832,6 +832,27 @@ impl World {
         Value::Array(pinned.rev().cloned().collect())
     }
 
+    /// The messages that mention the signed-in user, newest first.
+    pub fn mentions(&self) -> Value {
+        let mut found: Vec<Value> = self
+            .messages
+            .values()
+            .flatten()
+            .filter(|m| {
+                m["mention_everyone"] == true
+                    || m["mentions"]
+                        .as_array()
+                        .is_some_and(|users| users.iter().any(|u| u["id"] == ME))
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|m| {
+            std::cmp::Reverse(m["id"].as_str().unwrap_or("").parse::<u64>().unwrap_or(0))
+        });
+        found.truncate(25);
+        Value::Array(found)
+    }
+
     pub fn react(&mut self, channel: &str, message: &str, emoji: &Value, add: bool) {
         let Some(found) = self.find(channel, message) else {
             return;

@@ -89,6 +89,7 @@ pub enum Command {
         pinned: bool,
     },
     LoadPins(Id),
+    LoadMentions,
     Search {
         guild: Option<Id>,
         channel: Option<Id>,
@@ -336,6 +337,7 @@ pub enum BackendEvent {
         channel: Id,
         result: Result<Vec<Message>, String>,
     },
+    Mentions(Result<Vec<Message>, String>),
     SearchResults {
         query: String,
         result: Result<SearchPage, String>,
@@ -1063,6 +1065,9 @@ async fn run(command: Command, context: Arc<Context>) {
             channel,
             result: rest.get_pins(channel).await.map_err(describe),
         }),
+        Command::LoadMentions => Some(BackendEvent::Mentions(
+            rest.get_mentions().await.map_err(describe),
+        )),
         Command::Search {
             guild,
             channel,

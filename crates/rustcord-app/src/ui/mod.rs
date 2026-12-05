@@ -3,6 +3,7 @@
 
 mod call;
 mod chat;
+mod inbox;
 mod keybinds;
 mod login;
 mod manage;
@@ -185,7 +186,16 @@ pub(crate) enum SelfSub {
     Accounts,
 }
 
+/// A page of the inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InboxTab {
+    Unreads,
+    Mentions,
+}
+
 pub(crate) enum Overlay {
+    /// Unread channels and mentions, hanging from the title strip.
+    Inbox(InboxTab),
     /// The card that opens above the user panel.
     SelfMenu(Option<SelfSub>),
     Menu {
@@ -255,6 +265,7 @@ pub(crate) enum Overlay {
 pub(crate) struct MenuItem {
     label: SharedString,
     danger: bool,
+    icon: Option<crate::icons::Icon>,
     action: Action,
 }
 
@@ -263,8 +274,15 @@ impl MenuItem {
         Self {
             label: label.into(),
             danger: false,
+            icon: None,
             action,
         }
+    }
+
+    /// Draws a picture before the label.
+    fn icon(mut self, icon: crate::icons::Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     fn danger(mut self) -> Self {
@@ -316,6 +334,9 @@ pub(crate) enum Action {
         muted: bool,
     },
     MarkGuildRead(Id),
+    MarkChannelRead(Id),
+    MarkAllRead,
+    OpenInbox(InboxTab),
     AskLeaveGuild(Id),
     LeaveGuild(Id),
     SetStatus(Status),
@@ -642,6 +663,8 @@ pub struct AppView {
     profile_fetched: Option<(String, String)>,
     /// The user's own "about me", banner and banner color, for the card above the user panel.
     own_profile: Option<rustcord_proto::rest::Profile>,
+    /// The messages that mention the user; `None` until they arrive.
+    inbox_mentions: Option<Rc<Vec<(Id, Row)>>>,
     profile_note: Option<SharedString>,
     search_input: Entity<InputState>,
     /// Narrows the friends list by name.
@@ -952,6 +975,7 @@ impl AppView {
             profile_bio,
             profile_fetched: None,
             own_profile: None,
+            inbox_mentions: None,
             profile_note: None,
             search_input,
             friends_search,
@@ -1353,6 +1377,15 @@ impl AppView {
                     }
                 }
             }
+            BackendEvent::Mentions(result) => match result {
+                Ok(messages) => {
+                    self.inbox_mentions = Some(Rc::new(self.detached_rows(Id(0), messages)));
+                }
+                Err(error) => {
+                    self.inbox_mentions = Some(Rc::new(Vec::new()));
+                    self.notice = Some(error.into());
+                }
+            },
             BackendEvent::SearchResults { query, result } => {
                 if self.search_input.read(cx).value().trim() != query {
                     return;
@@ -1429,6 +1462,22 @@ impl AppView {
             BackendEvent::Capture { kind, on, error } => self.on_capture(kind, on, error, cx),
         }
         self.sync_video_wanted(cx);
+    }
+
+    /// Marks whole channels as read, here and on the server.
+    fn mark_read(&mut self, channels: &[Id]) {
+        for &channel in channels {
+            let Some(message) = self.store.channel(channel).and_then(|c| c.last_message_id) else {
+                continue;
+            };
+            self.command(Command::Ack { channel, message });
+            self.store.apply(&Event::MessageAck {
+                channel_id: channel,
+                message_id: message,
+                mention_count: Some(0),
+            });
+        }
+        self.epoch += 1;
     }
 
     /// Rows for messages that are not part of the open channel's buffer,
@@ -2331,6 +2380,25 @@ impl AppView {
                 channel,
                 muted,
             }),
+            Action::OpenInbox(tab) => {
+                close_overlay = false;
+                if tab == InboxTab::Mentions
+                    && !matches!(self.overlay, Some(Overlay::Inbox(InboxTab::Mentions)))
+                {
+                    self.inbox_mentions = None;
+                    self.command(Command::LoadMentions);
+                }
+                self.overlay = Some(Overlay::Inbox(tab));
+            }
+            Action::MarkChannelRead(channel) => {
+                close_overlay = false;
+                self.mark_read(&[channel]);
+            }
+            Action::MarkAllRead => {
+                close_overlay = false;
+                let unread = self.store.unread_channels();
+                self.mark_read(&unread);
+            }
             Action::MarkGuildRead(guild) => {
                 let unread: Vec<(Id, Id)> = self
                     .store
@@ -2858,9 +2926,10 @@ impl AppView {
     }
 
     fn guild_menu(&self, guild: Id) -> Vec<MenuItem> {
+        use crate::icons::Icon;
         let muted = self.store.guild_is_muted(guild);
         let mut items = vec![
-            MenuItem::new(t("Mark as read"), Action::MarkGuildRead(guild)),
+            MenuItem::new(t("Mark as read"), Action::MarkGuildRead(guild)).icon(Icon::Check),
             MenuItem::new(
                 if muted {
                     t("Unmute server")
@@ -2872,22 +2941,31 @@ impl AppView {
                     channel: None,
                     muted: !muted,
                 },
-            ),
+            )
+            .icon(if muted { Icon::Bell } else { Icon::BellOff }),
             MenuItem::new(
                 t("Notification settings"),
                 Action::OpenNotifications {
                     guild: Some(guild),
                     channel: None,
                 },
-            ),
-            MenuItem::new(t("Change nickname"), Action::AskNickname(guild)),
+            )
+            .icon(Icon::Bell),
+            MenuItem::new(t("Change nickname"), Action::AskNickname(guild)).icon(Icon::Edit),
         ];
         items.extend(self.manage_guild_items(guild));
-        items.push(MenuItem::new(
-            t("Copy server ID"),
-            Action::CopyText(guild.to_string().into()),
-        ));
-        items.push(MenuItem::new(t("Leave server"), Action::AskLeaveGuild(guild)).danger());
+        items.push(
+            MenuItem::new(
+                t("Copy server ID"),
+                Action::CopyText(guild.to_string().into()),
+            )
+            .icon(Icon::IdCard),
+        );
+        items.push(
+            MenuItem::new(t("Leave server"), Action::AskLeaveGuild(guild))
+                .icon(Icon::Logout)
+                .danger(),
+        );
         items
     }
 
@@ -3224,6 +3302,12 @@ impl AppView {
                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation()
                     })
+                    .child(widgets::icon_button(
+                        "inbox",
+                        crate::icons::Icon::Inbox,
+                        &handle,
+                        Action::OpenInbox(InboxTab::Unreads),
+                    ))
                     .child(widgets::icon_button(
                         "help",
                         crate::icons::Icon::Help,

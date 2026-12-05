@@ -299,6 +299,13 @@ fn unread_from_ready() {
 }
 
 #[test]
+fn unread_channels_lists_private_ones_first() {
+    let mut store = Store::new();
+    store.apply(&ready());
+    assert_eq!(store.unread_channels(), vec![Id(51), Id(RANDOM)]);
+}
+
+#[test]
 fn unread_set_and_cleared_by_ack() {
     let mut store = Store::new();
     store.apply(&ready());

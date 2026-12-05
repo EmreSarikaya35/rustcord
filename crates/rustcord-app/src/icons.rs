@@ -87,6 +87,11 @@ icons! {
     ArrowLeft => "arrow-left", r#"<path d="M19 12H5M12 19l-7-7 7-7"/>"#;
     ArrowRight => "arrow-right", r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#;
     Help => "help", r#"<circle cx="12" cy="12" r="10"/><path d="M9.100 9a3 3 0 0 1 5.800 1c0 2-3 3-3 3M12 17h.010"/>"#;
+    Inbox => "inbox", r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.500 5.100 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.500-6.900A2 2 0 0 0 16.800 4H7.200a2 2 0 0 0-1.700 1.100z"/>"#;
+    UserPlus => "user-plus", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>"#;
+    Shield => "shield", r#"<path d="M20 13c0 5-3.500 7.500-7.700 8.900a1 1 0 0 1-.700 0C7.500 20.500 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.500-1.200 6.200-2.700a1.200 1.200 0 0 1 1.500 0C14.500 3.800 17 5 19 5a1 1 0 0 1 1 1z"/>"#;
+    Ban => "ban", r#"<circle cx="12" cy="12" r="10"/><path d="m4.900 4.900 14.200 14.200"/>"#;
+    List => "list", r#"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"#;
     Message => "message", r#"<path d="M7.900 20A9 9 0 1 0 4 16.100L2 22z"/>"#;
 }
 

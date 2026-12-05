@@ -352,6 +352,16 @@ impl Client {
         Self::messages_from(self.call(Method::GET, &route, &path, None).await?).await
     }
 
+    /// The newest messages that mention the user, in every server.
+    pub async fn get_mentions(&self) -> Result<Vec<Message>, RestError> {
+        let path = "/users/@me/mentions?limit=25&roles=true&everyone=true";
+        Self::messages_from(
+            self.call(Method::GET, "GET /users/@me/mentions", path, None)
+                .await?,
+        )
+        .await
+    }
+
     pub async fn set_pinned(
         &self,
         channel: Id,

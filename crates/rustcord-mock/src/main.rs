@@ -89,6 +89,7 @@ async fn main() {
         .route("/channels/{channel}/messages/{message}/ack", post(ack))
         .route("/channels/{channel}/typing", post(typing))
         .route("/channels/{channel}/pins", get(pins))
+        .route("/users/@me/mentions", get(mentions))
         .route("/channels/{channel}/pins/{message}", put(pin).delete(unpin))
         .route(
             "/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
@@ -583,6 +584,10 @@ async fn no_content() -> StatusCode {
 
 async fn pins(State(app): State<App>, Path(channel): Path<String>) -> Response {
     Json(app.world().pins(&channel)).into_response()
+}
+
+async fn mentions(State(app): State<App>) -> Response {
+    Json(app.world().mentions()).into_response()
 }
 
 async fn pin(
