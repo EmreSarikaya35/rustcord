@@ -119,6 +119,9 @@ pub enum Command {
     LeaveGuild(Id),
     /// Something only people with the right permissions may do in a server.
     Manage(Manage),
+    /// Asks who is banned from a server.
+    FetchBans(Id),
+    FetchAuditLog(Id),
     SetFriend {
         user: Id,
         friend: bool,
@@ -230,6 +233,22 @@ pub enum Manage {
     },
     DeleteChannel(Id),
     CreateRole(Id),
+    Unban {
+        guild: Id,
+        user: Id,
+    },
+    /// What a role or a member is allowed and denied in one channel.
+    Overwrite {
+        channel: Id,
+        target: Id,
+        member: bool,
+        allow: u64,
+        deny: u64,
+    },
+    ClearOverwrite {
+        channel: Id,
+        target: Id,
+    },
     EditRole {
         guild: Id,
         role: Id,
@@ -277,6 +296,14 @@ pub enum Manage {
 pub enum BackendEvent {
     /// The code of an invite that was asked for.
     Invite(String),
+    Bans {
+        guild: Id,
+        bans: Result<Vec<rustcord_proto::rest::Ban>, String>,
+    },
+    AuditLog {
+        guild: Id,
+        entries: Result<Vec<rustcord_proto::rest::AuditEntry>, String>,
+    },
     Gateway(Box<GatewayUpdate>),
     Latest {
         channel: Id,
@@ -1058,6 +1085,14 @@ async fn run(command: Command, context: Arc<Context>) {
             })
         }
         Command::LeaveGuild(guild) => failed(rest.leave_guild(guild).await),
+        Command::FetchBans(guild) => Some(BackendEvent::Bans {
+            guild,
+            bans: rest.get_bans(guild).await.map_err(describe),
+        }),
+        Command::FetchAuditLog(guild) => Some(BackendEvent::AuditLog {
+            guild,
+            entries: rest.get_audit_log(guild).await.map_err(describe),
+        }),
         Command::Manage(manage) => {
             use serde_json::json;
             match manage {
@@ -1069,6 +1104,27 @@ async fn run(command: Command, context: Arc<Context>) {
                 }
                 Manage::DeleteChannel(channel) => failed(rest.delete_channel(channel).await),
                 Manage::CreateRole(guild) => failed(rest.create_role(guild).await),
+                Manage::Unban { guild, user } => match rest.unban(guild, user).await {
+                    // The list is asked for again so it shows who is left.
+                    Ok(()) => Some(BackendEvent::Bans {
+                        guild,
+                        bans: rest.get_bans(guild).await.map_err(describe),
+                    }),
+                    Err(error) => Some(BackendEvent::ActionFailed(describe(error))),
+                },
+                Manage::Overwrite {
+                    channel,
+                    target,
+                    member,
+                    allow,
+                    deny,
+                } => failed(
+                    rest.set_overwrite(channel, target, member, allow, deny)
+                        .await,
+                ),
+                Manage::ClearOverwrite { channel, target } => {
+                    failed(rest.delete_overwrite(channel, target).await)
+                }
                 Manage::EditRole { guild, role, body } => {
                     failed(rest.edit_role(guild, role, &body).await)
                 }

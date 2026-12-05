@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::Id;
 use crate::client::ClientProperties;
-use crate::model::{Channel, Emoji, Message};
+use crate::model::{Channel, Emoji, Message, User};
 use crate::rest::RestError;
 use crate::rest::ratelimit::{Limiter, seconds};
 
@@ -79,6 +79,27 @@ impl fmt::Debug for Login {
             Self::MfaRequired { .. } => "Login::MfaRequired",
         })
     }
+}
+
+/// Someone banned from a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ban {
+    pub user: User,
+    pub reason: Option<String>,
+}
+
+/// One line of a server's audit log: who did what to whom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// Also tells when it happened.
+    pub id: Id,
+    pub user: Option<User>,
+    /// Discord's number for what was done, such as 22 for a ban.
+    pub action: u16,
+    pub target_id: Option<Id>,
+    /// The target, when it is a user the log knows.
+    pub target_user: Option<User>,
+    pub reason: Option<String>,
 }
 
 /// One page of search results.
@@ -588,6 +609,103 @@ impl Client {
         self.call(method, "PUT /guilds/:id/members/:id/roles/:id", &path, None)
             .await
             .map(drop)
+    }
+
+    /// Everyone banned from a server (the first thousand).
+    pub async fn get_bans(&self, guild: Id) -> Result<Vec<Ban>, RestError> {
+        let path = format!("/guilds/{guild}/bans?limit=1000");
+        let response = self
+            .call(Method::GET, "GET /guilds/:id/bans", &path, None)
+            .await?;
+        let body: Value = response.json().await?;
+        let bans = body.as_array().map(Vec::as_slice).unwrap_or_default();
+        Ok(bans
+            .iter()
+            .filter_map(|ban| {
+                Some(Ban {
+                    user: serde_json::from_value(ban.get("user")?.clone()).ok()?,
+                    reason: ban["reason"].as_str().map(str::to_owned),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn unban(&self, guild: Id, user: Id) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/bans/{user}");
+        self.call(Method::DELETE, "DELETE /guilds/:id/bans/:id", &path, None)
+            .await
+            .map(drop)
+    }
+
+    /// The newest entries of a server's audit log, newest first.
+    pub async fn get_audit_log(&self, guild: Id) -> Result<Vec<AuditEntry>, RestError> {
+        let path = format!("/guilds/{guild}/audit-logs?limit=50");
+        let response = self
+            .call(Method::GET, "GET /guilds/:id/audit-logs", &path, None)
+            .await?;
+        let body: Value = response.json().await?;
+        let users: Vec<User> = body["users"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|user| serde_json::from_value(user.clone()).ok())
+            .collect();
+        let id_of = |value: &Value| value.as_str().and_then(|id| id.parse::<u64>().ok()).map(Id);
+        let user_of = |id: Option<Id>| users.iter().find(|user| Some(user.id) == id).cloned();
+        let entries = body["audit_log_entries"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Ok(entries
+            .iter()
+            .filter_map(|entry| {
+                let target_id = id_of(&entry["target_id"]);
+                Some(AuditEntry {
+                    id: id_of(&entry["id"])?,
+                    user: user_of(id_of(&entry["user_id"])),
+                    action: u16::try_from(entry["action_type"].as_u64()?).ok()?,
+                    target_id,
+                    target_user: user_of(target_id),
+                    reason: entry["reason"].as_str().map(str::to_owned),
+                })
+            })
+            .collect())
+    }
+
+    /// Sets what a role (or, with `member`, one member) is allowed and
+    /// denied in a channel, beyond what its roles say.
+    pub async fn set_overwrite(
+        &self,
+        channel: Id,
+        target: Id,
+        member: bool,
+        allow: u64,
+        deny: u64,
+    ) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}/permissions/{target}");
+        let body =
+            json!({"type": u8::from(member), "allow": allow.to_string(), "deny": deny.to_string()});
+        self.call(
+            Method::PUT,
+            "PUT /channels/:id/permissions/:id",
+            &path,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn delete_overwrite(&self, channel: Id, target: Id) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}/permissions/{target}");
+        self.call(
+            Method::DELETE,
+            "DELETE /channels/:id/permissions/:id",
+            &path,
+            None,
+        )
+        .await
+        .map(drop)
     }
 
     /// Creates a role with Discord's defaults ("new role", no color).

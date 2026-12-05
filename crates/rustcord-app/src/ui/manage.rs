@@ -149,6 +149,23 @@ pub(crate) enum ManageAction {
         user: Id,
         seconds: Option<u32>,
     },
+    Bans(Id),
+    AuditLog(Id),
+    /// Opens what roles may do in a channel, on one of them if given.
+    ChannelPermissions {
+        channel: Id,
+        target: Option<Id>,
+    },
+    /// Moves one permission bit to denied (-1), left alone (0) or allowed.
+    Overwrite {
+        bit: u8,
+        state: i8,
+    },
+    SaveOverwrite {
+        channel: Id,
+        target: Id,
+    },
+    PickIcon(Id),
     /// Opens the roles of a server, on one of them if given.
     Roles {
         guild: Id,
@@ -203,6 +220,29 @@ pub(crate) fn channel_name(kind: ChannelKind, typed: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// A picture as Discord takes server icons: its bytes in a `data:` address.
+/// Refuses what Discord would: other kinds of files and those over 10 MB.
+pub(crate) fn icon_data_uri(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
+    use base64::Engine;
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let kind = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return Err("A server icon has to be a PNG, JPEG, GIF or WebP picture.".into()),
+    };
+    if bytes.len() > 10 * 1024 * 1024 {
+        return Err("That picture is larger than 10 MB.".into());
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{kind};base64,{data}"))
 }
 
 /// When a timeout ends, if it has not ended yet.
@@ -396,6 +436,55 @@ impl AppView {
                 self.command(Command::Manage(Manage::Timeout { guild, user, until }));
                 false
             }
+            ManageAction::Bans(guild) => {
+                self.bans = None;
+                self.command(Command::FetchBans(guild));
+                self.overlay = Some(Overlay::Bans(guild));
+                false
+            }
+            ManageAction::AuditLog(guild) => {
+                self.audit_log = None;
+                self.command(Command::FetchAuditLog(guild));
+                self.overlay = Some(Overlay::AuditLog(guild));
+                false
+            }
+            ManageAction::ChannelPermissions { channel, target } => {
+                let existing = target.and_then(|target| {
+                    self.store
+                        .channel(channel)?
+                        .permission_overwrites
+                        .iter()
+                        .find(|overwrite| overwrite.id == target)
+                });
+                self.overwrite_form = existing.map_or((0, 0), |o| (o.allow.0, o.deny.0));
+                self.overlay = Some(Overlay::ChannelPermissions { channel, target });
+                false
+            }
+            ManageAction::Overwrite { bit, state } => {
+                super::moderation::set_overwrite_state(&mut self.overwrite_form, bit, state);
+                false
+            }
+            ManageAction::SaveOverwrite { channel, target } => {
+                let (allow, deny) = self.overwrite_form;
+                // Anything that is not a role of the server is a member.
+                let member = self
+                    .store
+                    .channel(channel)
+                    .and_then(|channel| channel.guild_id)
+                    .is_none_or(|guild| self.store.role(guild, target).is_none());
+                self.command(Command::Manage(Manage::Overwrite {
+                    channel,
+                    target,
+                    member,
+                    allow,
+                    deny,
+                }));
+                false
+            }
+            ManageAction::PickIcon(guild) => {
+                self.pick_icon(guild, window, cx);
+                false
+            }
             ManageAction::Roles { guild, role } => {
                 let found = role.and_then(|role| self.store.role(guild, role));
                 if let Some(found) = found {
@@ -480,11 +569,55 @@ impl AppView {
             }
             ManageAction::Do(manage) => {
                 // Roles are flipped in a dialog that stays open to show them.
-                let closes = !matches!(manage, Manage::Role { .. } | Manage::CreateRole(_));
+                let closes = !matches!(
+                    manage,
+                    Manage::Role { .. }
+                        | Manage::CreateRole(_)
+                        | Manage::Unban { .. }
+                        | Manage::ClearOverwrite { .. }
+                );
                 self.command(Command::Manage(manage));
                 closes
             }
         }
+    }
+
+    /// Asks for a picture and makes it the server's icon.
+    fn pick_icon(&mut self, guild: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let picture = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| icon_data_uri(&path, &bytes));
+            let _ = this.update(cx, |this, cx| {
+                match picture {
+                    Ok(icon) => {
+                        this.command(Command::Manage(Manage::EditGuild {
+                            guild,
+                            body: json!({"icon": icon}),
+                        }));
+                        this.overlay = None;
+                    }
+                    Err(error) => {
+                        this.overlay = None;
+                        this.notice = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn member_name(&self, guild: Id, user: Id) -> String {
@@ -516,6 +649,15 @@ impl AppView {
                     ManageAction::NewChannel {
                         guild,
                         parent: Some(channel.id),
+                    },
+                ));
+            }
+            if may(Permissions::MANAGE_ROLES) {
+                items.push(item(
+                    "Permissions",
+                    ManageAction::ChannelPermissions {
+                        channel: channel.id,
+                        target: None,
                     },
                 ));
             }
@@ -576,8 +718,14 @@ impl AppView {
         if self.store.may(guild, None, Permissions::MANAGE_ROLES) {
             items.push(item("Roles", ManageAction::Roles { guild, role: None }));
         }
+        if self.store.may(guild, None, Permissions::BAN_MEMBERS) {
+            items.push(item("Bans", ManageAction::Bans(guild)));
+        }
+        if self.store.may(guild, None, Permissions::VIEW_AUDIT_LOG) {
+            items.push(item("Audit log", ManageAction::AuditLog(guild)));
+        }
         if self.store.may(guild, None, Permissions::MANAGE_GUILD) {
-            items.push(item("Rename server", ManageAction::EditGuild(guild)));
+            items.push(item("Server settings", ManageAction::EditGuild(guild)));
         }
         items
     }
@@ -785,9 +933,37 @@ impl AppView {
             .guild(guild)
             .map(|guild| guild.name.clone())
             .unwrap_or_default();
-        dialog(handle, "Rename Server", name.into())
+        let has_icon = self
+            .store
+            .guild(guild)
+            .is_some_and(|guild| guild.icon.is_some());
+        let mut icon = div().flex().gap_2().child(
+            button("guild-icon", "Choose a picture…", theme::bg_selected())
+                .on_click(act(handle, Action::Manage(ManageAction::PickIcon(guild)))),
+        );
+        if has_icon {
+            icon = icon.child(
+                button("guild-icon-remove", "Remove icon", theme::bg_selected()).on_click(act(
+                    handle,
+                    Action::Manage(ManageAction::Do(Manage::EditGuild {
+                        guild,
+                        body: json!({"icon": null}),
+                    })),
+                )),
+            );
+        }
+        dialog(handle, "Server Settings", name.into())
             .child(Self::label("NAME"))
             .child(Input::new(&self.prompt_input))
+            .child(Self::label("ICON"))
+            .child(icon)
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child("A PNG, JPEG, GIF or WebP picture, best square and at least 512 pixels wide."),
+            )
             .child(div().pt_4().flex().justify_end().child(Self::footer(
                 handle,
                 "Save",
@@ -1181,6 +1357,24 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_become_data_addresses() {
+        use std::path::Path;
+        assert_eq!(
+            icon_data_uri(Path::new("/tmp/Logo.PNG"), b"abc").unwrap(),
+            "data:image/png;base64,YWJj"
+        );
+        assert!(
+            icon_data_uri(Path::new("a.jpeg"), b"x")
+                .unwrap()
+                .starts_with("data:image/jpeg;")
+        );
+        assert!(icon_data_uri(Path::new("notes.txt"), b"x").is_err());
+        assert!(icon_data_uri(Path::new("noextension"), b"x").is_err());
+        let huge = vec![0u8; 10 * 1024 * 1024 + 1];
+        assert!(icon_data_uri(Path::new("big.png"), &huge).is_err());
+    }
 
     #[test]
     fn spans_read_like_discord() {

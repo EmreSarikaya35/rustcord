@@ -526,3 +526,72 @@ async fn server_management_requests() {
     client.kick(guild, user).await.unwrap();
     client.ban(guild, user, 0).await.unwrap();
 }
+
+#[tokio::test]
+async fn bans_audit_log_and_channel_permissions() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/guilds/5/bans"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user": {"id": "7", "username": "spammer"}, "reason": "ads"},
+            {"user": {"id": "8", "username": "quiet"}, "reason": null},
+            {"broken": true}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/guilds/5/audit-logs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "users": [{"id": "1", "username": "mod"}, {"id": "7", "username": "spammer"}],
+            "audit_log_entries": [
+                {"id": "900", "user_id": "1", "target_id": "7", "action_type": 22, "reason": "ads"},
+                {"id": "899", "user_id": "1", "target_id": "20", "action_type": 11},
+                {"id": "898", "user_id": null, "target_id": null, "action_type": 1}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/channels/20/permissions/9"))
+        .and(body_json(
+            json!({"type": 0, "allow": "1024", "deny": "2048"}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/channels/20/permissions/9"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/guilds/5/bans/7"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let bans = client.get_bans(Id(5)).await.unwrap();
+    assert_eq!(bans.len(), 2);
+    assert_eq!(bans[0].user.username, "spammer");
+    assert_eq!(bans[0].reason.as_deref(), Some("ads"));
+    assert_eq!(bans[1].reason, None);
+
+    let log = client.get_audit_log(Id(5)).await.unwrap();
+    assert_eq!(log.len(), 3);
+    assert_eq!((log[0].id, log[0].action), (Id(900), 22));
+    assert_eq!(log[0].user.as_ref().unwrap().username, "mod");
+    assert_eq!(log[0].target_user.as_ref().unwrap().username, "spammer");
+    assert_eq!(log[1].target_id, Some(Id(20)));
+    assert_eq!(log[1].target_user, None);
+    assert_eq!(log[2].user, None);
+
+    client
+        .set_overwrite(Id(20), Id(9), false, 1024, 2048)
+        .await
+        .unwrap();
+    client.delete_overwrite(Id(20), Id(9)).await.unwrap();
+    client.unban(Id(5), Id(7)).await.unwrap();
+}

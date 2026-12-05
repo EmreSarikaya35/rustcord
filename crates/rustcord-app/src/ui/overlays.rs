@@ -202,6 +202,18 @@ impl AppView {
                 let (guild, role) = (*guild, *role);
                 self.render_roles(&handle, guild, role)
             }
+            Overlay::Bans(guild) => {
+                let guild = *guild;
+                self.render_bans(&handle, guild)
+            }
+            Overlay::AuditLog(guild) => {
+                let guild = *guild;
+                self.render_audit_log(&handle, guild)
+            }
+            Overlay::ChannelPermissions { channel, target } => {
+                let (channel, target) = (*channel, *target);
+                self.render_channel_permissions(&handle, channel, target)
+            }
             Overlay::Invite(link) => {
                 let link = link.clone();
                 self.render_invite(&handle, link)

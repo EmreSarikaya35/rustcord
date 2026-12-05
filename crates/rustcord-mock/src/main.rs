@@ -107,7 +107,13 @@ async fn main() {
             "/guilds/{guild}/members/{user}/roles/{role}",
             put(add_role).delete(remove_role),
         )
-        .route("/guilds/{guild}/bans/{user}", put(remove_member))
+        .route("/guilds/{guild}/bans/{user}", put(ban_member).delete(unban))
+        .route("/guilds/{guild}/bans", get(bans))
+        .route("/guilds/{guild}/audit-logs", get(audit_log))
+        .route(
+            "/channels/{channel}/permissions/{target}",
+            put(set_overwrite).delete(delete_overwrite),
+        )
         .route("/guilds/{guild}/roles", post(create_role))
         .route(
             "/guilds/{guild}/roles/{role}",
@@ -603,7 +609,62 @@ async fn remove_role(
     StatusCode::NO_CONTENT
 }
 
-/// Kicks or bans: either way the member is gone.
+async fn bans(State(app): State<App>) -> Response {
+    Json(app.world().bans()).into_response()
+}
+
+async fn audit_log(State(app): State<App>) -> Response {
+    Json(app.world().audit_log()).into_response()
+}
+
+async fn unban(State(app): State<App>, Path((_guild, user)): Path<(String, String)>) -> StatusCode {
+    let mut world = app.world();
+    world.unban(&user);
+    world.log(23, Some(&user));
+    StatusCode::NO_CONTENT
+}
+
+async fn ban_member(state: State<App>, path: Path<(String, String)>) -> StatusCode {
+    {
+        let mut world = state.world();
+        world.ban(&path.1);
+        world.log(22, Some(&path.1));
+    }
+    remove_member(state, path).await
+}
+
+async fn set_overwrite(
+    State(app): State<App>,
+    Path((channel, target)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let edited = {
+        let mut world = app.world();
+        world.log(14, Some(&channel));
+        world.set_overwrite(&channel, &target, Some(&body))
+    };
+    if let Some(channel) = edited {
+        app.emit("CHANNEL_UPDATE", channel);
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn delete_overwrite(
+    State(app): State<App>,
+    Path((channel, target)): Path<(String, String)>,
+) -> StatusCode {
+    let edited = {
+        let mut world = app.world();
+        world.log(15, Some(&channel));
+        world.set_overwrite(&channel, &target, None)
+    };
+    if let Some(channel) = edited {
+        app.emit("CHANNEL_UPDATE", channel);
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// Kicks (or, after a ban was noted, bans): either way the member is gone.
 async fn remove_member(
     State(app): State<App>,
     Path((guild, user)): Path<(String, String)>,
@@ -666,8 +727,11 @@ async fn edit_guild(
     Path(_guild): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let name = body["name"].as_str().unwrap_or("Rustaceans");
-    let guild = app.world().rename_guild(name);
+    let guild = {
+        let mut world = app.world();
+        world.log(1, None);
+        world.edit_guild(&body)
+    };
     app.emit("GUILD_UPDATE", guild.clone());
     Json(guild).into_response()
 }

@@ -7871,6 +7871,7 @@ dependencies = [
 name = "rustcord-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
  "gpui-kit",

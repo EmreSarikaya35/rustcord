@@ -14,6 +14,7 @@ impl Permissions {
     pub const BAN_MEMBERS: Self = Self(1 << 2);
     pub const MANAGE_CHANNELS: Self = Self(1 << 4);
     pub const MANAGE_GUILD: Self = Self(1 << 5);
+    pub const VIEW_AUDIT_LOG: Self = Self(1 << 7);
     pub const MANAGE_NICKNAMES: Self = Self(1 << 27);
     pub const MANAGE_ROLES: Self = Self(1 << 28);
     pub const MODERATE_MEMBERS: Self = Self(1 << 40);

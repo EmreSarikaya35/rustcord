@@ -7,6 +7,7 @@ mod keybinds;
 mod login;
 mod manage;
 mod memo;
+mod moderation;
 mod overlays;
 mod panels;
 pub mod rows;
@@ -131,6 +132,14 @@ pub(crate) enum Overlay {
     },
     /// An invite link that was just made.
     Invite(SharedString),
+    /// Who is banned from a server.
+    Bans(Id),
+    AuditLog(Id),
+    /// What a role or member may do in one channel.
+    ChannelPermissions {
+        channel: Id,
+        target: Option<Id>,
+    },
     /// The roles of a server, with one of them being changed.
     Roles {
         guild: Id,
@@ -504,6 +513,11 @@ pub struct AppView {
     topic_input: Entity<InputState>,
     manage_form: manage::ManageForm,
     role_form: manage::RoleForm,
+    /// Allowed and denied bits of the channel permissions being changed.
+    overwrite_form: (u64, u64),
+    /// What a server's ban list and audit log answered; `None` while asked.
+    bans: Option<Result<Vec<rustcord_proto::rest::Ban>, String>>,
+    audit_log: Option<Result<Vec<rustcord_proto::rest::AuditEntry>, String>>,
     profile_name: Entity<InputState>,
     profile_pronouns: Entity<InputState>,
     profile_bio: Entity<InputState>,
@@ -712,6 +726,9 @@ impl AppView {
             topic_input,
             manage_form: manage::ManageForm::default(),
             role_form: manage::RoleForm::default(),
+            overwrite_form: (0, 0),
+            bans: None,
+            audit_log: None,
             profile_name,
             profile_pronouns,
             profile_bio,
@@ -1102,6 +1119,16 @@ impl AppView {
                 self.profile_fetched = Some((bio, pronouns));
             }
             BackendEvent::ProfileSaved => self.profile_note = Some("Saved.".into()),
+            BackendEvent::Bans { guild, bans } => {
+                if matches!(self.overlay, Some(Overlay::Bans(open)) if open == guild) {
+                    self.bans = Some(bans);
+                }
+            }
+            BackendEvent::AuditLog { guild, entries } => {
+                if matches!(self.overlay, Some(Overlay::AuditLog(open)) if open == guild) {
+                    self.audit_log = Some(entries);
+                }
+            }
             BackendEvent::Invite(code) => {
                 self.overlay = Some(Overlay::Invite(format!("https://discord.gg/{code}").into()));
             }

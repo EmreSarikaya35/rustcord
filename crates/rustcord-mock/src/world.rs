@@ -60,6 +60,11 @@ pub struct World {
     guild_name: String,
     /// The roles of the first server.
     roles: Vec<Value>,
+    /// Who is banned from it, with the reason, and what its audit log says,
+    /// newest first.
+    bans: Vec<Value>,
+    audit: Vec<Value>,
+    has_icon: bool,
 }
 
 fn user(id: &str) -> Value {
@@ -151,11 +156,17 @@ impl World {
             added_channels: Vec::new(),
             member_edits: HashMap::new(),
             removed: HashSet::new(),
+            bans: vec![
+                json!({"user": {"id": "30", "username": "freenitro", "global_name": "Free Nitro"}, "reason": "Scam links"}),
+                json!({"user": {"id": "31", "username": "loud_larry", "global_name": null}, "reason": null}),
+            ],
+            audit: Vec::new(),
+            has_icon: true,
             guild_name: "Rustaceans".to_owned(),
             roles: match json!([
                 {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
                 // Moderators may manage channels, the server, roles, nicknames and members.
-                {"id": "7", "name": "Moderators", "permissions": "1099914289207", "position": 3, "color": 0x00e6_7e22, "hoist": true},
+                {"id": "7", "name": "Moderators", "permissions": "1099914289335", "position": 3, "color": 0x00e6_7e22, "hoist": true},
                 {"id": "8", "name": "Contributors", "permissions": "0", "position": 2, "color": 0x003b_a55d, "hoist": true},
                 {"id": "13", "name": "Helpers", "permissions": "0", "position": 1, "color": 0x0034_98db, "hoist": false},
                 {"id": "14", "name": "Build bot", "permissions": "0", "position": 1, "color": 0, "hoist": false, "managed": true}
@@ -201,7 +212,93 @@ impl World {
                     .push(message);
             }
         }
+        let hour = 3_600_000;
+        world.log_at(now - 26 * hour, "2", 22, Some("30"), Some("Scam links"));
+        world.log_at(now - 25 * hour, "2", 72, Some("30"), None);
+        world.log_at(now - 5 * hour, "2", 22, Some("31"), None);
+        world.log_at(now - 3 * hour, "2", 10, Some("106"), None);
+        world.log_at(now - 2 * hour, "2", 25, Some("3"), None);
+        world.log_at(now - hour, "2", 40, None, None);
         world
+    }
+
+    fn log_at(
+        &mut self,
+        ms: u64,
+        by: &str,
+        action: u16,
+        target: Option<&str>,
+        reason: Option<&str>,
+    ) {
+        let id = self.snowflake(ms);
+        self.audit.insert(
+            0,
+            json!({"id": id, "user_id": by, "target_id": target, "action_type": action, "reason": reason}),
+        );
+    }
+
+    /// Writes down something the user just did in the first server.
+    pub fn log(&mut self, action: u16, target: Option<&str>) {
+        self.log_at(now_ms(), ME, action, target, None);
+    }
+
+    pub fn audit_log(&self) -> Value {
+        let mut users: Vec<Value> = NAMES.iter().map(|(id, _)| user(id)).collect();
+        users.push(self.me());
+        users.extend(self.bans.iter().map(|ban| ban["user"].clone()));
+        json!({"audit_log_entries": self.audit, "users": users, "webhooks": [], "integrations": []})
+    }
+
+    pub fn bans(&self) -> Value {
+        Value::Array(self.bans.clone())
+    }
+
+    pub fn ban(&mut self, id: &str) {
+        self.bans.push(json!({"user": user(id), "reason": null}));
+    }
+
+    pub fn unban(&mut self, id: &str) {
+        self.bans.retain(|ban| ban["user"]["id"] != id);
+    }
+
+    /// Sets or removes what a role or member may do in a channel.
+    pub fn set_overwrite(
+        &mut self,
+        channel: &str,
+        target: &str,
+        overwrite: Option<&Value>,
+    ) -> Option<Value> {
+        let mut overwrites = self.channel(channel)?["permission_overwrites"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        overwrites.retain(|existing| existing["id"] != target);
+        if let Some(overwrite) = overwrite {
+            let mut overwrite = overwrite.clone();
+            overwrite["id"] = json!(target);
+            overwrites.push(overwrite);
+        }
+        self.edit_channel(channel, &json!({"permission_overwrites": overwrites}))
+    }
+
+    fn guild_event(&self) -> Value {
+        let icon = if self.has_icon {
+            json!("rusticon")
+        } else {
+            Value::Null
+        };
+        json!({"id": "100", "name": self.guild_name, "icon": icon, "owner_id": "2"})
+    }
+
+    /// Changes the first server's name and icon as far as the patch says.
+    pub fn edit_guild(&mut self, patch: &Value) -> Value {
+        if let Some(name) = patch["name"].as_str() {
+            self.guild_name = name.to_owned();
+        }
+        if let Some(icon) = patch.get("icon") {
+            self.has_icon = !icon.is_null();
+        }
+        self.guild_event()
     }
 
     fn snowflake(&mut self, ms: u64) -> String {
@@ -362,11 +459,6 @@ impl World {
         self.roles.retain(|role| role["id"] != id);
     }
 
-    pub fn rename_guild(&mut self, name: &str) -> Value {
-        self.guild_name = name.to_owned();
-        json!({"id": "100", "name": name, "icon": "rusticon", "owner_id": "2"})
-    }
-
     /// One channel of the first server as events carry it.
     pub fn channel(&self, id: &str) -> Option<Value> {
         let mut channel = self
@@ -474,7 +566,7 @@ impl World {
             "guilds": [
                 {
                     "id": "100", "member_count": 12, "large": false, "data_mode": "full", "joined_at": "2024-01-01T00:00:00+00:00",
-                    "properties": {"id": "100", "name": self.guild_name, "icon": "rusticon", "owner_id": "2"},
+                    "properties": self.guild_event(),
                     "roles": self.roles,
                     "emojis": [{"id": "7001", "name": "ferris", "animated": false}, {"id": "7002", "name": "partyferris", "animated": true}],
                     "channels": self.channels_100(),
