@@ -5,6 +5,7 @@ name: Build apps
 on:
   push:
     branches: [main]
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 concurrency:
