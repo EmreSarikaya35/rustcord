@@ -515,7 +515,7 @@ impl World {
             {"id": "106", "type": 0, "name": "mods-only", "position": 3, "parent_id": "110", "last_message_id": last("106"),
                 "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "1024"},
                     {"id": "7", "type": 0, "allow": "1024", "deny": "0"}]},
-            {"id": "107", "type": 0, "name": "secret-admin", "position": 4, "parent_id": "110",
+            {"id": "107", "type": 0, "name": "secret-admin", "topic": "Release planning for the admins.", "position": 4, "parent_id": "110",
                 "permission_overwrites": [{"id": "100", "type": 0, "allow": "0", "deny": "1024"}]},
             {"id": "120", "type": 4, "name": "Voice channels", "position": 1},
             {"id": "121", "type": 2, "name": "Lounge", "position": 0, "parent_id": "120", "bitrate": 64000, "user_limit": 0},

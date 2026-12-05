@@ -901,3 +901,49 @@ fn slow_mode_spares_those_who_manage() {
     ));
     assert_eq!(store.slowmode(Id(101)), 0);
 }
+
+#[test]
+fn the_message_log_keeps_deleted_and_edited_messages() {
+    let mut store = opened();
+    store.set_message_log(true);
+    store.apply(&ev(
+        "MESSAGE_UPDATE",
+        json!({"id": "902", "channel_id": GENERAL.to_string(), "content": "second"}),
+    ));
+    store.apply(&ev(
+        "MESSAGE_UPDATE",
+        json!({"id": "902", "channel_id": GENERAL.to_string(), "content": "third"}),
+    ));
+    // An update that does not change the text adds nothing.
+    store.apply(&ev(
+        "MESSAGE_UPDATE",
+        json!({"id": "902", "channel_id": GENERAL.to_string(), "content": "third", "pinned": true}),
+    ));
+    assert_eq!(store.earlier_texts(Id(902)), ["m902", "second"]);
+
+    let changes = store.apply(&ev(
+        "MESSAGE_DELETE",
+        json!({"id": "902", "channel_id": GENERAL.to_string()}),
+    ));
+    assert_eq!(changes, vec![Change::MessagesChanged(Id(GENERAL))]);
+    assert_eq!(ids(&store, GENERAL), vec![901, 902, 903]);
+    assert!(store.is_deleted(Id(902)));
+    assert!(!store.is_deleted(Id(901)));
+    // A message that was never loaded is not logged.
+    let changes = store.apply(&ev(
+        "MESSAGE_DELETE",
+        json!({"id": "5", "channel_id": GENERAL.to_string()}),
+    ));
+    assert!(changes.is_empty());
+    store.apply(&ev(
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": ["901"], "channel_id": GENERAL.to_string()}),
+    ));
+    assert!(store.is_deleted(Id(901)));
+
+    // Turning the log off forgets everything it kept.
+    store.set_message_log(false);
+    assert_eq!(ids(&store, GENERAL), vec![903]);
+    assert!(store.earlier_texts(Id(902)).is_empty());
+    assert!(!store.is_deleted(Id(902)));
+}

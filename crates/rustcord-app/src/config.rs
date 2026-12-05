@@ -167,6 +167,8 @@ pub struct Settings {
     /// The accounts that can be switched to. Their tokens are in the
     /// system keychain, never here.
     pub accounts: Vec<SavedAccount>,
+    /// The plugins that are switched on, by their settings key.
+    pub plugins: std::collections::BTreeSet<String>,
     /// Play animated pictures instead of showing their first frame.
     pub play_gifs: bool,
     pub keybinds: Keybinds,
@@ -213,6 +215,7 @@ impl Default for Settings {
             developer_mode: true,
             reduce_motion: false,
             accounts: Vec::new(),
+            plugins: std::collections::BTreeSet::new(),
             play_gifs: true,
             keybinds: Keybinds::default(),
             global_keybinds: true,
@@ -220,11 +223,21 @@ impl Default for Settings {
     }
 }
 
+/// The folder installed plugin scripts are kept in.
+pub fn plugins_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("rustcord").join("plugins"))
+}
+
 fn settings_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("rustcord").join("settings.json"))
 }
 
 impl Settings {
+    /// Whether a built-in plugin is switched on.
+    pub fn plugin(&self, plugin: crate::plugins::Builtin) -> bool {
+        self.plugins.contains(plugin.key())
+    }
+
     /// Whether to ask the official client for its build number now, given
     /// the time in seconds since 1970.
     pub fn should_detect_build(&self, now: u64) -> bool {

@@ -44,6 +44,10 @@ pub struct Row {
     pub embeds: Vec<EmbedCard>,
     pub reactions: Vec<ReactionChip>,
     pub edited: bool,
+    /// Deleted, and kept on screen by the MessageLogger plugin.
+    pub deleted: bool,
+    /// What the message said before it was edited, oldest first.
+    pub earlier: Vec<SharedString>,
     /// Highlighted because it mentions the user.
     pub mentioned: bool,
     pub pinned: bool,
@@ -583,6 +587,12 @@ fn message_row(
         embeds,
         reactions,
         edited: message.edited_timestamp.is_some(),
+        deleted: store.is_deleted(message.id),
+        earlier: store
+            .earlier_texts(message.id)
+            .iter()
+            .map(|text| text.clone().into())
+            .collect(),
         mentioned,
         pinned: message.pinned,
         own: Some(message.author.id) == me,

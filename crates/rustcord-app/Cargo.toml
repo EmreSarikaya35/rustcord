@@ -40,6 +40,7 @@ nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 xcap = { version = "0.9.11", optional = true }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 emojis = "0.9.1"
+rhai = { version = "1.27.0", default-features = false, features = ["std", "sync"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = "0.13.2"

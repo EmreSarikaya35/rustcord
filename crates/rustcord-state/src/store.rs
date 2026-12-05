@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rustcord_proto::Id;
@@ -17,6 +17,10 @@ pub const TYPING_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Most users remembered for name lookups before the cache is pruned.
 const MAX_CACHED_USERS: usize = 20_000;
+/// Most deleted or edited messages the message log remembers.
+const MAX_LOGGED: usize = 5_000;
+/// Most earlier texts kept for one edited message.
+const MAX_EDITS_PER_MESSAGE: usize = 20;
 
 /// What a call changed, so the UI can redraw only that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +110,12 @@ pub struct Store {
     threads: HashMap<Id, Vec<Id>>,
     private_channels: Vec<Id>,
     buffers: HashMap<Id, MessageBuffer>,
+    /// Whether deleted messages and earlier texts of edited ones are kept.
+    message_log: bool,
+    /// Messages that were deleted while the log was on; they stay in view.
+    deleted: HashSet<Id>,
+    /// What edited messages said before, oldest first.
+    edits: HashMap<Id, Vec<String>>,
     read: HashMap<Id, ReadMarker>,
     users: HashMap<Id, User>,
     members: HashMap<(Id, Id), MemberInfo>,
@@ -377,6 +387,54 @@ impl Store {
             .collect();
         roles.sort_by_key(|(role, _)| (std::cmp::Reverse(role.position), role.id));
         roles
+    }
+
+    /// Turns the message log on or off. While on, a deleted message stays
+    /// in view marked as deleted, and an edited one keeps what it said
+    /// before. Nothing is written to disk; turning it off forgets it all.
+    pub fn set_message_log(&mut self, on: bool) {
+        if self.message_log == on {
+            return;
+        }
+        self.message_log = on;
+        if !on {
+            for buffer in self.buffers.values_mut() {
+                for id in &self.deleted {
+                    buffer.remove(*id);
+                }
+            }
+            self.deleted.clear();
+            self.edits.clear();
+        }
+    }
+
+    /// Whether the message was deleted and is only kept by the message log.
+    pub fn is_deleted(&self, message: Id) -> bool {
+        self.deleted.contains(&message)
+    }
+
+    /// What the message said before each edit, oldest first.
+    pub fn earlier_texts(&self, message: Id) -> &[String] {
+        self.edits.get(&message).map_or(&[], Vec::as_slice)
+    }
+
+    /// Removes a message, or only marks it when the message log is on.
+    /// Returns whether the channel's view changed.
+    fn delete_message(&mut self, channel: Id, id: Id) -> bool {
+        if !self.message_log {
+            return self.buffers.get_mut(&channel).is_some_and(|b| b.remove(id));
+        }
+        if self.buffers.get(&channel).and_then(|b| b.get(id)).is_none() {
+            return false;
+        }
+        if self.deleted.len() >= MAX_LOGGED {
+            for old in self.deleted.drain() {
+                for buffer in self.buffers.values_mut() {
+                    buffer.remove(old);
+                }
+            }
+        }
+        self.deleted.insert(id)
     }
 
     pub fn can_view(&self, channel: Id) -> bool {
@@ -817,6 +875,20 @@ impl Store {
             Event::MessageCreate(message) => self.on_message_create(message),
             Event::MessageUpdate(update) => {
                 let channel = update.channel_id;
+                if self.message_log
+                    && let Some(new) = &update.content
+                    && let Some(old) = self.buffers.get(&channel).and_then(|b| b.get(update.id))
+                    && old.content != *new
+                    && !old.content.is_empty()
+                {
+                    if self.edits.len() >= MAX_LOGGED {
+                        self.edits.clear();
+                    }
+                    let earlier = self.edits.entry(update.id).or_default();
+                    if earlier.len() < MAX_EDITS_PER_MESSAGE {
+                        earlier.push(old.content.clone());
+                    }
+                }
                 let changed = self
                     .buffers
                     .get_mut(&channel)
@@ -824,19 +896,13 @@ impl Store {
                 messages_changed(channel, changed)
             }
             Event::MessageDelete { id, channel_id } => {
-                let changed = self
-                    .buffers
-                    .get_mut(channel_id)
-                    .is_some_and(|b| b.remove(*id));
+                let changed = self.delete_message(*channel_id, *id);
                 messages_changed(*channel_id, changed)
             }
             Event::MessageDeleteBulk { ids, channel_id } => {
-                let Some(buffer) = self.buffers.get_mut(channel_id) else {
-                    return Vec::new();
-                };
                 let mut changed = false;
                 for id in ids {
-                    changed |= buffer.remove(*id);
+                    changed |= self.delete_message(*channel_id, *id);
                 }
                 messages_changed(*channel_id, changed)
             }
@@ -1186,7 +1252,9 @@ impl Store {
     }
 
     fn on_ready(&mut self, ready: &Ready) -> Vec<Change> {
+        let message_log = self.message_log;
         *self = Self::default();
+        self.message_log = message_log;
         self.me = Some(ready.user.clone());
         self.status = ready.status;
         for guild in &ready.guilds {

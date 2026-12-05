@@ -889,6 +889,18 @@ impl AppView {
                     ),
             );
         }
+        for earlier in &row.earlier {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_1()
+                    .text_color(theme::text_muted())
+                    .child(div().min_w_0().line_through().child(earlier.clone()))
+                    .child(div().text_size(px(10.0)).child(t("(before the edit)"))),
+            );
+        }
         if !row.body.text.is_empty() {
             let body = rich_text("body", &row.body, message, handle);
             content = content.child(
@@ -909,11 +921,18 @@ impl AppView {
                             .text_color(theme::text_muted())
                             .child(row.time.clone())
                     }))
+                    .when(row.deleted, |body| body.text_color(theme::danger()))
                     .children(row.edited.then(|| {
                         div()
                             .text_size(px(10.0))
                             .text_color(theme::text_muted())
                             .child("(edited)")
+                    }))
+                    .children(row.deleted.then(|| {
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme::danger())
+                            .child(t("(deleted)"))
                     })),
             );
         }

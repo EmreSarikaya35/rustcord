@@ -139,6 +139,10 @@ impl MessageBuffer {
         true
     }
 
+    pub(crate) fn get(&self, id: Id) -> Option<&Message> {
+        self.position(id).ok().map(|index| &self.messages[index])
+    }
+
     pub(crate) fn edit_reactions(
         &mut self,
         id: Id,

@@ -59,6 +59,8 @@ pub(super) struct ChannelEntry {
     muted: bool,
     indent: bool,
     locked: bool,
+    /// Listed by the ShowHiddenChannels plugin only: it cannot be opened.
+    hidden: bool,
 }
 
 #[derive(Clone)]
@@ -496,6 +498,9 @@ impl AppView {
         let store = &self.store;
         let cdn_base = &self.endpoints.cdn;
         let channels = store.channels_in(guild);
+        let show_hidden = self
+            .settings
+            .plugin(crate::plugins::Builtin::ShowHiddenChannels);
         let mut categories: Vec<&Channel> = channels
             .iter()
             .copied()
@@ -510,7 +515,7 @@ impl AppView {
                     c.kind != ChannelKind::GuildCategory
                         && !c.kind.is_thread()
                         && c.parent_id == parent
-                        && store.can_view(c.id)
+                        && (show_hidden || store.can_view(c.id))
                 })
                 .collect();
             // Voice channels sit below text channels, as in the official client.
@@ -524,11 +529,12 @@ impl AppView {
                 id: channel.id,
                 kind: channel.kind,
                 name: channel.name.clone().unwrap_or_else(|| "channel".to_owned()),
-                unread: store.is_unread(channel.id),
+                unread: store.is_unread(channel.id) && store.can_view(channel.id),
                 mentions: store.mention_count(channel.id),
                 muted: store.is_muted(channel.id),
                 indent,
                 locked: !is_text(channel.kind),
+                hidden: !store.can_view(channel.id),
             }));
         };
         let push_group = |entries: &mut Vec<Entry>, group: Vec<&Channel>, collapsed: bool| {
@@ -603,7 +609,7 @@ impl AppView {
         row_base(("channel", id.0), selected)
             .when(channel.indent, |row| row.ml_4())
             .when(channel.muted && !selected, |row| row.opacity(0.5))
-            .when(channel.locked, |row| row.opacity(0.5))
+            .when(channel.locked || channel.hidden, |row| row.opacity(0.5))
             .text_color(color)
             .when(loud, |row| row.font_weight(FontWeight::SEMIBOLD))
             .children(loud.then(|| {
@@ -618,13 +624,22 @@ impl AppView {
             }))
             .child(icon(shape, 18.0, theme::text_muted()))
             .child(div().flex_1().truncate().child(channel.name))
+            .children(
+                channel
+                    .hidden
+                    .then(|| icon(Icon::Lock, 14.0, theme::text_muted())),
+            )
             .children((channel.mentions > 0).then(|| badge(channel.mentions)))
-            .when(channel.kind.is_voice(), |row| {
+            .when(channel.hidden, |row| {
+                row.on_click(act(handle, Action::HiddenChannel(id)))
+            })
+            .when(channel.kind.is_voice() && !channel.hidden, |row| {
                 row.on_click(act(handle, Action::VoiceChannel(id)))
             })
-            .when(!channel.locked && !channel.kind.is_voice(), |row| {
-                row.on_click(act(handle, Action::SelectChannel(id)))
-            })
+            .when(
+                !channel.hidden && !channel.locked && !channel.kind.is_voice(),
+                |row| row.on_click(act(handle, Action::SelectChannel(id))),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 menu(handle, move |this| {

@@ -14,6 +14,7 @@ mod keybinds;
 mod keystate;
 mod log;
 mod notify;
+mod plugins;
 mod rich;
 mod search;
 mod theme;

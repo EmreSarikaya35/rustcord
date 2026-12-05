@@ -623,3 +623,24 @@ Play animated GIFs, stickers and pictures as they appear. When off, they stay st
 Add an account	Hesap ekle
 That account has to log in again.	Bu hesabın yeniden giriş yapması gerekiyor.
 SAVED ACCOUNTS	KAYITLI HESAPLAR
+Keeps deleted messages on screen in red and shows what edited messages said before. Only while the app is open; nothing is saved.	Silinen mesajları ekranda kırmızı olarak tutar ve düzenlenen mesajların önceki halini gösterir. Yalnızca uygulama açıkken; hiçbir şey kaydedilmez.
+Lists the channels you have no permission to see, with a lock. You still cannot read their messages.	Görme iznin olmayan kanalları kilitli olarak listeler. Mesajlarını yine de okuyamazsın.
+Sends emoji you could only use with Nitro (animated, or from another server) as a picture link instead.	Yalnızca Nitro ile kullanabileceğin emojileri (hareketli ya da başka sunucudan) resim bağlantısı olarak gönderir.
+The file is too large.	Dosya çok büyük.
+There is no settings folder.	Ayarlar klasörü yok.
+A plugin is a file ending in .rhai.	Eklenti, .rhai ile biten bir dosyadır.
+The file could not be read.	Dosya okunamadı.
+This is a hidden channel. You have no permission to see its messages.	Bu gizli bir kanal. Mesajlarını görme iznin yok.
+Close	Kapat
+(before the edit)	(düzenlenmeden önce)
+(deleted)	(silindi)
+Plugins	Eklentiler
+Remove	Kaldır
+Built-in plugins	Yerleşik eklentiler
+Plugins change how rustcord behaves. All of them start switched off.	Eklentiler rustcord'un davranışını değiştirir. Hepsi kapalı olarak gelir.
+Installed plugins	Yüklü eklentiler
+A plugin is one .rhai file. It runs in a sandbox: it cannot reach files, the network or your account's token. Share a plugin by sending its file.	Bir eklenti tek bir .rhai dosyasıdır. Korumalı bir alanda çalışır: dosyalara, ağa ya da hesabının token'ına erişemez. Eklentiyi paylaşmak için dosyasını göndermen yeter.
+No plugins installed yet.	Henüz yüklü eklenti yok.
+Stopped: {error}	Durduruldu: {error}
+Install from file	Dosyadan yükle
+How to write a plugin	Eklenti nasıl yazılır

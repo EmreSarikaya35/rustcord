@@ -269,6 +269,64 @@ impl AppView {
                 let link = link.clone();
                 self.render_invite(&handle, link)
             }
+            Overlay::HiddenChannel(channel) => {
+                let channel = self.store.channel(*channel);
+                let name = channel.and_then(|c| c.name.clone()).unwrap_or_default();
+                let topic = channel
+                    .and_then(|c| c.topic.clone())
+                    .filter(|t| !t.is_empty());
+                backdrop(&handle, 0.7)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        swallow_clicks(
+                            floating()
+                                .w(px(440.0))
+                                .p_5()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .bg(theme::bg_chat()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_bright())
+                                .child(icon(Icon::Lock, 20.0, theme::text_muted()))
+                                .child(name),
+                        )
+                        .child(div().text_color(theme::text()).child(t(
+                            "This is a hidden channel. You have no permission to see its messages.",
+                        )))
+                        .children(topic.map(|topic| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::text_muted())
+                                        .child(t("TOPIC")),
+                                )
+                                .child(div().text_sm().text_color(theme::text()).child(topic))
+                        }))
+                        .child(div().flex().justify_end().child(
+                            button("hidden-close", t("Close"), theme::bg_selected()).on_click({
+                                let handle = handle.clone();
+                                move |_, _, cx| {
+                                    let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                                }
+                            }),
+                        )),
+                    )
+            }
             Overlay::Confirm {
                 text,
                 confirm_label,

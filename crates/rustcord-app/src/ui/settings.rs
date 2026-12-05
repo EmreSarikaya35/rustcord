@@ -38,6 +38,7 @@ impl SettingsTab {
             Self::Appearance => t("Appearance"),
             Self::Accessibility => t("Accessibility"),
             Self::Keybinds => t("Keybinds"),
+            Self::Plugins => t("Plugins"),
             Self::Language => t("Language & Time"),
             Self::ActivityPrivacy => t("Activity Privacy"),
             Self::Connections => t("Connected Apps"),
@@ -60,6 +61,7 @@ impl SettingsTab {
             Self::Appearance => Icon::Edit,
             Self::Accessibility => Icon::Help,
             Self::Keybinds => Icon::Settings,
+            Self::Plugins => Icon::Puzzle,
             Self::Language => Icon::At,
             Self::ActivityPrivacy => Icon::Lock,
             Self::Connections => Icon::Link,
@@ -442,6 +444,7 @@ impl AppView {
             .child(tab(SettingsTab::Accessibility))
             .child(tab(SettingsTab::Keybinds))
             .child(tab(SettingsTab::Language))
+            .child(tab(SettingsTab::Plugins))
             .child(group(t("Activity Settings")))
             .child(tab(SettingsTab::ActivityPrivacy))
             .child(tab(SettingsTab::Connections))
@@ -498,6 +501,7 @@ impl AppView {
             SettingsTab::Keybinds => self.render_keybind_settings(handle).into_any_element(),
             SettingsTab::Language => self.render_language_settings(handle).into_any_element(),
             SettingsTab::Connections => self.render_connections(handle).into_any_element(),
+            SettingsTab::Plugins => self.render_plugins(handle).into_any_element(),
             SettingsTab::Advanced => self.render_advanced_settings(handle).into_any_element(),
             other => {
                 let (about, url) = other.on_the_web().unwrap_or_default();
@@ -1065,6 +1069,167 @@ impl AppView {
                     Action::OpenUrl("https://discord.com/settings/connections".to_owned()),
                 )),
             ),
+        )
+    }
+
+    fn render_plugins(&self, handle: &Handle) -> Div {
+        use crate::plugins::{Builtin, script_key};
+        let plugin_row =
+            |name: SharedString,
+             about: SharedString,
+             detail: Option<SharedString>,
+             error: Option<SharedString>,
+             on: bool,
+             key: String,
+             remove: Option<String>| {
+                div()
+                    .mt_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::divider())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::text_bright())
+                                            .child(name),
+                                    )
+                                    .children(detail.map(|detail| {
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::text_muted())
+                                            .child(detail)
+                                    })),
+                            )
+                            .child(div().text_sm().text_color(theme::text_muted()).child(about))
+                            .children(error.map(|error| {
+                                div().text_xs().text_color(theme::danger()).child(error)
+                            })),
+                    )
+                    .children(remove.map(|file| {
+                        super::widgets::button(
+                            SharedString::from(format!("plugin-remove-{file}")),
+                            t("Remove"),
+                            theme::bg_button(),
+                        )
+                        .on_click(act(handle, Action::RemovePlugin(file)))
+                    }))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plugin-switch-{key}")))
+                            .cursor_pointer()
+                            .child(switch(on))
+                            .on_click(act(handle, Action::TogglePlugin(key))),
+                    )
+            };
+        let mut page = div().child(section(t("Built-in plugins"))).child(
+            div().text_sm().text_color(theme::text_muted()).child(t(
+                "Plugins change how rustcord behaves. All of them start switched off.",
+            )),
+        );
+        for plugin in Builtin::ALL {
+            page = page.child(plugin_row(
+                plugin.name().into(),
+                plugin.about().into(),
+                None,
+                None,
+                self.settings.plugin(plugin),
+                plugin.key().to_owned(),
+                None,
+            ));
+        }
+        page = page
+            .child(section(t("Installed plugins")))
+            .child(div().text_sm().text_color(theme::text_muted()).child(t(
+                "A plugin is one .rhai file. It runs in a sandbox: it cannot reach files, the network or your account's token. Share a plugin by sending its file.",
+            )));
+        if self.scripts.list().is_empty() {
+            page = page.child(
+                div()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(theme::text_subtle())
+                    .child(t("No plugins installed yet.")),
+            );
+        }
+        for script in self.scripts.list() {
+            let mut detail = String::new();
+            if !script.version.is_empty() {
+                detail.push_str(&script.version);
+            }
+            if !script.author.is_empty() {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str(&script.author);
+            }
+            let about = if script.about.is_empty() {
+                script.file.clone()
+            } else {
+                script.about.clone()
+            };
+            page = page.child(plugin_row(
+                script.name.clone().into(),
+                about.into(),
+                (!detail.is_empty()).then(|| detail.into()),
+                script
+                    .error
+                    .clone()
+                    .map(|error| fill(t("Stopped: {error}"), &[("error", &error)]).into()),
+                script.enabled && script.error.is_none(),
+                script_key(&script.file),
+                Some(script.file.clone()),
+            ));
+        }
+        page.children(self.plugin_error.clone().map(|error| {
+            div()
+                .pt_2()
+                .text_sm()
+                .text_color(theme::danger())
+                .child(error)
+        }))
+        .child(
+            div()
+                .pt_4()
+                .flex()
+                .gap_2()
+                .child(
+                    super::widgets::button(
+                        "plugin-install",
+                        t("Install from file"),
+                        theme::accent(),
+                    )
+                    .on_click(act(handle, Action::InstallPlugin)),
+                )
+                .child(
+                    super::widgets::button(
+                        "plugin-guide",
+                        t("How to write a plugin"),
+                        theme::bg_button(),
+                    )
+                    .on_click(act(
+                        handle,
+                        Action::OpenUrl(
+                            "https://github.com/EmreSarikaya35/rustcord/blob/main/docs/plugins.md"
+                                .to_owned(),
+                        ),
+                    )),
+                ),
         )
     }
 

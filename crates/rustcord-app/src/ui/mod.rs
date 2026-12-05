@@ -207,6 +207,8 @@ pub(crate) enum Overlay {
     Inbox(InboxTab),
     /// The card that opens above the user panel.
     SelfMenu(Option<SelfSub>),
+    /// What is known about a channel the account cannot open.
+    HiddenChannel(Id),
     Menu {
         position: Point<Pixels>,
         items: Vec<MenuItem>,
@@ -388,6 +390,12 @@ pub(crate) enum Action {
     SwitchAccount(u64),
     /// Forgets a saved account and its token.
     RemoveAccount(u64),
+    /// Switches a plugin on or off, by its settings key.
+    TogglePlugin(String),
+    InstallPlugin,
+    RemovePlugin(String),
+    /// Shows what is known about a channel the account cannot open.
+    HiddenChannel(Id),
     /// Puts a chosen filter or value into the search field.
     SearchFill(String),
     SendSticker(Id),
@@ -518,6 +526,7 @@ pub(crate) enum SettingsTab {
     Accessibility,
     Keybinds,
     Language,
+    Plugins,
     ActivityPrivacy,
     Connections,
     Advanced,
@@ -609,6 +618,9 @@ pub struct AppView {
     status: Option<ConnStatus>,
     /// The latest problem worth telling the user about.
     notice: Option<SharedString>,
+    /// Why the last plugin could not be installed.
+    plugin_error: Option<SharedString>,
+    scripts: crate::plugins::Scripts,
     /// `None` shows direct messages.
     selected_guild: Option<Id>,
     selected_channel: Option<Id>,
@@ -967,14 +979,19 @@ impl AppView {
         }
         apply_palette(settings.theme, window, cx);
         crate::capture::set_screen_quality(settings.screen_share_height, settings.screen_share_fps);
+        let mut store = Store::new();
+        store.set_message_log(settings.plugin(crate::plugins::Builtin::MessageLogger));
+        let scripts = crate::plugins::Scripts::load(config::plugins_dir(), &settings.plugins);
         let mut view = Self {
             endpoints,
             settings,
             login,
             backend: None,
-            store: Store::new(),
+            store,
+            scripts,
             status: None,
             notice: None,
+            plugin_error: None,
             selected_guild: None,
             selected_channel: None,
             last_channel: HashMap::new(),
@@ -1378,6 +1395,8 @@ impl AppView {
         self._events = None;
         self._ticker = None;
         self.store = Store::new();
+        self.store
+            .set_message_log(self.settings.plugin(crate::plugins::Builtin::MessageLogger));
         self.status = None;
         self.notice = None;
         self.selected_guild = None;
@@ -1713,6 +1732,18 @@ impl AppView {
                 self.pending.retain(|pending| &pending.nonce != nonce);
             }
             self.maybe_notify(message, cx);
+            if self.scripts.wants_messages() {
+                self.scripts.on_message(&crate::plugins::MessageInfo {
+                    id: message.id,
+                    channel: message.channel_id,
+                    guild: message.guild_id,
+                    author: message.author.display_name(),
+                    author_id: message.author.id,
+                    content: &message.content,
+                    own: self.store.me().is_some_and(|me| me.id == message.author.id),
+                });
+                self.plugin_requests();
+            }
         }
         if let Event::Malformed { name, error } = event {
             // Each kind is logged a few times at most: a broken event tends
@@ -2118,6 +2149,15 @@ impl AppView {
             if content.is_empty() && self.attachments.is_empty() {
                 return;
             }
+            let content = self.through_plugins(content, channel);
+            if content.is_empty() && self.attachments.is_empty() {
+                // A plugin kept the message from being sent.
+                self.set_composer("", window, cx);
+                self.replacements.clear();
+                self.suggestions.clear();
+                cx.notify();
+                return;
+            }
             if content.chars().count() > 2000 {
                 self.notice = Some(t("Messages can be at most 2000 characters long.").into());
                 cx.notify();
@@ -2178,6 +2218,12 @@ impl AppView {
             cx.notify();
             return;
         }
+        let content = self.through_plugins(content, channel);
+        if content.is_empty() && stickers.is_empty() {
+            // A plugin kept the message from being sent.
+            cx.notify();
+            return;
+        }
         self.last_sent.insert(channel, Instant::now());
         let pending = Pending {
             nonce: new_nonce(),
@@ -2192,6 +2238,57 @@ impl AppView {
         self.pending.push(pending);
         self.sync_rows(false);
         self.list.scroll_to_end();
+    }
+
+    /// What the plugins make of a message that is about to be sent.
+    fn through_plugins(&mut self, mut content: String, channel: Id) -> String {
+        if content.is_empty() {
+            return content;
+        }
+        let guild = self.store.channel(channel).and_then(|c| c.guild_id);
+        if self.settings.plugin(crate::plugins::Builtin::FakeNitro) {
+            // Without Nitro only the still emoji of the server itself work.
+            let own: std::collections::HashSet<Id> = guild
+                .and_then(|g| self.store.guilds().iter().find(|s| s.id == g))
+                .map(|g| g.emojis.iter().filter_map(|e| e.id).collect())
+                .unwrap_or_default();
+            content = crate::plugins::fake_nitro(&content, &self.endpoints.cdn, |id, animated| {
+                !animated && own.contains(&id)
+            });
+        }
+        let content = self.scripts.on_send(content, channel, guild);
+        self.plugin_requests();
+        content
+    }
+
+    /// Carries out what plugin scripts asked for.
+    fn plugin_requests(&mut self) {
+        for request in self.scripts.take_requests() {
+            match request {
+                crate::plugins::Request::Notice(text) => self.notice = Some(text.into()),
+                crate::plugins::Request::Log(text) => crate::log::line(&format!("plugin {text}")),
+            }
+        }
+    }
+
+    fn install_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update(cx, |this, cx| {
+                    for path in paths {
+                        this.plugin_error = this.scripts.install(&path).err().map(Into::into);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The language Discord is asked in for GIFs and sticker packs.
@@ -2998,6 +3095,37 @@ impl AppView {
             }
             Action::AddAccount => self.log_out(None, false, cx),
             Action::SwitchAccount(account) => self.switch_account(account, cx),
+            Action::TogglePlugin(key) => {
+                close_overlay = false;
+                if !self.settings.plugins.remove(&key) {
+                    self.settings.plugins.insert(key.clone());
+                }
+                let on = self.settings.plugins.contains(&key);
+                self.settings.save();
+                if let Some(file) = key.strip_prefix("script:") {
+                    self.scripts.set_enabled(file, on);
+                } else if key == crate::plugins::Builtin::MessageLogger.key() {
+                    self.store.set_message_log(on);
+                    self.sync_rows(false);
+                }
+                self.epoch += 1;
+            }
+            Action::InstallPlugin => {
+                close_overlay = false;
+                self.install_plugin(window, cx);
+            }
+            Action::RemovePlugin(file) => {
+                close_overlay = false;
+                self.settings
+                    .plugins
+                    .remove(&crate::plugins::script_key(&file));
+                self.settings.save();
+                self.scripts.remove(&file);
+            }
+            Action::HiddenChannel(channel) => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::HiddenChannel(channel));
+            }
             Action::RemoveAccount(account) => {
                 close_overlay = false;
                 self.forget_account(account);
