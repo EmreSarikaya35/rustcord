@@ -4,6 +4,7 @@
 //! stream of pictures to the call and, for the user's own tile, to the
 //! window. Dropping the [`Capture`] stops it.
 
+use crate::i18n::t;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -188,10 +189,10 @@ pub fn start(kind: Kind, preview: impl Fn(Picture) + Send + 'static) -> Result<C
                 std::thread::sleep(pause.saturating_sub(started.elapsed()));
             }
         })
-        .map_err(|_| "could not start the capture thread".to_owned())?;
+        .map_err(|_| t("could not start the capture thread").to_owned())?;
     let (width, height) = wait_opened
         .recv_timeout(OPEN_TIMEOUT)
-        .map_err(|_| "the device did not answer".to_owned())??;
+        .map_err(|_| t("the device did not answer").to_owned())??;
     Ok(Capture {
         stop,
         shape: shape_for(width, height, kind),
@@ -249,7 +250,7 @@ mod camera {
 
     pub fn open() -> Result<Box<dyn Source>, String> {
         if !allowed() {
-            return Err("the system did not allow using the camera".to_owned());
+            return Err(crate::i18n::t("the system did not allow using the camera").to_owned());
         }
         let wanted = CameraFormat::new(Resolution::new(1280, 720), FrameFormat::MJPEG, 30);
         let request = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
@@ -263,7 +264,7 @@ mod camera {
 #[cfg(not(feature = "camera"))]
 mod camera {
     pub fn open() -> Result<Box<dyn super::Source>, String> {
-        Err("this build has no camera support".to_owned())
+        Err(crate::i18n::t("this build has no camera support").to_owned())
     }
 }
 
@@ -298,7 +299,7 @@ mod screen {
             .find(|monitor| monitor.is_primary().unwrap_or(false))
             .or(monitors.first())
             .cloned()
-            .ok_or_else(|| "no screen was found".to_owned())?;
+            .ok_or_else(|| crate::i18n::t("no screen was found").to_owned())?;
         // The first picture tells the real size, which on high-density
         // screens is larger than what the monitor reports.
         let first = monitor.capture_image().map_err(|error| error.to_string())?;
@@ -312,7 +313,7 @@ mod screen {
 #[cfg(not(feature = "screen-share"))]
 mod screen {
     pub fn open() -> Result<Box<dyn super::Source>, String> {
-        Err("this build has no screen sharing support".to_owned())
+        Err(crate::i18n::t("this build has no screen sharing support").to_owned())
     }
 }
 

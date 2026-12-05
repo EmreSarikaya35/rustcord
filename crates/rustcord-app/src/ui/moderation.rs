@@ -14,101 +14,102 @@ use super::settings::{section, wide_dialog};
 use super::widgets::{Handle, act, button};
 use super::{Action, AppView};
 use crate::backend::Manage;
+use crate::i18n::{fill, t, tk};
 use crate::theme;
 
 /// What can be allowed or denied in a text channel, as Discord names it.
 const TEXT_PERMISSIONS: [(&str, u8); 16] = [
-    ("View channel", 10),
-    ("Manage channel", 4),
-    ("Manage permissions", 28),
-    ("Create invite", 0),
-    ("Send messages", 11),
-    ("Send messages in threads", 38),
-    ("Create public threads", 35),
-    ("Create private threads", 36),
-    ("Embed links", 14),
-    ("Attach files", 15),
-    ("Add reactions", 6),
-    ("Use external emoji", 18),
-    ("Mention @everyone", 17),
-    ("Manage messages", 13),
-    ("Manage threads", 34),
-    ("Read message history", 16),
+    (tk("View channel"), 10),
+    (tk("Manage channel"), 4),
+    (tk("Manage permissions"), 28),
+    (tk("Create invite"), 0),
+    (tk("Send messages"), 11),
+    (tk("Send messages in threads"), 38),
+    (tk("Create public threads"), 35),
+    (tk("Create private threads"), 36),
+    (tk("Embed links"), 14),
+    (tk("Attach files"), 15),
+    (tk("Add reactions"), 6),
+    (tk("Use external emoji"), 18),
+    (tk("Mention @everyone"), 17),
+    (tk("Manage messages"), 13),
+    (tk("Manage threads"), 34),
+    (tk("Read message history"), 16),
 ];
 
 /// The same for a voice channel.
 const VOICE_PERMISSIONS: [(&str, u8); 12] = [
-    ("View channel", 10),
-    ("Manage channel", 4),
-    ("Manage permissions", 28),
-    ("Create invite", 0),
-    ("Connect", 20),
-    ("Speak", 21),
-    ("Video", 9),
-    ("Use voice activity", 25),
-    ("Priority speaker", 8),
-    ("Mute members", 22),
-    ("Deafen members", 23),
-    ("Move members", 24),
+    (tk("View channel"), 10),
+    (tk("Manage channel"), 4),
+    (tk("Manage permissions"), 28),
+    (tk("Create invite"), 0),
+    (tk("Connect"), 20),
+    (tk("Speak"), 21),
+    (tk("Video"), 9),
+    (tk("Use voice activity"), 25),
+    (tk("Priority speaker"), 8),
+    (tk("Mute members"), 22),
+    (tk("Deafen members"), 23),
+    (tk("Move members"), 24),
 ];
 
 /// What an audit log entry's number means, as the middle of a sentence
 /// between who did it and what it was done to.
 pub(crate) fn audit_verb(action: u16) -> &'static str {
     match action {
-        1 => "changed the server",
-        10 => "created the channel",
-        11 => "changed the channel",
-        12 => "deleted a channel",
-        13 => "added permissions in",
-        14 => "changed permissions in",
-        15 => "removed permissions in",
+        1 => t("changed the server"),
+        10 => t("created the channel"),
+        11 => t("changed the channel"),
+        12 => t("deleted a channel"),
+        13 => t("added permissions in"),
+        14 => t("changed permissions in"),
+        15 => t("removed permissions in"),
         20 => "kicked",
-        21 => "pruned inactive members",
+        21 => t("pruned inactive members"),
         22 => "banned",
         23 => "unbanned",
         24 => "changed",
-        25 => "changed the roles of",
-        26 => "moved members between voice channels",
-        27 => "disconnected members from voice",
-        28 => "added the bot",
-        30 => "created the role",
-        31 => "changed the role",
-        32 => "deleted a role",
-        40 => "created an invite",
-        41 => "changed an invite",
-        42 => "deleted an invite",
-        50 => "created a webhook",
-        51 => "changed a webhook",
-        52 => "deleted a webhook",
-        60 => "created an emoji",
-        61 => "changed an emoji",
-        62 => "deleted an emoji",
-        72 => "deleted messages by",
-        73 => "deleted many messages in",
-        74 => "pinned a message by",
-        75 => "unpinned a message by",
-        80 => "added an integration",
-        81 => "changed an integration",
-        82 => "removed an integration",
-        83 => "started a stage",
-        84 => "changed a stage",
-        85 => "ended a stage",
-        90 => "created a sticker",
-        91 => "changed a sticker",
-        92 => "deleted a sticker",
-        100 => "created an event",
-        101 => "changed an event",
-        102 => "cancelled an event",
-        110 => "created the thread",
-        111 => "changed the thread",
-        112 => "deleted a thread",
-        121 => "changed command permissions",
-        140 => "created an AutoMod rule",
-        141 => "changed an AutoMod rule",
-        142 => "deleted an AutoMod rule",
-        143 => "had AutoMod block a message by",
-        _ => "did something this client has no name for",
+        25 => t("changed the roles of"),
+        26 => t("moved members between voice channels"),
+        27 => t("disconnected members from voice"),
+        28 => t("added the bot"),
+        30 => t("created the role"),
+        31 => t("changed the role"),
+        32 => t("deleted a role"),
+        40 => t("created an invite"),
+        41 => t("changed an invite"),
+        42 => t("deleted an invite"),
+        50 => t("created a webhook"),
+        51 => t("changed a webhook"),
+        52 => t("deleted a webhook"),
+        60 => t("created an emoji"),
+        61 => t("changed an emoji"),
+        62 => t("deleted an emoji"),
+        72 => t("deleted messages by"),
+        73 => t("deleted many messages in"),
+        74 => t("pinned a message by"),
+        75 => t("unpinned a message by"),
+        80 => t("added an integration"),
+        81 => t("changed an integration"),
+        82 => t("removed an integration"),
+        83 => t("started a stage"),
+        84 => t("changed a stage"),
+        85 => t("ended a stage"),
+        90 => t("created a sticker"),
+        91 => t("changed a sticker"),
+        92 => t("deleted a sticker"),
+        100 => t("created an event"),
+        101 => t("changed an event"),
+        102 => t("cancelled an event"),
+        110 => t("created the thread"),
+        111 => t("changed the thread"),
+        112 => t("deleted a thread"),
+        121 => t("changed command permissions"),
+        140 => t("created an AutoMod rule"),
+        141 => t("changed an AutoMod rule"),
+        142 => t("deleted an AutoMod rule"),
+        143 => t("had AutoMod block a message by"),
+        _ => t("did something this client has no name for"),
     }
 }
 
@@ -146,7 +147,7 @@ impl AppView {
 
     fn done(handle: &Handle) -> impl IntoElement + use<> {
         let handle = handle.clone();
-        button("list-done", "Done", theme::bg_selected()).on_click(move |_, _, cx| {
+        button("list-done", t("Done"), theme::bg_selected()).on_click(move |_, _, cx| {
             let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
         })
     }
@@ -171,10 +172,10 @@ impl AppView {
             .flex_col()
             .overflow_y_scroll();
         match &self.bans {
-            None => list = list.child(Self::note("Loading…")),
+            None => list = list.child(Self::note(t("Loading…"))),
             Some(Err(error)) => list = list.child(Self::note(error.clone())),
             Some(Ok(bans)) if bans.is_empty() => {
-                list = list.child(Self::note("Nobody is banned from this server."));
+                list = list.child(Self::note(t("Nobody is banned from this server.")));
             }
             Some(Ok(bans)) => {
                 for ban in bans {
@@ -183,7 +184,7 @@ impl AppView {
                         .reason
                         .clone()
                         .filter(|reason| !reason.is_empty())
-                        .unwrap_or_else(|| "No reason given".to_owned());
+                        .unwrap_or_else(|| t("No reason given").to_owned());
                     list = list.child(
                         div()
                             .py_2()
@@ -223,21 +224,20 @@ impl AppView {
                                     ),
                             )
                             .child(
-                                button(("unban", user.0), "Unban", theme::bg_selected()).on_click(
-                                    act(
+                                button(("unban", user.0), t("Unban"), theme::bg_selected())
+                                    .on_click(act(
                                         handle,
                                         Action::Manage(ManageAction::Do(Manage::Unban {
                                             guild,
                                             user,
                                         })),
-                                    ),
-                                ),
+                                    )),
                             ),
                     );
                 }
             }
         }
-        wide_dialog(handle, "Bans", self.guild_name(guild))
+        wide_dialog(handle, t("Bans"), self.guild_name(guild))
             .child(list)
             .child(div().pt_4().flex().justify_end().child(Self::done(handle)))
             .into()
@@ -269,10 +269,10 @@ impl AppView {
             .flex_col()
             .overflow_y_scroll();
         match &self.audit_log {
-            None => list = list.child(Self::note("Loading…")),
+            None => list = list.child(Self::note(t("Loading…"))),
             Some(Err(error)) => list = list.child(Self::note(error.clone())),
             Some(Ok(entries)) if entries.is_empty() => {
-                list = list.child(Self::note("Nothing has been logged yet."));
+                list = list.child(Self::note(t("Nothing has been logged yet.")));
             }
             Some(Ok(entries)) => {
                 let today = Local::now().date_naive();
@@ -280,7 +280,7 @@ impl AppView {
                     let actor = entry
                         .user
                         .as_ref()
-                        .map_or("Someone", |user| user.display_name())
+                        .map_or(t("Someone"), |user| user.display_name())
                         .to_owned();
                     let target = self.audit_target(guild, entry);
                     let when = format_time(entry.id.timestamp_ms(), today, self.settings.clock12);
@@ -303,9 +303,10 @@ impl AppView {
                             )
                             .child(div().text_xs().text_color(theme::text_muted()).child(
                                 match entry.reason.as_deref() {
-                                    Some(reason) if !reason.is_empty() => {
-                                        format!("{when} · Reason: {reason}")
-                                    }
+                                    Some(reason) if !reason.is_empty() => fill(
+                                        t("{when} · Reason: {reason}"),
+                                        &[("when", &when), ("reason", &reason)],
+                                    ),
                                     _ => when,
                                 },
                             )),
@@ -313,7 +314,7 @@ impl AppView {
                 }
             }
         }
-        wide_dialog(handle, "Audit Log", self.guild_name(guild))
+        wide_dialog(handle, t("Audit Log"), self.guild_name(guild))
             .child(list)
             .child(div().pt_4().flex().justify_end().child(Self::done(handle)))
             .into()
@@ -353,7 +354,7 @@ impl AppView {
                 let name = self
                     .store
                     .display_name(Some(guild), overwrite.id)
-                    .unwrap_or("A member")
+                    .unwrap_or(t("A member"))
                     .to_owned();
                 targets.push((overwrite.id, name, true));
             }
@@ -410,13 +411,13 @@ impl AppView {
             );
         }
 
-        let permissions: &[(&str, u8)] = if channel.kind.is_voice() {
+        let permissions: &[(&'static str, u8)] = if channel.kind.is_voice() {
             &VOICE_PERMISSIONS
         } else {
             &TEXT_PERMISSIONS
         };
         let pane = match chosen.filter(|id| targets.iter().any(|(target, ..)| target == id)) {
-            None => Self::note("Choose a role to change what it may do in this channel.")
+            None => Self::note(t("Choose a role to change what it may do in this channel."))
                 .into_any_element(),
             Some(_) => {
                 let (allow, deny) = self.overwrite_form;
@@ -427,8 +428,9 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
-                    .child(section("✕ DENY   / LEAVE TO THE ROLES   ✓ ALLOW").pt_0());
+                    .child(section(t("✕ DENY   / LEAVE TO THE ROLES   ✓ ALLOW")).pt_0());
                 for (name, bit) in permissions {
+                    let name = t(name);
                     let state = overwrite_state(allow, deny, *bit);
                     let cell = |label: &'static str, value: i8, color: gpui_kit::Rgba| {
                         div()
@@ -462,7 +464,7 @@ impl AppView {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .child(div().flex_1().child(*name))
+                            .child(div().flex_1().child(name))
                             .child(
                                 div()
                                     .flex()
@@ -488,19 +490,22 @@ impl AppView {
         if let Some(target) = chosen {
             if has_overwrite(target) {
                 right = right.child(
-                    button("overwrite-clear", "Remove exception", theme::bg_selected()).on_click(
-                        act(
-                            handle,
-                            manage(ManageAction::Do(Manage::ClearOverwrite {
-                                channel: channel_id,
-                                target,
-                            })),
-                        ),
-                    ),
+                    button(
+                        "overwrite-clear",
+                        t("Remove exception"),
+                        theme::bg_selected(),
+                    )
+                    .on_click(act(
+                        handle,
+                        manage(ManageAction::Do(Manage::ClearOverwrite {
+                            channel: channel_id,
+                            target,
+                        })),
+                    )),
                 );
             }
             right = right.child(
-                button("overwrite-save", "Save", theme::accent()).on_click(act(
+                button("overwrite-save", t("Save"), theme::accent()).on_click(act(
                     handle,
                     manage(ManageAction::SaveOverwrite {
                         channel: channel_id,
@@ -509,7 +514,7 @@ impl AppView {
                 )),
             );
         }
-        wide_dialog(handle, "Channel Permissions", subject)
+        wide_dialog(handle, t("Channel Permissions"), subject)
             .child(
                 div()
                     .pt_4()

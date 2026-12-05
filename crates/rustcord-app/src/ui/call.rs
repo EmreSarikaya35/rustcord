@@ -15,6 +15,7 @@ use super::widgets::{Handle, act, avatar, button, icon};
 use super::{Action, AppView, dm_name};
 use crate::backend::{StreamState, VideoSource};
 use crate::cdn;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme;
 
@@ -83,7 +84,7 @@ impl AppView {
             let name: SharedString = self
                 .store
                 .display_name(guild, user)
-                .unwrap_or("Unknown")
+                .unwrap_or(t("Unknown"))
                 .to_owned()
                 .into();
             let avatar = self
@@ -179,18 +180,18 @@ impl AppView {
                 .gap_2()
                 .child(icon(Icon::Screen, 28.0, theme::text_muted()))
                 .child(
-                    button(("watch", user.0), "Watch Stream", theme::accent())
+                    button(("watch", user.0), t("Watch Stream"), theme::accent())
                         .on_click(act(handle, Action::WatchStream(user))),
                 )
                 .into_any_element(),
             (None, Idle::Starting) => div()
                 .text_sm()
                 .text_color(theme::text_muted())
-                .child("Connecting…")
+                .child(t("Connecting…"))
                 .into_any_element(),
         };
         let label: SharedString = if tile.screen {
-            format!("{}'s screen", tile.name).into()
+            fill(t("{name}'s screen"), &[("name", &tile.name)]).into()
         } else {
             tile.name.clone()
         };
@@ -345,12 +346,12 @@ impl AppView {
                 channel.name.clone().unwrap_or_default().into()
             }
             Some(channel) => dm_name(channel).into(),
-            None => "Call".into(),
+            None => t("Call").into(),
         };
         let status: Option<SharedString> = match voice.phase {
             Phase::Connected => None,
-            Phase::Connecting => Some("Connecting…".into()),
-            Phase::Reconnecting => Some("Reconnecting…".into()),
+            Phase::Connecting => Some(t("Connecting…").into()),
+            Phase::Reconnecting => Some(t("Reconnecting…").into()),
         };
         let focused = voice.focused;
         let notice = self.notice.clone();

@@ -7,6 +7,7 @@ use rustcord_proto::gateway::conn::DEFAULT_GATEWAY_URL;
 use rustcord_proto::rest::DEFAULT_BASE_URL;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::LangChoice;
 use crate::keybinds::Keybinds;
 use crate::theme::Palette;
 
@@ -118,6 +119,8 @@ pub struct Settings {
     pub self_mute: bool,
     pub self_deaf: bool,
     pub theme: Palette,
+    /// The language of the interface: the system's unless one is chosen.
+    pub language: LangChoice,
     /// The size of message text, in pixels.
     pub chat_font_size: u8,
     /// Times as 3:07 PM instead of 15:07.
@@ -169,6 +172,7 @@ impl Default for Settings {
             self_mute: false,
             self_deaf: false,
             theme: Palette::Dark,
+            language: LangChoice::Auto,
             chat_font_size: 16,
             clock12: false,
             role_colors: true,

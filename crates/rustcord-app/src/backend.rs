@@ -25,6 +25,7 @@ use tokio::sync::{Semaphore, oneshot};
 
 use crate::capture::{self, Capture};
 use crate::config::{Endpoints, Settings};
+use crate::i18n::{fill, t};
 use crate::images;
 use crate::voice::{Coordinator, Effect, MicGate, Target, VoicePrefs};
 
@@ -452,10 +453,10 @@ fn login_outcome(result: Result<Login, RestError>) -> LoginOutcome {
         Ok(Login::Token(token)) => LoginOutcome::Token(token),
         Ok(Login::MfaRequired { ticket }) => LoginOutcome::NeedsCode { ticket },
         Err(RestError::Unauthorized) => {
-            LoginOutcome::Failed("Wrong email, password or code.".into())
+            LoginOutcome::Failed(t("Wrong email, password or code.").into())
         }
         Err(RestError::CaptchaRequired) => LoginOutcome::Failed(
-            "Discord asks for a captcha here. Log in with a token instead.".into(),
+            t("Discord asks for a captcha here. Log in with a token instead.").into(),
         ),
         Err(error) => LoginOutcome::Failed(describe(error)),
     }
@@ -1162,7 +1163,7 @@ async fn run(command: Command, context: Arc<Context>) {
         Command::AddFriend(name) => Some(match rest.add_friend(&name).await {
             Ok(()) => BackendEvent::FriendRequested(name),
             Err(RestError::Http(400 | 404)) => BackendEvent::ActionFailed(
-                "Hm, that didn't work. Double-check that the username is correct.".into(),
+                t("Hm, that didn't work. Double-check that the username is correct.").into(),
             ),
             Err(error) => BackendEvent::ActionFailed(describe(error)),
         }),
@@ -1223,14 +1224,25 @@ async fn read_uploads(paths: Vec<PathBuf>) -> Result<Vec<Upload>, String> {
             .unwrap_or_else(|| "file".to_owned());
         let size = tokio::fs::metadata(&path)
             .await
-            .map_err(|error| format!("Could not read {filename}: {error}"))?
+            .map_err(|error| {
+                fill(
+                    t("Could not read {filename}: {error}"),
+                    &[("filename", &filename), ("error", &error)],
+                )
+            })?
             .len();
         if size > MAX_UPLOAD {
-            return Err(format!("{filename} is larger than 25 MB."));
+            return Err(fill(
+                t("{filename} is larger than 25 MB."),
+                &[("filename", &filename)],
+            ));
         }
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|error| format!("Could not read {filename}: {error}"))?;
+        let bytes = tokio::fs::read(&path).await.map_err(|error| {
+            fill(
+                t("Could not read {filename}: {error}"),
+                &[("filename", &filename), ("error", &error)],
+            )
+        })?;
         uploads.push(Upload { filename, bytes });
     }
     Ok(uploads)
@@ -1239,18 +1251,16 @@ async fn read_uploads(paths: Vec<PathBuf>) -> Result<Vec<Upload>, String> {
 /// An error message fit to show to the user.
 pub fn describe(error: RestError) -> String {
     match error {
-        RestError::Unauthorized => "Your login was rejected. Log in again.".into(),
-        RestError::Forbidden => "You do not have permission to do that.".into(),
-        RestError::NotFound => "That no longer exists.".into(),
+        RestError::Unauthorized => t("Your login was rejected. Log in again.").into(),
+        RestError::Forbidden => t("You do not have permission to do that.").into(),
+        RestError::NotFound => t("That no longer exists.").into(),
         RestError::CaptchaRequired => {
-            "A captcha is required. Complete this action in the official client.".into()
+            t("A captcha is required. Complete this action in the official client.").into()
         }
-        RestError::RateLimited { retry_after } => {
-            format!(
-                "Rate limited. Try again in {} seconds.",
-                retry_after.as_secs().max(1)
-            )
-        }
+        RestError::RateLimited { retry_after } => fill(
+            t("Rate limited. Try again in {seconds} seconds."),
+            &[("seconds", &retry_after.as_secs().max(1))],
+        ),
         other => other.to_string(),
     }
 }

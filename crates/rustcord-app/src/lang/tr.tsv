@@ -1,0 +1,520 @@
+Wrong email, password or code.	E-posta, şifre veya kod hatalı.
+Discord asks for a captcha here. Log in with a token instead.	Discord burada captcha istiyor. Bunun yerine token ile giriş yap.
+Hm, that didn't work. Double-check that the username is correct.	Hımm, olmadı. Kullanıcı adının doğru olduğundan emin ol.
+Could not read {filename}: {error}	{filename} okunamadı: {error}
+{filename} is larger than 25 MB.	{filename} 25 MB'tan büyük.
+Your login was rejected. Log in again.	Girişin reddedildi. Yeniden giriş yap.
+You do not have permission to do that.	Bunu yapma iznin yok.
+That no longer exists.	Bu artık mevcut değil.
+A captcha is required. Complete this action in the official client.	Captcha gerekiyor. Bu işlemi resmi istemcide tamamla.
+Rate limited. Try again in {seconds} seconds.	Hız sınırına takıldın. {seconds} saniye sonra tekrar dene.
+could not start the capture thread	yakalama iş parçacığı başlatılamadı
+the device did not answer	cihaz yanıt vermedi
+the system did not allow using the camera	sistem kameranın kullanılmasına izin vermedi
+this build has no camera support	bu derlemede kamera desteği yok
+no screen was found	ekran bulunamadı
+this build has no screen sharing support	bu derlemede ekran paylaşımı desteği yok
+System language	Sistem dili
+Playing {name}	{name} oynuyor
+Streaming {name}	{name} yayınlıyor
+Listening to {name}	{name} dinliyor
+Watching {name}	{name} izliyor
+Competing in {name}	{name} müsabakasında yarışıyor
+Toggle Mute	Susturmayı Aç/Kapat
+Toggle Deafen	Sağırlaştırmayı Aç/Kapat
+Push to Talk	Bas Konuş
+Push to Mute	Bas Sustur
+Toggle Camera	Kamerayı Aç/Kapat
+Toggle Screen Share	Ekran Paylaşımını Aç/Kapat
+Disconnect from Voice	Ses Bağlantısını Kes
+Answer Incoming Call	Gelen Aramayı Yanıtla
+Ignore Incoming Call	Gelen Aramayı Yok Say
+Turn your microphone on or off	Mikrofonunu açar veya kapatır
+Turn all call sound on or off	Bütün arama sesini açar veya kapatır
+Your microphone only sends while this is held	Mikrofonun yalnızca bu tuş basılıyken ses gönderir
+Your microphone is silent while this is held	Bu tuş basılıyken mikrofonun susar
+Turn your camera on or off in a call	Aramada kameranı açar veya kapatır
+Start or stop sharing your screen	Ekran paylaşımını başlatır veya durdurur
+Leave the call or voice channel	Aramadan veya ses kanalından ayrılır
+Join the call that is ringing	Çalan aramaya katılır
+Stop the ringing without joining	Katılmadan çalmayı durdurur
+Light	Açık
+Ash	Kül
+Dark	Koyu
+Onyx	Oniks
+Unknown	Bilinmiyor
+Watch Stream	Yayını İzle
+Connecting…	Bağlanıyor…
+{name}'s screen	{name} kullanıcısının ekranı
+Call	Arama
+Reconnecting…	Yeniden bağlanıyor…
+There are no text channels you can read in this server.	Bu sunucuda okuyabileceğin bir metin kanalı yok.
+Pick a conversation to start reading.	Okumaya başlamak için bir sohbet seç.
+Loading messages…	Mesajlar yükleniyor…
+No messages here yet. Say hello!	Burada henüz mesaj yok. Bir merhaba de!
+Connection lost. Reconnecting (attempt {attempt})…	Bağlantı koptu. Yeniden bağlanıyor ({attempt}. deneme)…
+Loading older messages…	Eski mesajlar yükleniyor…
+You are viewing older messages	Eski mesajları görüntülüyorsun
+Jump to present	Şimdiye Atla
+Join call	Aramaya katıl
+Slow mode is on: one message every {span}.	Yavaş mod açık: her {span} bir mesaj.
+{one} is typing…	{one} yazıyor…
+{one} and {two} are typing…	{one} ve {two} yazıyor…
+{one}, {two} and {three} are typing…	{one}, {two} ve {three} yazıyor…
+Several people are typing…	Birkaç kişi yazıyor…
+You do not have permission to send messages in this channel.	Bu kanalda mesaj gönderme iznin yok.
+You are timed out in this server until {end}.	Bu sunucuda {end} tarihine kadar zaman aşımındasın.
+Editing message. Press Escape to cancel, Enter to save.	Mesaj düzenleniyor. İptal için Escape, kaydetmek için Enter.
+Replying to {author}	{author} kullanıcısına yanıt veriliyor
+NEW	YENİ
+APP	UYGULAMA
+This message could not be sent.	Bu mesaj gönderilemedi.
+Retry	Tekrar dene
+Delete	Sil
+Press a key…	Bir tuşa bas…
+Not set	Atanmadı
+{keys} (in this window only)	{keys} (yalnızca bu pencerede)
+Press a key, a key combination or a mouse button. Escape keeps the old one.	Bir tuşa, tuş kombinasyonuna veya fare düğmesine bas. Escape eskisini korur.
+This system does not let programs see the keyboard while another window is in front, so shortcuts only work in this window.	Bu sistem, başka bir pencere öndeyken programların klavyeyi görmesine izin vermiyor; bu yüzden kısayollar yalnızca bu pencerede çalışır.
+To use shortcuts while another app is in front, allow rustcord under System Settings → Privacy & Security → Input Monitoring, then restart it.	Başka bir uygulama öndeyken kısayolları kullanmak için Sistem Ayarları → Gizlilik ve Güvenlik → Giriş İzleme altında rustcord'a izin ver, sonra yeniden başlat.
+Click a box, then press the key you want. A single key is enough.	Bir kutuya tıkla, sonra istediğin tuşa bas. Tek bir tuş yeterli.
+Work in the background	Arka planda çalış
+Shortcuts act while another window is in front. The keys still reach that window.	Kısayollar başka bir pencere öndeyken de çalışır. Tuşlar o pencereye de ulaşır.
+Reset to Defaults	Varsayılanlara Sıfırla
+Two-factor authentication	İki aşamalı doğrulama
+Welcome back!	Tekrar hoş geldin!
+Enter the 6-digit code from your authenticator app.	Kimlik doğrulama uygulamandaki 6 haneli kodu gir.
+Log in with your Discord account.	Discord hesabınla giriş yap.
+AUTHENTICATION CODE	DOĞRULAMA KODU
+EMAIL OR PHONE NUMBER	E-POSTA VEYA TELEFON NUMARASI
+PASSWORD	ŞİFRE
+ACCOUNT TOKEN	HESAP TOKENI
+The token is kept in the system keychain and is only ever sent to Discord.	Token sistem anahtar zincirinde saklanır ve yalnızca Discord'a gönderilir.
+Logging in…	Giriş yapılıyor…
+Confirm	Onayla
+Log In	Giriş Yap
+Back to login	Girişe dön
+Log in with a token instead	Bunun yerine token ile giriş yap
+Log in with email and password instead	Bunun yerine e-posta ve şifre ile giriş yap
+GENERAL	GENEL
+View channels	Kanalları görüntüle
+Manage channels	Kanalları yönet
+Manage roles	Rolleri yönet
+Manage expressions	İfadeleri yönet
+View audit log	Denetim kaydını görüntüle
+Manage webhooks	Webhook'ları yönet
+Manage server	Sunucuyu yönet
+MEMBERSHIP	ÜYELİK
+Create invite	Davet oluştur
+Change nickname	Takma adı değiştir
+Manage nicknames	Takma adları yönet
+Kick members	Üyeleri at
+Ban members	Üyeleri yasakla
+Timeout members	Üyelere zaman aşımı uygula
+TEXT	METİN
+Send messages	Mesaj gönder
+Send messages in threads	Alt başlıklarda mesaj gönder
+Create public threads	Herkese açık alt başlık oluştur
+Create private threads	Özel alt başlık oluştur
+Embed links	Bağlantı yerleştir
+Attach files	Dosya ekle
+Add reactions	Tepki ekle
+Use external emoji	Harici emoji kullan
+Mention @everyone	@everyone'dan bahset
+Manage messages	Mesajları yönet
+Manage threads	Alt başlıkları yönet
+Read message history	Mesaj geçmişini oku
+Use application commands	Uygulama komutlarını kullan
+VOICE	SES
+Connect	Bağlan
+Speak	Konuş
+Video	Video
+Use voice activity	Ses eylemini kullan
+Priority speaker	Öncelikli konuşmacı
+Mute members	Üyeleri sustur
+Deafen members	Üyeleri sağırlaştır
+Move members	Üyeleri taşı
+ADVANCED	GELİŞMİŞ
+Administrator	Yönetici
+{count} second	{count} saniye
+{count} seconds	{count} saniye
+{count} minute	{count} dakika
+{count} minutes	{count} dakika
+{count} hour	{count} saat
+{count} hours	{count} saat
+{count} day	{count} gün
+{count} days	{count} gün
+{count} week	{count} hafta
+{count} weeks	{count} hafta
+A server icon has to be a PNG, JPEG, GIF or WebP picture.	Sunucu simgesi PNG, JPEG, GIF veya WebP resmi olmalı.
+That picture is larger than 10 MB.	Bu resim 10 MB'tan büyük.
+Voice	Ses
+Category	Kategori
+Text	Metin
+Channel name	Kanal adı
+What this channel is for	Bu kanal ne için
+Delete the category {name}? Its channels are kept.	{name} kategorisi silinsin mi? Kanalları korunur.
+Delete #{name}? Its messages are lost and this cannot be undone.	#{name} silinsin mi? Mesajları kaybolur ve bu geri alınamaz.
+Server name	Sunucu adı
+Nickname	Takma ad
+{name}'s server	{name} kullanıcısının sunucusu
+Role name	Rol adı
+Delete the role {name}? Everyone who has it loses it.	{name} rolü silinsin mi? Bu role sahip herkes rolü kaybeder.
+Kick {name}? They can come back with a new invite.	{name} atılsın mı? Yeni bir davetle geri gelebilir.
+Kick	At
+Ban {name}? They cannot come back until the ban is lifted.	{name} yasaklansın mı? Yasak kaldırılana kadar geri gelemez.
+Ban	Yasakla
+this member	bu üye
+Invite people	İnsanları davet et
+Create channel	Kanal oluştur
+Permissions	İzinler
+Edit category	Kategoriyi düzenle
+Edit channel	Kanalı düzenle
+Delete category	Kategoriyi sil
+Delete channel	Kanalı sil
+Roles	Roller
+Bans	Yasaklar
+Audit log	Denetim kaydı
+Server settings	Sunucu ayarları
+Profile	Profil
+Message	Mesaj
+Manage member	Üyeyi yönet
+Copy user ID	Kullanıcı ID'sini kopyala
+Cancel	İptal
+Edit Category	Kategoriyi Düzenle
+Edit Channel	Kanalı Düzenle
+NAME	AD
+No limit	Sınır yok
+USER LIMIT	KULLANICI SINIRI
+Off	Kapalı
+TOPIC	KONU
+SLOW MODE	YAVAŞ MOD
+Age-restricted channel	Yaş sınırlı kanal
+People have to confirm their age before they see what is in it.	İnsanlar içindekileri görmeden önce yaşlarını onaylamak zorunda.
+Save	Kaydet
+Talk, show your camera and share your screen.	Konuş, kameranı göster ve ekranını paylaş.
+A heading that channels are sorted under.	Kanalların altında sıralandığı bir başlık.
+Send messages, pictures and files.	Mesaj, resim ve dosya gönder.
+Create Channel	Kanal Oluştur
+in {within}	{within} içinde
+KIND	TÜR
+Create	Oluştur
+Create a Server	Sunucu Oluştur
+A place for you and your friends. It starts with a text and a voice channel.	Sen ve arkadaşların için bir yer. Bir metin ve bir ses kanalıyla başlar.
+Choose a picture…	Bir resim seç…
+Remove icon	Simgeyi kaldır
+Server Settings	Sunucu Ayarları
+ICON	SİMGE
+A PNG, JPEG, GIF or WebP picture, best square and at least 512 pixels wide.	PNG, JPEG, GIF veya WebP resmi; tercihen kare ve en az 512 piksel genişliğinde.
+Invite People	İnsanları Davet Et
+Anyone with this link can join. It stops working after 7 days.	Bu bağlantıya sahip herkes katılabilir. 7 gün sonra geçersiz olur.
+Done	Bitti
+Copy link	Bağlantıyı kopyala
+Choose a role to change it. Faded roles are not below yours.	Değiştirmek için bir rol seç. Soluk roller seninkinin altında değil.
+COLOR	RENK
+Show members separately	Üyeleri ayrı göster
+Lists the members with this role under their own heading.	Bu role sahip üyeleri kendi başlıkları altında listeler.
+Allow anyone to mention this role	Herkesin bu rolden bahsetmesine izin ver
+Otherwise only people who may mention everyone can.	Aksi halde yalnızca herkesten bahsedebilenler bahsedebilir.
+New role	Yeni rol
+Delete role	Rolü sil
+Manage Member	Üyeyi Yönet
+NICKNAME	TAKMA AD
+Set	Ayarla
+ROLES	ROLLER
+Click a role to give it or take it away.	Vermek veya geri almak için bir role tıkla.
+Timed out until {end}. They cannot write, react or speak until then.	{end} tarihine kadar zaman aşımında. O zamana kadar yazamaz, tepki veremez ve konuşamaz.
+Not timed out. A timeout stops them from writing, reacting and speaking.	Zaman aşımında değil. Zaman aşımı yazmasını, tepki vermesini ve konuşmasını engeller.
+TIMEOUT	ZAMAN AŞIMI
+Remove timeout	Zaman aşımını kaldır
+Shop	Mağaza
+Quests	Görevler
+Subscribe to Nitro, manage your subscription and send gifts.	Nitro'ya abone ol, aboneliğini yönet ve hediye gönder.
+Avatar decorations, profile effects and nameplates.	Avatar süslemeleri, profil efektleri ve isim plakaları.
+Finish quests from games and claim their rewards.	Oyunların görevlerini tamamla ve ödüllerini al.
+Email or phone number	E-posta veya telefon numarası
+Password	Şifre
+Account token	Hesap tokenı
+6-digit code	6 haneli kod
+Search	Ara
+Enter a username	Bir kullanıcı adı gir
+Topic	Konu
+Display name	Görünen ad
+Pronouns	Zamirler
+About me	Hakkımda
+Where would you like to go?	Nereye gitmek istersin?
+Send a message	Mesaj gönder
+Enter your account token.	Hesap tokenını gir.
+Enter your email and password.	E-postanı ve şifreni gir.
+The login was interrupted.	Giriş yarıda kesildi.
+The system keychain is not available, so you will have to log in again next time.	Sistem anahtar zinciri kullanılamıyor; bir dahaki sefere yeniden giriş yapman gerekecek.
+Your login is no longer valid. Log in again.	Girişin artık geçerli değil. Yeniden giriş yap.
+The connection was refused.	Bağlantı reddedildi.
+Saved.	Kaydedildi.
+Discord sent login data this version cannot read. Details were written to {place}	Discord bu sürümün okuyamadığı giriş verileri gönderdi. Ayrıntılar şuraya yazıldı: {place}
+Sent a message	Bir mesaj gönderdi
+Sent an attachment	Bir ek gönderdi
+Delete this message?	Bu mesaj silinsin mi?
+Messages can be at most 2000 characters long.	Mesajlar en fazla 2000 karakter olabilir.
+Slow mode is on. You can write again in {span}.	Yavaş mod açık. {span} sonra tekrar yazabilirsin.
+Role	Rol
+Channel	Kanal
+Direct message	Direkt mesaj
+Delete this message? This cannot be undone.	Bu mesaj silinsin mi? Bu geri alınamaz.
+Leave {name}? You will need an invite to come back.	{name} sunucusundan ayrılınsın mı? Geri dönmek için davet gerekir.
+Leave server	Sunucudan ayrıl
+Saving…	Kaydediliyor…
+Online	Çevrim içi
+Idle	Boşta
+Do Not Disturb	Rahatsız Etmeyin
+Invisible	Görünmez
+Settings	Ayarlar
+Log out of this account?	Bu hesaptan çıkış yapılsın mı?
+Log Out	Çıkış Yap
+Reply	Yanıtla
+Edit message	Mesajı düzenle
+Copy text	Metni kopyala
+Unpin message	Mesajın sabitlemesini kaldır
+Pin message	Mesajı sabitle
+Mark unread	Okunmadı olarak işaretle
+Copy message link	Mesaj bağlantısını kopyala
+Copy message ID	Mesaj ID'sini kopyala
+Delete message	Mesajı sil
+Mark as read	Okundu olarak işaretle
+Unmute channel	Kanalın sesini aç
+Mute channel	Kanalı sessize al
+Notification settings	Bildirim ayarları
+Copy channel ID	Kanal ID'sini kopyala
+Unmute server	Sunucunun sesini aç
+Mute server	Sunucuyu sessize al
+Copy server ID	Sunucu ID'sini kopyala
+Friends	Arkadaşlar
+View channel	Kanalı görüntüle
+Manage channel	Kanalı yönet
+Manage permissions	İzinleri yönet
+changed the server	sunucuyu değiştirdi
+created the channel	şu kanalı oluşturdu:
+changed the channel	şu kanalı değiştirdi:
+deleted a channel	bir kanalı sildi
+added permissions in	şurada izin ekledi:
+changed permissions in	şurada izinleri değiştirdi:
+removed permissions in	şurada izinleri kaldırdı:
+pruned inactive members	etkin olmayan üyeleri ayıkladı
+changed the roles of	şu kişinin rollerini değiştirdi:
+moved members between voice channels	üyeleri ses kanalları arasında taşıdı
+disconnected members from voice	üyelerin ses bağlantısını kesti
+added the bot	şu botu ekledi:
+created the role	şu rolü oluşturdu:
+changed the role	şu rolü değiştirdi:
+deleted a role	bir rolü sildi
+created an invite	bir davet oluşturdu
+changed an invite	bir daveti değiştirdi
+deleted an invite	bir daveti sildi
+created a webhook	bir webhook oluşturdu
+changed a webhook	bir webhook'u değiştirdi
+deleted a webhook	bir webhook'u sildi
+created an emoji	bir emoji oluşturdu
+changed an emoji	bir emojiyi değiştirdi
+deleted an emoji	bir emojiyi sildi
+deleted messages by	şu kişinin mesajlarını sildi:
+deleted many messages in	şurada çok sayıda mesaj sildi:
+pinned a message by	şu kişinin bir mesajını sabitledi:
+unpinned a message by	şu kişinin bir mesajının sabitlemesini kaldırdı:
+added an integration	bir entegrasyon ekledi
+changed an integration	bir entegrasyonu değiştirdi
+removed an integration	bir entegrasyonu kaldırdı
+started a stage	bir sahne başlattı
+changed a stage	bir sahneyi değiştirdi
+ended a stage	bir sahneyi bitirdi
+created a sticker	bir çıkartma oluşturdu
+changed a sticker	bir çıkartmayı değiştirdi
+deleted a sticker	bir çıkartmayı sildi
+created an event	bir etkinlik oluşturdu
+changed an event	bir etkinliği değiştirdi
+cancelled an event	bir etkinliği iptal etti
+created the thread	şu alt başlığı oluşturdu:
+changed the thread	şu alt başlığı değiştirdi:
+deleted a thread	bir alt başlığı sildi
+changed command permissions	komut izinlerini değiştirdi
+created an AutoMod rule	bir AutoMod kuralı oluşturdu
+changed an AutoMod rule	bir AutoMod kuralını değiştirdi
+deleted an AutoMod rule	bir AutoMod kuralını sildi
+had AutoMod block a message by	AutoMod ile şu kişinin bir mesajını engelletti:
+did something this client has no name for	bu istemcinin adını bilmediği bir şey yaptı
+Loading…	Yükleniyor…
+Nobody is banned from this server.	Bu sunucudan kimse yasaklanmamış.
+No reason given	Sebep belirtilmedi
+Unban	Yasağı kaldır
+Nothing has been logged yet.	Henüz hiçbir şey kaydedilmedi.
+Someone	Birisi
+{when} · Reason: {reason}	{when} · Sebep: {reason}
+Audit Log	Denetim Kaydı
+A member	Bir üye
+Choose a role to change what it may do in this channel.	Bu kanalda neler yapabileceğini değiştirmek için bir rol seç.
+✕ DENY   / LEAVE TO THE ROLES   ✓ ALLOW	✕ REDDET   / ROLLERE BIRAK   ✓ İZİN VER
+Remove exception	İstisnayı kaldır
+Channel Permissions	Kanal İzinleri
+Open in browser	Tarayıcıda aç
+Enter opens the first result. Escape closes.	Enter ilk sonucu açar. Escape kapatır.
+ADD REACTION	TEPKİ EKLE
+EMOJI	EMOJİ
+Remove friend	Arkadaşı çıkar
+Accept request	İsteği kabul et
+Cancel request	İsteği iptal et
+Add friend	Arkadaş ekle
+Loading pins…	Sabitlenenler yükleniyor…
+This channel has no pinned messages.	Bu kanalda sabitlenmiş mesaj yok.
+Pinned Messages	Sabitlenmiş Mesajlar
+Searching…	Aranıyor…
+1 result	1 sonuç
+{total} results	{total} sonuç
+Nothing matched your search.	Aramanla eşleşen bir şey yok.
+Offline	Çevrim dışı
+Members	Üyeler
+Loading members…	Üyeler yükleniyor…
+Show more members	Daha fazla üye göster
+Add Friend	Arkadaş Ekle
+All	Tümü
+Pending	Bekleyen
+Blocked	Engellenen
+All friends	Tüm arkadaşlar
+Nobody here goes by that name.	Burada bu adla kimse yok.
+No friends are online right now.	Şu anda çevrim içi arkadaşın yok.
+You have not added any friends yet.	Henüz hiç arkadaş eklemedin.
+There are no pending friend requests.	Bekleyen arkadaşlık isteği yok.
+You have not blocked anyone.	Kimseyi engellemedin.
+Incoming friend request	Gelen arkadaşlık isteği
+Outgoing friend request	Giden arkadaşlık isteği
+You can add friends with their Discord username.	Arkadaşlarını Discord kullanıcı adlarıyla ekleyebilirsin.
+Send Friend Request	Arkadaşlık İsteği Gönder
+Success! Your friend request to {name} was sent.	Başarılı! {name} kullanıcısına arkadaşlık isteğin gönderildi.
+Discord serves this part only inside its own app, so rustcord opens it in your browser. Purchases and rewards belong to the account you are signed in to there.	Discord bu bölümü yalnızca kendi uygulamasında sunuyor; bu yüzden rustcord onu tarayıcında açar. Satın alımlar ve ödüller orada giriş yaptığın hesaba aittir.
+Active Now	Şimdi Aktif
+It's quiet for now...	Şimdilik sessiz...
+When a friend starts an activity, like playing a game or hanging out on voice, we'll show it here!	Bir arkadaşın oyun oynamak veya sesli sohbette takılmak gibi bir etkinliğe başladığında burada göstereceğiz!
+Uploading {names}…	{names} yükleniyor…
+Click to see attachment	Eki görmek için tıkla
+joined the server.	sunucuya katıldı.
+pinned a message to this channel.	bu kanala bir mesaj sabitledi.
+started a call.	bir arama başlattı.
+added someone to the group.	gruba birini ekledi.
+left the group.	gruptan ayrıldı.
+changed the channel name.	kanal adını değiştirdi.
+changed the channel icon.	kanal simgesini değiştirdi.
+boosted the server!	sunucuya takviye yaptı!
+started a thread.	bir alt başlık başlattı.
+'s poll has closed.	kullanıcısının anketi kapandı.
+sent something rustcord cannot show yet.	rustcord'un henüz gösteremediği bir şey gönderdi.
+Today at {clock}	Bugün {clock}
+Yesterday at {clock}	Dün {clock}
+{bytes} bytes	{bytes} bayt
+My Account	Hesabım
+Appearance	Görünüm
+Accessibility	Erişilebilirlik
+Voice & Video	Ses ve Görüntü
+Chat	Sohbet
+Notifications	Bildirimler
+Keybinds	Tuş Atamaları
+Advanced	Gelişmiş
+USER SETTINGS	KULLANICI AYARLARI
+APP SETTINGS	UYGULAMA AYARLARI
+ESC	ESC
+PROFILE	PROFİL
+DISPLAY NAME	GÖRÜNEN AD
+PRONOUNS	ZAMİRLER
+ABOUT ME	HAKKIMDA
+Save Profile	Profili Kaydet
+ACCOUNT	HESAP
+STATUS	DURUM
+Direct Messages	Direkt Mesajlar
+No unread markers or notifications, except when you are mentioned.	Senden bahsedilmedikçe okunmadı işareti ve bildirim yok.
+NOTIFY ME ABOUT	BANA ŞUNLARI BİLDİR
+Server default	Sunucu varsayılanı
+All messages	Tüm mesajlar
+Only @mentions	Sadece @bahsetmeler
+Nothing	Hiçbir şey
+MENTIONS	BAHSETMELER
+Suppress @everyone and @here	@everyone ve @here'ı bastır
+Mentions of everyone do not count as mentions of you.	Herkesten bahsedilmesi senden bahsedilmesi sayılmaz.
+Suppress role mentions	Rol bahsetmelerini bastır
+Mentions of your roles do not count as mentions of you.	Rollerinden bahsedilmesi senden bahsedilmesi sayılmaz.
+Notification Settings	Bildirim Ayarları
+Change Nickname	Takma Adı Değiştir
+How you are called in this server. Leave it empty to use your name.	Bu sunucuda nasıl anılacağın. Kendi adını kullanmak için boş bırak.
+THEME	TEMA
+LANGUAGE	DİL
+MESSAGES	MESAJLAR
+Compact messages	Kompakt mesajlar
+Hide avatars and tighten the spacing between messages.	Avatarları gizler ve mesajlar arasındaki boşluğu daraltır.
+Chat font size	Sohbet yazı boyutu
+The size of the text of messages.	Mesaj metninin boyutu.
+12-hour clock	12 saatlik zaman
+Show times as 3:07 PM instead of 15:07.	Saatleri 15:07 yerine 3:07 PM olarak gösterir.
+COLORS	RENKLER
+Role colors in names	İsimlerde rol renkleri
+Draw names in the color of the person's highest role.	İsimleri kişinin en yüksek rolünün renginde gösterir.
+LINKS	BAĞLANTILAR
+Always underline links	Bağlantıların altını her zaman çiz
+Make links stand out by more than their color.	Bağlantıları yalnızca renkleriyle değil, daha belirgin gösterir.
+DISPLAY	GÖRÜNTÜLEME
+Show pictures and videos	Resim ve videoları göster
+Show them under the message. When off, they are listed as files.	Mesajın altında gösterir. Kapalıyken dosya olarak listelenir.
+Show link previews	Bağlantı önizlemelerini göster
+Show a card for the web pages linked in a message.	Mesajda bağlantısı verilen web sayfaları için bir kart gösterir.
+Show reactions	Tepkileri göster
+Show the emoji people reacted with under a message.	İnsanların verdiği emoji tepkilerini mesajın altında gösterir.
+Always show spoilers	Spoiler'ları her zaman göster
+Show hidden text without having to click it.	Gizli metni tıklamaya gerek kalmadan gösterir.
+TYPING	YAZIYOR GÖSTERGESİ
+Show when I am typing	Yazarken göster
+Let others see the typing indicator while you write.	Sen yazarken başkalarının yazıyor göstergesini görmesini sağlar.
+DESKTOP	MASAÜSTÜ
+Desktop notifications	Masaüstü bildirimleri
+Show a notification for mentions and direct messages.	Bahsetmeler ve direkt mesajlar için bildirim gösterir.
+Show message text	Mesaj metnini göster
+Put what was written in the notification. When off, only who wrote.	Yazılanı bildirime koyar. Kapalıyken yalnızca kimin yazdığı görünür.
+Notification sound	Bildirim sesi
+Play the system sound with each notification.	Her bildirimde sistem sesini çalar.
+Your microphone sends while {key} is held.	Mikrofonun {key} basılıyken ses gönderir.
+Your microphone sends whenever you speak.	Mikrofonun sen konuştuğunda ses gönderir.
+Push to talk needs a key: give it one under Keybinds.	Bas konuş için bir tuş gerekli: Tuş Atamaları'ndan bir tuş ver.
+Voice Activity	Ses Eylemi
+INPUT MODE	GİRİŞ MODU
+Input mode	Giriş modu
+SCREEN SHARE	EKRAN PAYLAŞIMI
+Stream quality	Yayın kalitesi
+Sharper and smoother streams need a faster computer and connection.	Daha keskin ve akıcı yayınlar daha hızlı bir bilgisayar ve bağlantı ister.
+DEVELOPER	GELİŞTİRİCİ
+Developer mode	Geliştirici modu
+Offer to copy the ids of servers, channels, people and messages in their menus.	Menülerde sunucu, kanal, kişi ve mesaj ID'lerini kopyalama seçeneği sunar.
+Find or start a conversation	Sohbet bul ya da başlat
+LIVE	CANLI
+{count} members	{count} üye
+Unknown user	Bilinmeyen kullanıcı
+You were disconnected from the call.	Aramadan bağlantın kesildi.
+The voice connection was lost.	Ses bağlantısı koptu.
+Could not connect to voice: {reason}.	Sese bağlanılamadı: {reason}.
+This stream is full.	Bu yayın dolu.
+You are not allowed to watch this stream.	Bu yayını izleme iznin yok.
+The stream could not be shown.	Yayın gösterilemedi.
+The camera could not be turned on	Kamera açılamadı
+The screen could not be shared	Ekran paylaşılamadı
+No sound devices could be opened: {input}.	Hiçbir ses cihazı açılamadı: {input}.
+The microphone could not be opened: {input}. You can still listen.	Mikrofon açılamadı: {input}. Yine de dinleyebilirsin.
+The speakers could not be opened: {output}.	Hoparlörler açılamadı: {output}.
+Voice Connected	Ses Bağlantısı Kuruldu
+Incoming call…	Gelen arama…
+Join	Katıl
+Ignore	Yok say
+System default	Sistem varsayılanı
+MICROPHONE	MİKROFON
+SPEAKERS	HOPARLÖRLER
+LEVELS	SEVİYELER
+Input volume	Giriş ses seviyesi
+How loud your microphone is for everyone else.	Mikrofonunun herkes için ne kadar yüksek olduğu.
+Output volume	Çıkış ses seviyesi
+How loud everyone else is.	Diğer herkesin ne kadar yüksek olduğu.
+Microphone sensitivity	Mikrofon hassasiyeti
+Sound quieter than this is not transmitted. Lower it if your voice cuts out.	Bundan daha kısık ses iletilmez. Sesin kesiliyorsa düşür.
+This call is end-to-end encrypted.	Bu arama uçtan uca şifreli.
+This call is encrypted in transit, but not end-to-end.	Bu arama aktarım sırasında şifreli, ancak uçtan uca değil.

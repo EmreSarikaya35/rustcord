@@ -7885,6 +7885,7 @@ dependencies = [
  "rustcord-voice",
  "serde",
  "serde_json",
+ "sys-locale",
  "tokio",
  "x11rb",
  "xcap",

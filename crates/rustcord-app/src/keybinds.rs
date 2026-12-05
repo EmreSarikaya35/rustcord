@@ -1,6 +1,7 @@
 //! Shortcuts the user assigns: what they can do, the keys they are made of,
 //! and watching for them while another window is in front.
 
+use crate::i18n::t;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
@@ -43,29 +44,29 @@ impl KeyAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ToggleMute => "Toggle Mute",
-            Self::ToggleDeafen => "Toggle Deafen",
-            Self::PushToTalk => "Push to Talk",
-            Self::PushToMute => "Push to Mute",
-            Self::ToggleCamera => "Toggle Camera",
-            Self::ToggleScreenShare => "Toggle Screen Share",
-            Self::Disconnect => "Disconnect from Voice",
-            Self::AnswerCall => "Answer Incoming Call",
-            Self::DeclineCall => "Ignore Incoming Call",
+            Self::ToggleMute => t("Toggle Mute"),
+            Self::ToggleDeafen => t("Toggle Deafen"),
+            Self::PushToTalk => t("Push to Talk"),
+            Self::PushToMute => t("Push to Mute"),
+            Self::ToggleCamera => t("Toggle Camera"),
+            Self::ToggleScreenShare => t("Toggle Screen Share"),
+            Self::Disconnect => t("Disconnect from Voice"),
+            Self::AnswerCall => t("Answer Incoming Call"),
+            Self::DeclineCall => t("Ignore Incoming Call"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::ToggleMute => "Turn your microphone on or off",
-            Self::ToggleDeafen => "Turn all call sound on or off",
-            Self::PushToTalk => "Your microphone only sends while this is held",
-            Self::PushToMute => "Your microphone is silent while this is held",
-            Self::ToggleCamera => "Turn your camera on or off in a call",
-            Self::ToggleScreenShare => "Start or stop sharing your screen",
-            Self::Disconnect => "Leave the call or voice channel",
-            Self::AnswerCall => "Join the call that is ringing",
-            Self::DeclineCall => "Stop the ringing without joining",
+            Self::ToggleMute => t("Turn your microphone on or off"),
+            Self::ToggleDeafen => t("Turn all call sound on or off"),
+            Self::PushToTalk => t("Your microphone only sends while this is held"),
+            Self::PushToMute => t("Your microphone is silent while this is held"),
+            Self::ToggleCamera => t("Turn your camera on or off in a call"),
+            Self::ToggleScreenShare => t("Start or stop sharing your screen"),
+            Self::Disconnect => t("Leave the call or voice channel"),
+            Self::AnswerCall => t("Join the call that is ringing"),
+            Self::DeclineCall => t("Stop the ringing without joining"),
         }
     }
 

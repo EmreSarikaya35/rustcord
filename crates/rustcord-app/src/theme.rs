@@ -1,6 +1,7 @@
 //! Colors and sizes: Discord's four themes. The values of Onyx are measured
 //! from the official client; the others follow its published look.
 
+use crate::i18n::t;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui_kit::{Rgba, rgb};
@@ -26,10 +27,10 @@ impl Palette {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Light => "Light",
-            Self::Ash => "Ash",
-            Self::Dark => "Dark",
-            Self::Onyx => "Onyx",
+            Self::Light => t("Light"),
+            Self::Ash => t("Ash"),
+            Self::Dark => t("Dark"),
+            Self::Onyx => t("Onyx"),
         }
     }
 

@@ -13,6 +13,7 @@ use super::widgets::{
 };
 use super::{Action, AppView, FriendsTab, MainView, dm_name, is_text};
 use crate::cdn;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme;
 
@@ -193,7 +194,7 @@ impl AppView {
                 self.render_guild_channels(guild, &handle),
             ),
             None => (
-                "Direct Messages".to_owned(),
+                t("Direct Messages").to_owned(),
                 self.render_private_channels(&handle),
             ),
         };
@@ -232,7 +233,7 @@ impl AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text())
                     .hover(|style| style.bg(theme::bg_hover()))
-                    .child("Find or start a conversation")
+                    .child(t("Find or start a conversation"))
                     .on_click(act(&handle, Action::OpenSwitcher)),
             ),
         };
@@ -398,7 +399,7 @@ impl AppView {
                                 .text_color(theme::text_bright())
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::BOLD)
-                                .child("LIVE")
+                                .child(t("LIVE"))
                         }))
                         .children(video.then(|| icon(Icon::Video, 14.0, theme::text_muted())))
                         .children(muted.then(|| icon(Icon::MicOff, 14.0, theme::text_muted())))
@@ -469,12 +470,15 @@ impl AppView {
                         .then(|| other.map(|user| store.user_status(user.id)))
                         .flatten(),
                     subtitle: if group {
-                        Some(format!("{} members", channel.recipients.len() + 1))
+                        Some(fill(
+                            t("{count} members"),
+                            &[("count", &(channel.recipients.len() + 1))],
+                        ))
                     } else {
                         other
                             .and_then(|user| store.presence(user.id))
                             .and_then(|presence| presence.activities.first())
-                            .map(|activity| activity.summary())
+                            .map(crate::i18n::activity)
                             .filter(|summary| !summary.is_empty())
                     },
                     unread: store.is_unread(channel.id),
@@ -546,7 +550,7 @@ impl AppView {
                             user: state.user_id,
                             name: store
                                 .display_name(Some(guild), state.user_id)
-                                .unwrap_or("Unknown user")
+                                .unwrap_or(t("Unknown user"))
                                 .to_owned(),
                             avatar: user.and_then(|user| cdn::avatar(cdn_base, user, 24)),
                             muted: state.mute || state.self_mute,
@@ -674,10 +678,28 @@ impl AppView {
                             theme::text_muted()
                         },
                     ))
-                    .child(div().flex_1().child("Friends"))
+                    .child(div().flex_1().child(t("Friends")))
                     .children((pending > 0).then(|| badge(pending)))
                     .on_click(act(handle, Action::ShowFriends(FriendsTab::Online))),
             )
+            .children(super::StorePage::ALL.map(|page| {
+                let selected = self.view == MainView::Store(page);
+                let color = if selected {
+                    theme::text_bright()
+                } else {
+                    theme::text_muted()
+                };
+                row_base(page.label(), selected)
+                    .h(px(38.0))
+                    .px_3()
+                    .gap_3()
+                    .rounded(px(8.0))
+                    .text_color(color)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon(page.icon(), 20.0, color))
+                    .child(div().flex_1().child(page.label()))
+                    .on_click(act(handle, Action::ShowStore(page)))
+            }))
             .child(div().mt_2().h(px(1.0)).flex_shrink_0().bg(theme::divider()))
             .child(
                 div()
@@ -691,7 +713,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
-                    .child("Direct Messages")
+                    .child(t("Direct Messages"))
                     .child(icon_button(
                         "new-dm",
                         Icon::Plus,
@@ -777,8 +799,8 @@ impl AppView {
         let status = self.store.status();
         let line: SharedString = match self.status {
             Some(ConnStatus::Connected) => status_label(status).into(),
-            Some(ConnStatus::Reconnecting { .. }) => "Reconnecting…".into(),
-            _ => "Connecting…".into(),
+            Some(ConnStatus::Reconnecting { .. }) => t("Reconnecting…").into(),
+            _ => t("Connecting…").into(),
         };
 
         div()

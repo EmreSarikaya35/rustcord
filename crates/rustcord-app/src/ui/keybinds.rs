@@ -8,6 +8,7 @@ use super::widgets::{Handle, act, button, icon};
 use super::{Action, AppView, Setting};
 use super::{Overlay, SettingsTab};
 use crate::backend::Command;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::keybinds::{Chord, HotkeyEvent, KeyAction};
 use crate::theme;
@@ -205,15 +206,19 @@ impl AppView {
             let chord = self.settings.keybinds.get(action);
             let recording = self.recording == Some(action);
             let label: SharedString = if recording {
-                "Press a key…".into()
+                t("Press a key…").into()
             } else {
-                chord.map_or_else(|| "Not set".into(), |chord| chord.label().into())
+                chord.map_or_else(|| t("Not set").into(), |chord| chord.label().into())
             };
             let window_only = global
                 && self.hotkeys.available()
                 && chord.is_some_and(|chord| chord.code.is_none());
             let hint: SharedString = if window_only {
-                format!("{} (in this window only)", action.hint()).into()
+                fill(
+                    t("{keys} (in this window only)"),
+                    &[("keys", &action.hint())],
+                )
+                .into()
             } else {
                 action.hint().into()
             };
@@ -285,27 +290,31 @@ impl AppView {
 
         let (note, warning): (SharedString, bool) = if self.recording.is_some() {
             (
-                "Press a key, a key combination or a mouse button. Escape keeps the old one."
+                t("Press a key, a key combination or a mouse button. Escape keeps the old one.")
                     .into(),
                 false,
             )
         } else if global && !self.hotkeys.available() {
             (
-                "This system does not let programs see the keyboard while another window \
-                 is in front, so shortcuts only work in this window."
-                    .into(),
+                t(
+                    "This system does not let programs see the keyboard while another window \
+                 is in front, so shortcuts only work in this window.",
+                )
+                .into(),
                 true,
             )
         } else if global && self.hotkeys.needs_permission() {
             (
-                "To use shortcuts while another app is in front, allow rustcord under \
-                 System Settings → Privacy & Security → Input Monitoring, then restart it."
-                    .into(),
+                t(
+                    "To use shortcuts while another app is in front, allow rustcord under \
+                 System Settings → Privacy & Security → Input Monitoring, then restart it.",
+                )
+                .into(),
                 true,
             )
         } else {
             (
-                "Click a box, then press the key you want. A single key is enough.".into(),
+                t("Click a box, then press the key you want. A single key is enough.").into(),
                 false,
             )
         };
@@ -348,11 +357,11 @@ impl AppView {
                             .child(
                                 div()
                                     .text_color(theme::text_bright())
-                                    .child("Work in the background"),
+                                    .child(t("Work in the background")),
                             )
                             .child(div().text_xs().text_color(theme::text_muted()).child(
-                                "Shortcuts act while another window is in front. The keys still reach \
-                             that window.",
+                                t("Shortcuts act while another window is in front. The keys still reach \
+                             that window."),
                         )),
                     )
                     .child(
@@ -371,7 +380,7 @@ impl AppView {
             )
             .child(
                 div().pt_3().flex().child(
-                    button("reset-keybinds", "Reset to Defaults", theme::bg_selected())
+                    button("reset-keybinds", t("Reset to Defaults"), theme::bg_selected())
                         .on_click(act(handle, Action::ResetKeybinds)),
                 ),
             );

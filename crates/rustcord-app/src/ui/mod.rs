@@ -38,6 +38,7 @@ use rustcord_state::{Change, Store};
 
 use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome, VideoSource};
 use crate::config::{self, Endpoints, Settings};
+use crate::i18n::{fill, t};
 use crate::images::ImageCache;
 use crate::keybinds::{Hotkeys, KeyAction, Keybinds};
 use crate::theme;
@@ -61,6 +62,54 @@ pub(crate) enum MainView {
     /// The call the user is in: everyone's tile, cameras and screens.
     Call,
     Friends(FriendsTab),
+    /// A part of Discord that only its own web app serves.
+    Store(StorePage),
+}
+
+/// The parts of Discord rustcord hands to the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StorePage {
+    Nitro,
+    Shop,
+    Quests,
+}
+
+impl StorePage {
+    pub const ALL: [Self; 3] = [Self::Nitro, Self::Shop, Self::Quests];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nitro => "Nitro",
+            Self::Shop => t("Shop"),
+            Self::Quests => t("Quests"),
+        }
+    }
+
+    pub fn icon(self) -> crate::icons::Icon {
+        use crate::icons::Icon;
+        match self {
+            Self::Nitro => Icon::Nitro,
+            Self::Shop => Icon::Shop,
+            Self::Quests => Icon::Quests,
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Nitro => t("Subscribe to Nitro, manage your subscription and send gifts."),
+            Self::Shop => t("Avatar decorations, profile effects and nameplates."),
+            Self::Quests => t("Finish quests from games and claim their rewards."),
+        }
+    }
+
+    /// Where the official web app shows this.
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Nitro => "https://discord.com/store",
+            Self::Shop => "https://discord.com/shop",
+            Self::Quests => "https://discord.com/quest-home",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +234,7 @@ pub(crate) enum Action {
     SelectGuild(Option<Id>),
     SelectChannel(Id),
     ShowFriends(FriendsTab),
+    ShowStore(StorePage),
     ToggleCategory(Id),
     Reply(Id),
     Edit(Id),
@@ -283,6 +333,7 @@ pub(crate) enum Action {
     Manage(manage::ManageAction),
     SaveProfile,
     SetTheme(Palette),
+    SetLanguage(crate::i18n::LangChoice),
     /// Makes message text larger or smaller by this many pixels.
     AdjustFontSize(i8),
     SetPushToTalk(bool),
@@ -555,6 +606,23 @@ fn new_nonce() -> String {
     (ms.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string()
 }
 
+/// The typeface of the interface. Discord's own, gg sans, is not free to
+/// hand out, so it is used where the user has it installed. Otherwise Inter,
+/// which is close to it, where that is installed, and the system's typeface
+/// where neither is.
+fn ui_font(cx: &gpui_kit::App) -> Option<&'static str> {
+    static FONT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *FONT.get_or_init(|| pick_font(&cx.text_system().all_font_names()))
+}
+
+fn pick_font(installed: &[String]) -> Option<&'static str> {
+    ["gg sans", "Inter"].into_iter().find(|family| {
+        installed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(family))
+    })
+}
+
 /// Draws everything with these colors from now on, the text boxes of the
 /// component library included.
 fn apply_palette(palette: Palette, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -569,7 +637,33 @@ fn apply_palette(palette: Palette, window: &mut Window, cx: &mut gpui_kit::App) 
 }
 
 impl AppView {
+    /// Gives the text boxes their hints again, in the language now in use.
+    fn relabel_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inputs = [
+            (&self.login.email, t("Email or phone number")),
+            (&self.login.password, t("Password")),
+            (&self.login.token, t("Account token")),
+            (&self.login.code, t("6-digit code")),
+            (&self.search_input, t("Search")),
+            (&self.friends_search, t("Search")),
+            (&self.friend_name, t("Enter a username")),
+            (&self.topic_input, t("Topic")),
+            (&self.profile_name, t("Display name")),
+            (&self.profile_pronouns, t("Pronouns")),
+            (&self.profile_bio, t("About me")),
+            (&self.switcher_input, t("Where would you like to go?")),
+        ];
+        for (input, hint) in inputs {
+            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+        self.composer.update(cx, |input, cx| {
+            input.set_placeholder(t("Send a message"), window, cx);
+        });
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Before anything is given its text.
+        crate::i18n::set_lang(Settings::load().language.lang());
         let input = |placeholder: &'static str,
                      masked: bool,
                      window: &mut Window,
@@ -582,10 +676,10 @@ impl AppView {
         };
         let login = LoginForm {
             mode: LoginMode::Password,
-            email: input("Email or phone number", false, window, cx),
-            password: input("Password", true, window, cx),
-            token: input("Account token", true, window, cx),
-            code: input("6-digit code", false, window, cx),
+            email: input(t("Email or phone number"), false, window, cx),
+            password: input(t("Password"), true, window, cx),
+            token: input(t("Account token"), true, window, cx),
+            code: input(t("6-digit code"), false, window, cx),
             ticket: None,
             busy: false,
             error: None,
@@ -593,19 +687,19 @@ impl AppView {
         let composer = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .auto_grow(1, 12)
-                .placeholder("Send a message");
+                .placeholder(t("Send a message"));
             state.set_submit_on_enter(true, cx);
             state
         });
-        let search_input = input("Search", false, window, cx);
-        let friends_search = input("Search", false, window, cx);
-        let friend_name = input("Enter a username", false, window, cx);
-        let prompt_input = input("Nickname", false, window, cx);
-        let topic_input = input("Topic", false, window, cx);
-        let profile_name = input("Display name", false, window, cx);
-        let profile_pronouns = input("Pronouns", false, window, cx);
-        let profile_bio = input("About me", false, window, cx);
-        let switcher_input = input("Where would you like to go?", false, window, cx);
+        let search_input = input(t("Search"), false, window, cx);
+        let friends_search = input(t("Search"), false, window, cx);
+        let friend_name = input(t("Enter a username"), false, window, cx);
+        let prompt_input = input(t("Nickname"), false, window, cx);
+        let topic_input = input(t("Topic"), false, window, cx);
+        let profile_name = input(t("Display name"), false, window, cx);
+        let profile_pronouns = input(t("Pronouns"), false, window, cx);
+        let profile_bio = input(t("About me"), false, window, cx);
+        let switcher_input = input(t("Where would you like to go?"), false, window, cx);
 
         let submit_login = |this: &mut Self,
                             _: &Entity<InputState>,
@@ -829,7 +923,7 @@ impl AppView {
             LoginMode::Token => {
                 let token = value(&self.login.token, cx);
                 if token.is_empty() {
-                    self.login.error = Some("Enter your account token.".into());
+                    self.login.error = Some(t("Enter your account token.").into());
                 } else {
                     self.login
                         .token
@@ -844,7 +938,7 @@ impl AppView {
                     value(&self.login.password, cx),
                 );
                 if email.is_empty() || password.is_empty() {
-                    self.login.error = Some("Enter your email and password.".into());
+                    self.login.error = Some(t("Enter your email and password.").into());
                     cx.notify();
                     return;
                 }
@@ -866,7 +960,7 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = outcome
                 .await
-                .unwrap_or_else(|_| LoginOutcome::Failed("The login was interrupted.".into()));
+                .unwrap_or_else(|_| LoginOutcome::Failed(t("The login was interrupted.").into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.login.busy = false;
                 match outcome {
@@ -897,7 +991,7 @@ impl AppView {
             Ok((backend, mut events)) => {
                 if remember && !self.endpoints.is_custom() && !config::token::store(&token) {
                     self.notice = Some(
-                        "The system keychain is not available, so you will have to log in again next time."
+                        t("The system keychain is not available, so you will have to log in again next time.")
                             .into(),
                     );
                 }
@@ -1011,9 +1105,9 @@ impl AppView {
                 GatewayUpdate::Status(ConnStatus::Failed(reason)) => {
                     let (message, forget) = match reason {
                         FatalReason::AuthenticationFailed => {
-                            ("Your login is no longer valid. Log in again.", true)
+                            (t("Your login is no longer valid. Log in again."), true)
                         }
-                        _ => ("The connection was refused.", false),
+                        _ => (t("The connection was refused."), false),
                     };
                     self.log_out(Some(message.into()), forget, cx);
                 }
@@ -1156,7 +1250,7 @@ impl AppView {
             BackendEvent::Profile { bio, pronouns } => {
                 self.profile_fetched = Some((bio, pronouns));
             }
-            BackendEvent::ProfileSaved => self.profile_note = Some("Saved.".into()),
+            BackendEvent::ProfileSaved => self.profile_note = Some(t("Saved.").into()),
             BackendEvent::Bans { guild, bans } => {
                 if matches!(self.overlay, Some(Overlay::Bans(open)) if open == guild) {
                     self.bans = Some(bans);
@@ -1235,8 +1329,11 @@ impl AppView {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
                 self.notice = Some(
-                    format!("Discord sent login data this version cannot read. Details were written to {place}")
-                        .into(),
+                    fill(
+                        t("Discord sent login data this version cannot read. Details were written to {place}"),
+                        &[("place", &place)],
+                    )
+                    .into(),
                 );
             }
             return;
@@ -1341,9 +1438,9 @@ impl AppView {
             _ => author,
         };
         let body = if !self.settings.notification_preview {
-            "Sent a message".to_owned()
+            t("Sent a message").to_owned()
         } else if message.content.is_empty() {
-            "Sent an attachment".to_owned()
+            t("Sent an attachment").to_owned()
         } else {
             message.content.chars().take(200).collect()
         };
@@ -1598,8 +1695,8 @@ impl AppView {
         if let Some(message) = self.editing.take() {
             if content.is_empty() {
                 self.overlay = Some(Overlay::Confirm {
-                    text: "Delete this message?".into(),
-                    confirm_label: "Delete".into(),
+                    text: t("Delete this message?").into(),
+                    confirm_label: t("Delete").into(),
                     action: Action::Delete(message),
                 });
             } else {
@@ -1614,16 +1711,16 @@ impl AppView {
                 return;
             }
             if content.chars().count() > 2000 {
-                self.notice = Some("Messages can be at most 2000 characters long.".into());
+                self.notice = Some(t("Messages can be at most 2000 characters long.").into());
                 cx.notify();
                 return;
             }
             let since = self.last_sent.get(&channel).map(Instant::elapsed);
             if let Some(left) = manage::slowmode_wait(self.store.slowmode(channel), since) {
                 self.notice = Some(
-                    format!(
-                        "Slow mode is on. You can write again in {}.",
-                        manage::span(left)
+                    fill(
+                        t("Slow mode is on. You can write again in {span}."),
+                        &[("span", &manage::span(left))],
                     )
                     .into(),
                 );
@@ -1733,7 +1830,7 @@ impl AppView {
                             found.push(Suggestion {
                                 label: format!("@{}", role.name),
                                 raw: format!("<@&{}>", role.id),
-                                detail: "Role".into(),
+                                detail: t("Role").into(),
                                 avatar: None,
                             });
                         }
@@ -1750,7 +1847,7 @@ impl AppView {
                         found.push(Suggestion {
                             label: format!("#{name}"),
                             raw: format!("<#{}>", channel.id),
-                            detail: "Channel".into(),
+                            detail: t("Channel").into(),
                             avatar: None,
                         });
                     }
@@ -1870,7 +1967,7 @@ impl AppView {
                 results.push((
                     channel.id,
                     format!("@ {name}").into(),
-                    SharedString::from("Direct message"),
+                    SharedString::from(t("Direct message")),
                 ));
             }
         }
@@ -1931,6 +2028,12 @@ impl AppView {
                 self.rows = Rc::new(Vec::new());
                 self.view = MainView::Friends(tab);
             }
+            Action::ShowStore(page) => {
+                self.selected_guild = None;
+                self.selected_channel = None;
+                self.rows = Rc::new(Vec::new());
+                self.view = MainView::Store(page);
+            }
             Action::ToggleCategory(category) => {
                 if !self.collapsed.remove(&category) {
                     self.collapsed.insert(category);
@@ -1946,8 +2049,8 @@ impl AppView {
             Action::AskDelete(message) => {
                 close_overlay = false;
                 self.overlay = Some(Overlay::Confirm {
-                    text: "Delete this message? This cannot be undone.".into(),
-                    confirm_label: "Delete".into(),
+                    text: t("Delete this message? This cannot be undone.").into(),
+                    confirm_label: t("Delete").into(),
                     action: Action::Delete(message),
                 });
             }
@@ -2094,8 +2197,12 @@ impl AppView {
                     .map(|g| g.name.clone())
                     .unwrap_or_default();
                 self.overlay = Some(Overlay::Confirm {
-                    text: format!("Leave {name}? You will need an invite to come back.").into(),
-                    confirm_label: "Leave server".into(),
+                    text: fill(
+                        t("Leave {name}? You will need an invite to come back."),
+                        &[("name", &name)],
+                    )
+                    .into(),
+                    confirm_label: t("Leave server").into(),
                     action: Action::LeaveGuild(guild),
                 });
             }
@@ -2231,7 +2338,7 @@ impl AppView {
                     .and_then(|member| member.nick.clone())
                     .unwrap_or_default();
                 self.prompt_input.update(cx, |input, cx| {
-                    input.set_placeholder("Nickname", window, cx);
+                    input.set_placeholder(t("Nickname"), window, cx);
                     input.set_value(nick, window, cx);
                     input.focus(window, cx);
                 });
@@ -2252,7 +2359,7 @@ impl AppView {
                 let unchanged = self.store.me().is_some_and(|me| me.display_name() == name);
                 let bio = text(&self.profile_bio);
                 let pronouns = text(&self.profile_pronouns);
-                self.profile_note = Some("Saving…".into());
+                self.profile_note = Some(t("Saving…").into());
                 self.command(Command::SaveProfile {
                     name: (!unchanged).then(|| (!name.is_empty()).then_some(name)),
                     bio,
@@ -2272,6 +2379,15 @@ impl AppView {
                 self.settings.theme = palette;
                 self.settings.save();
                 apply_palette(palette, window, cx);
+                self.epoch += 1;
+                self.sync_rows(false);
+            }
+            Action::SetLanguage(choice) => {
+                close_overlay = false;
+                self.settings.language = choice;
+                self.settings.save();
+                crate::i18n::set_lang(choice.lang());
+                self.relabel_inputs(window, cx);
                 self.epoch += 1;
                 self.sync_rows(false);
             }
@@ -2370,11 +2486,11 @@ impl AppView {
                 self.overlay = Some(Overlay::Menu {
                     position: self.last_mouse,
                     items: vec![
-                        MenuItem::new("Online", Action::SetStatus(Status::Online)),
-                        MenuItem::new("Idle", Action::SetStatus(Status::Idle)),
-                        MenuItem::new("Do Not Disturb", Action::SetStatus(Status::Dnd)),
-                        MenuItem::new("Invisible", Action::SetStatus(Status::Offline)),
-                        MenuItem::new("Settings", Action::OpenSettings),
+                        MenuItem::new(t("Online"), Action::SetStatus(Status::Online)),
+                        MenuItem::new(t("Idle"), Action::SetStatus(Status::Idle)),
+                        MenuItem::new(t("Do Not Disturb"), Action::SetStatus(Status::Dnd)),
+                        MenuItem::new(t("Invisible"), Action::SetStatus(Status::Offline)),
+                        MenuItem::new(t("Settings"), Action::OpenSettings),
                     ],
                 });
             }
@@ -2414,8 +2530,8 @@ impl AppView {
             Action::AskLogOut => {
                 close_overlay = false;
                 self.overlay = Some(Overlay::Confirm {
-                    text: "Log out of this account?".into(),
-                    confirm_label: "Log Out".into(),
+                    text: t("Log out of this account?").into(),
+                    confirm_label: t("Log Out").into(),
                     action: Action::LogOut,
                 });
             }
@@ -2460,20 +2576,20 @@ impl AppView {
             .permissions(channel)
             .contains(rustcord_proto::model::Permissions::MANAGE_MESSAGES);
         let private = self.selected_guild.is_none();
-        let mut items = vec![MenuItem::new("Reply", Action::Reply(message))];
+        let mut items = vec![MenuItem::new(t("Reply"), Action::Reply(message))];
         if row.own {
-            items.push(MenuItem::new("Edit message", Action::Edit(message)));
+            items.push(MenuItem::new(t("Edit message"), Action::Edit(message)));
         }
         items.push(MenuItem::new(
-            "Copy text",
+            t("Copy text"),
             Action::CopyText(row.raw.clone()),
         ));
         if can_manage || private {
             items.push(MenuItem::new(
                 if row.pinned {
-                    "Unpin message"
+                    t("Unpin message")
                 } else {
-                    "Pin message"
+                    t("Pin message")
                 },
                 Action::Pin {
                     message,
@@ -2481,22 +2597,22 @@ impl AppView {
                 },
             ));
         }
-        items.push(MenuItem::new("Mark unread", Action::MarkUnread(message)));
+        items.push(MenuItem::new(t("Mark unread"), Action::MarkUnread(message)));
         let guild = self
             .selected_guild
             .map_or("@me".to_owned(), |id| id.to_string());
         items.push(MenuItem::new(
-            "Copy message link",
+            t("Copy message link"),
             Action::CopyText(
                 format!("https://discord.com/channels/{guild}/{channel}/{message}").into(),
             ),
         ));
         items.push(MenuItem::new(
-            "Copy message ID",
+            t("Copy message ID"),
             Action::CopyText(message.to_string().into()),
         ));
         if row.own || (can_manage && !private) {
-            items.push(MenuItem::new("Delete message", Action::AskDelete(message)).danger());
+            items.push(MenuItem::new(t("Delete message"), Action::AskDelete(message)).danger());
         }
         items
     }
@@ -2510,15 +2626,15 @@ impl AppView {
         {
             let _ = last;
             items.push(MenuItem::new(
-                "Mark as read",
+                t("Mark as read"),
                 Action::SelectChannel(channel.id),
             ));
         }
         items.push(MenuItem::new(
             if muted {
-                "Unmute channel"
+                t("Unmute channel")
             } else {
-                "Mute channel"
+                t("Mute channel")
             },
             Action::SetMuted {
                 guild: channel.guild_id,
@@ -2528,7 +2644,7 @@ impl AppView {
         ));
         if channel.guild_id.is_some() {
             items.push(MenuItem::new(
-                "Notification settings",
+                t("Notification settings"),
                 Action::OpenNotifications {
                     guild: channel.guild_id,
                     channel: Some(channel.id),
@@ -2537,7 +2653,7 @@ impl AppView {
         }
         items.extend(self.manage_channel_items(channel));
         items.push(MenuItem::new(
-            "Copy channel ID",
+            t("Copy channel ID"),
             Action::CopyText(channel.id.to_string().into()),
         ));
         items
@@ -2546,12 +2662,12 @@ impl AppView {
     fn guild_menu(&self, guild: Id) -> Vec<MenuItem> {
         let muted = self.store.guild_is_muted(guild);
         let mut items = vec![
-            MenuItem::new("Mark as read", Action::MarkGuildRead(guild)),
+            MenuItem::new(t("Mark as read"), Action::MarkGuildRead(guild)),
             MenuItem::new(
                 if muted {
-                    "Unmute server"
+                    t("Unmute server")
                 } else {
-                    "Mute server"
+                    t("Mute server")
                 },
                 Action::SetMuted {
                     guild: Some(guild),
@@ -2560,20 +2676,20 @@ impl AppView {
                 },
             ),
             MenuItem::new(
-                "Notification settings",
+                t("Notification settings"),
                 Action::OpenNotifications {
                     guild: Some(guild),
                     channel: None,
                 },
             ),
-            MenuItem::new("Change nickname", Action::AskNickname(guild)),
+            MenuItem::new(t("Change nickname"), Action::AskNickname(guild)),
         ];
         items.extend(self.manage_guild_items(guild));
         items.push(MenuItem::new(
-            "Copy server ID",
+            t("Copy server ID"),
             Action::CopyText(guild.to_string().into()),
         ));
-        items.push(MenuItem::new("Leave server", Action::AskLeaveGuild(guild)).danger());
+        items.push(MenuItem::new(t("Leave server"), Action::AskLeaveGuild(guild)).danger());
         items
     }
 
@@ -2607,7 +2723,7 @@ impl AppView {
             .map(|channel| self.manage_channel_items(channel))
             .unwrap_or_default();
         items.push(MenuItem::new(
-            "Copy channel ID",
+            t("Copy channel ID"),
             Action::CopyText(category.to_string().into()),
         ));
         items
@@ -2752,7 +2868,7 @@ pub(crate) fn dm_name(channel: &Channel) -> String {
         .map(|user| user.display_name())
         .collect();
     if names.is_empty() {
-        "Direct message".to_owned()
+        t("Direct message").to_owned()
     } else {
         names.join(", ")
     }
@@ -2773,6 +2889,7 @@ impl Render for AppView {
             MainView::Chat => self.render_chat(window, cx),
             MainView::Call => self.render_call(window, cx),
             MainView::Friends(tab) => self.render_friends(tab, window, cx),
+            MainView::Store(page) => self.render_store(page, cx),
         };
         let (title, title_icon) = self.window_title();
         let body = div()
@@ -2817,7 +2934,8 @@ impl AppView {
     fn window_title(&self) -> (SharedString, Option<crate::icons::Icon>) {
         use crate::icons::Icon;
         match (self.selected_guild, &self.view) {
-            (None, MainView::Friends(_)) => ("Friends".into(), Some(Icon::FriendsFill)),
+            (None, MainView::Friends(_)) => (t("Friends").into(), Some(Icon::FriendsFill)),
+            (None, MainView::Store(page)) => (page.label().into(), Some(page.icon())),
             (Some(guild), _) => (
                 self.store
                     .guild(guild)
@@ -2843,7 +2961,7 @@ impl AppView {
         title: SharedString,
         title_icon: Option<crate::icons::Icon>,
         body: AnyElement,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let bar = div()
             .id("title-bar")
@@ -2871,10 +2989,10 @@ impl AppView {
             .flex_col()
             .text_color(theme::text())
             .bg(theme::bg_darkest());
-        // Discord's own typeface cannot be shipped; the system one is used on
-        // macOS and Inter, which is close to it, elsewhere.
-        #[cfg(not(target_os = "macos"))]
-        let root = root.font_family("Inter");
+        let root = match ui_font(cx) {
+            Some(family) => root.font_family(family),
+            None => root,
+        };
         root.child(bar)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -2884,6 +3002,17 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discords_typeface_is_used_only_where_it_is_installed() {
+        let fonts = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            pick_font(&fonts(&["Arial", "Inter", "GG Sans"])),
+            Some("gg sans")
+        );
+        assert_eq!(pick_font(&fonts(&["Arial", "Inter"])), Some("Inter"));
+        assert_eq!(pick_font(&fonts(&["Arial"])), None);
+    }
 
     #[test]
     fn the_last_word_is_found_after_any_kind_of_space() {

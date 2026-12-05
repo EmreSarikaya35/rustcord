@@ -12,6 +12,7 @@ use rustcord_proto::model::{Emoji, Message, MessageKind, User};
 use rustcord_state::Store;
 
 use crate::cdn;
+use crate::i18n::{fill, t};
 use crate::rich::{self, Names, RichText};
 
 /// Messages from one author within this many milliseconds share a header.
@@ -299,8 +300,10 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
                     .iter()
                     .filter_map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .collect();
-                body.text
-                    .push_str(&format!("Uploading {}…", names.join(", ")));
+                body.text.push_str(&fill(
+                    t("Uploading {names}…"),
+                    &[("names", &names.join(", "))],
+                ));
             }
             let own_previous = index > 0 || previous.is_some_and(|prev| prev.author.id == me.id);
             rows.push(Row {
@@ -388,7 +391,7 @@ fn message_row(
             author: name_of(&reply.author),
             color: color_of(reply.author.id),
             text: if text.is_empty() {
-                "Click to see attachment".into()
+                t("Click to see attachment").into()
             } else {
                 text.into()
             },
@@ -595,17 +598,17 @@ fn system_text(message: &Message) -> Option<&'static str> {
     Some(match message.kind {
         MessageKind::Default | MessageKind::Reply => return None,
         MessageKind::ChatInputCommand | MessageKind::ContextMenuCommand => return None,
-        MessageKind::UserJoin => "joined the server.",
-        MessageKind::ChannelPinnedMessage => "pinned a message to this channel.",
-        MessageKind::Call => "started a call.",
-        MessageKind::RecipientAdd => "added someone to the group.",
-        MessageKind::RecipientRemove => "left the group.",
-        MessageKind::ChannelNameChange => "changed the channel name.",
-        MessageKind::ChannelIconChange => "changed the channel icon.",
-        MessageKind::GuildBoost => "boosted the server!",
-        MessageKind::ThreadCreated => "started a thread.",
-        MessageKind::PollResult => "'s poll has closed.",
-        _ if message.content.is_empty() => "sent something rustcord cannot show yet.",
+        MessageKind::UserJoin => t("joined the server."),
+        MessageKind::ChannelPinnedMessage => t("pinned a message to this channel."),
+        MessageKind::Call => t("started a call."),
+        MessageKind::RecipientAdd => t("added someone to the group."),
+        MessageKind::RecipientRemove => t("left the group."),
+        MessageKind::ChannelNameChange => t("changed the channel name."),
+        MessageKind::ChannelIconChange => t("changed the channel icon."),
+        MessageKind::GuildBoost => t("boosted the server!"),
+        MessageKind::ThreadCreated => t("started a thread."),
+        MessageKind::PollResult => t("'s poll has closed."),
+        _ if message.content.is_empty() => t("sent something rustcord cannot show yet."),
         _ => return None,
     })
 }
@@ -629,9 +632,9 @@ pub fn format_time(timestamp_ms: u64, today: NaiveDate, clock12: bool) -> String
     let date = time.date_naive();
     let clock = time.format(clock(clock12));
     if date == today {
-        format!("Today at {clock}")
+        fill(t("Today at {clock}"), &[("clock", &clock)])
     } else if today.pred_opt() == Some(date) {
-        format!("Yesterday at {clock}")
+        fill(t("Yesterday at {clock}"), &[("clock", &clock)])
     } else {
         format!("{} {clock}", time.format("%d.%m.%Y"))
     }
@@ -646,7 +649,7 @@ pub fn human_size(bytes: u64) -> String {
         unit += 1;
     }
     if unit == 0 {
-        format!("{bytes} bytes")
+        fill(t("{bytes} bytes"), &[("bytes", &bytes)])
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }

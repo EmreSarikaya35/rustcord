@@ -11,6 +11,7 @@ use gpui_kit::{
 use rustcord_proto::model::Status;
 
 use super::{Action, AppView, MenuItem};
+use crate::i18n::t;
 use crate::icons::Icon;
 use crate::rich::RichText;
 use crate::theme;
@@ -155,10 +156,10 @@ pub(crate) fn status_color(status: Status) -> Hsla {
 
 pub(crate) fn status_label(status: Status) -> &'static str {
     match status {
-        Status::Online => "Online",
-        Status::Idle => "Idle",
-        Status::Dnd => "Do Not Disturb",
-        Status::Offline => "Offline",
+        Status::Online => t("Online"),
+        Status::Idle => t("Idle"),
+        Status::Dnd => t("Do Not Disturb"),
+        Status::Offline => t("Offline"),
     }
 }
 

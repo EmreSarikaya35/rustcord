@@ -16,6 +16,7 @@ use rustcord_proto::model::ChannelKind;
 use super::rows::{EmbedCard, Media, Row, SendState};
 use super::widgets::{Handle, act, avatar, icon, icon_button, menu, picture, placeholder, styled};
 use super::{Action, AppView, dm_name};
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::rich::{Click, RichText};
 use crate::theme;
@@ -37,18 +38,18 @@ impl AppView {
                 .h_full()
                 .bg(theme::bg_chat())
                 .child(placeholder(if self.selected_guild.is_some() {
-                    "There are no text channels you can read in this server."
+                    t("There are no text channels you can read in this server.")
                 } else {
-                    "Pick a conversation to start reading."
+                    t("Pick a conversation to start reading.")
                 }))
                 .into_any_element();
         };
 
         let body: AnyElement = if self.rows.is_empty() {
             placeholder(if self.loading_channel {
-                "Loading messages…"
+                t("Loading messages…")
             } else {
-                "No messages here yet. Say hello!"
+                t("No messages here yet. Say hello!")
             })
         } else {
             div()
@@ -67,10 +68,16 @@ impl AppView {
         let banner: Option<(SharedString, gpui_kit::Rgba)> = match (&self.notice, self.status) {
             (Some(notice), _) => Some((notice.clone(), theme::danger())),
             (None, Some(ConnStatus::Reconnecting { attempt })) => Some((
-                format!("Connection lost. Reconnecting (attempt {attempt})…").into(),
+                fill(
+                    t("Connection lost. Reconnecting (attempt {attempt})…"),
+                    &[("attempt", &attempt)],
+                )
+                .into(),
                 theme::warning(),
             )),
-            (None, Some(ConnStatus::Connecting)) => Some(("Connecting…".into(), theme::warning())),
+            (None, Some(ConnStatus::Connecting)) => {
+                Some((t("Connecting…").into(), theme::warning()))
+            }
             _ => None,
         };
         let viewing_old = !self.store.is_at_latest(channel_id) && !self.loading_channel;
@@ -104,7 +111,7 @@ impl AppView {
                     .py_1()
                     .text_xs()
                     .text_color(theme::text_muted())
-                    .child("Loading older messages…")
+                    .child(t("Loading older messages…"))
             }))
             .child(div().flex_1().min_h_0().child(body))
             .children(viewing_old.then(|| {
@@ -120,11 +127,11 @@ impl AppView {
                     .bg(theme::bg_selected())
                     .text_sm()
                     .cursor_pointer()
-                    .child("You are viewing older messages")
+                    .child(t("You are viewing older messages"))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Jump to present"),
+                            .child(t("Jump to present")),
                     )
                     .on_click(act(&handle, Action::JumpToPresent))
             }))
@@ -237,7 +244,7 @@ impl AppView {
                             theme::text_muted()
                         },
                     ))
-                    .children(ongoing.then_some("Join call"))
+                    .children(ongoing.then_some(t("Join call")))
                     .on_click(act(handle, Action::Call(channel_id)))
             }))
             .child(icon_button(
@@ -272,15 +279,21 @@ impl AppView {
         let text = match names.as_slice() {
             [] => match self.store.slowmode(channel_id) {
                 0 => String::new(),
-                seconds => format!(
-                    "Slow mode is on: one message every {}.",
-                    super::manage::span(seconds)
+                seconds => fill(
+                    t("Slow mode is on: one message every {span}."),
+                    &[("span", &super::manage::span(seconds))],
                 ),
             },
-            [one] => format!("{one} is typing…"),
-            [one, two] => format!("{one} and {two} are typing…"),
-            [one, two, three] => format!("{one}, {two} and {three} are typing…"),
-            _ => "Several people are typing…".to_owned(),
+            [one] => fill(t("{one} is typing…"), &[("one", one)]),
+            [one, two] => fill(
+                t("{one} and {two} are typing…"),
+                &[("one", one), ("two", two)],
+            ),
+            [one, two, three] => fill(
+                t("{one}, {two} and {three} are typing…"),
+                &[("one", one), ("two", two), ("three", three)],
+            ),
+            _ => t("Several people are typing…").to_owned(),
         };
         div()
             .h(px(22.0))
@@ -306,7 +319,9 @@ impl AppView {
                 .bg(theme::bg_input())
                 .text_sm()
                 .text_color(theme::text_muted())
-                .child("You do not have permission to send messages in this channel.")
+                .child(t(
+                    "You do not have permission to send messages in this channel.",
+                ))
                 .into_any_element();
         }
 
@@ -328,9 +343,12 @@ impl AppView {
                 .bg(theme::bg_input())
                 .text_sm()
                 .text_color(theme::text_muted())
-                .child(format!(
-                    "You are timed out in this server until {}.",
-                    end.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M")
+                .child(fill(
+                    t("You are timed out in this server until {end}."),
+                    &[(
+                        "end",
+                        &end.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M"),
+                    )],
                 ))
                 .into_any_element();
         }
@@ -355,9 +373,10 @@ impl AppView {
                 ))
         };
         let context_bar = if self.editing.is_some() {
-            Some(bar(
-                "Editing message. Press Escape to cancel, Enter to save.".into(),
-            ))
+            Some(bar(t(
+                "Editing message. Press Escape to cancel, Enter to save.",
+            )
+            .into()))
         } else if let Some(reply) = self.reply_to {
             let author = self
                 .rows
@@ -365,7 +384,9 @@ impl AppView {
                 .find(|row| row.id == reply)
                 .and_then(|row| self.store.display_name(self.selected_guild, row.author_id))
                 .unwrap_or("message");
-            Some(bar(format!("Replying to {author}").into()))
+            Some(bar(
+                fill(t("Replying to {author}"), &[("author", &author)]).into()
+            ))
         } else {
             None
         };
@@ -522,10 +543,13 @@ impl AppView {
                     .clone()
                     .map(|date| divider(date, theme::text_muted().into(), theme::divider().into())),
             )
-            .children(
-                row.new_divider
-                    .then(|| divider("NEW".into(), theme::danger().into(), theme::danger().into())),
-            )
+            .children(row.new_divider.then(|| {
+                divider(
+                    t("NEW").into(),
+                    theme::danger().into(),
+                    theme::danger().into(),
+                )
+            }))
             .child(message)
             // Room under the newest message, so it does not touch the composer.
             .when(ix + 1 == rows.len(), |column| column.pb_4())
@@ -596,7 +620,7 @@ impl AppView {
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text_bright())
-                            .child("APP")
+                            .child(t("APP"))
                     }))
                     .child(
                         div()
@@ -630,23 +654,23 @@ impl AppView {
         }
         if row.state == SendState::Failed {
             let nonce = self.pending_nonce(message);
-            content = content.child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child("This message could not be sent.")
-                    .children(
-                        nonce
-                            .clone()
-                            .map(|nonce| link("retry", "Retry", handle, Action::Retry(nonce))),
-                    )
-                    .children(
-                        nonce
-                            .map(|nonce| link("discard", "Delete", handle, Action::Discard(nonce))),
-                    ),
-            );
+            content =
+                content.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(theme::danger())
+                        .child(t("This message could not be sent."))
+                        .children(
+                            nonce.clone().map(|nonce| {
+                                link("retry", t("Retry"), handle, Action::Retry(nonce))
+                            }),
+                        )
+                        .children(nonce.map(|nonce| {
+                            link("discard", t("Delete"), handle, Action::Discard(nonce))
+                        })),
+                );
         }
         for (index, media) in row.media.iter().enumerate() {
             content = content.child(self.render_media(("media", index).into(), media, handle));

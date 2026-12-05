@@ -4,6 +4,7 @@ mod backend;
 mod capture;
 mod cdn;
 mod config;
+mod i18n;
 mod icons;
 mod images;
 mod keybinds;

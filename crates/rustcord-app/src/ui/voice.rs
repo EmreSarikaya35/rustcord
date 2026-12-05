@@ -14,6 +14,7 @@ use super::widgets::{Handle, act, button, icon, icon_button};
 use super::{Action, AppView, dm_name};
 use crate::backend::{Command, StreamState, VideoSource};
 use crate::capture;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme;
 use crate::voice::Target;
@@ -82,14 +83,20 @@ impl AppView {
             match reason {
                 EndReason::Left => {}
                 EndReason::Removed => {
-                    self.notice = Some("You were disconnected from the call.".into())
+                    self.notice = Some(t("You were disconnected from the call.").into())
                 }
                 EndReason::SessionLost => {
-                    self.notice = Some("The voice connection was lost.".into())
+                    self.notice = Some(t("The voice connection was lost.").into())
                 }
                 EndReason::Failed(reason) => {
                     crate::log::line(&format!("voice failed: {reason}"));
-                    self.notice = Some(format!("Could not connect to voice: {reason}.").into());
+                    self.notice = Some(
+                        fill(
+                            t("Could not connect to voice: {reason}."),
+                            &[("reason", &reason)],
+                        )
+                        .into(),
+                    );
                 }
             }
             return;
@@ -178,13 +185,13 @@ impl AppView {
             }
             match reason.as_str() {
                 "" | "stream_ended" | "user_requested" => {}
-                "stream_full" => self.notice = Some("This stream is full.".into()),
+                "stream_full" => self.notice = Some(t("This stream is full.").into()),
                 "unauthorized" => {
-                    self.notice = Some("You are not allowed to watch this stream.".into())
+                    self.notice = Some(t("You are not allowed to watch this stream.").into())
                 }
                 other => {
                     crate::log::line(&format!("stream ended: {other}"));
-                    self.notice = Some("The stream could not be shown.".into());
+                    self.notice = Some(t("The stream could not be shown.").into());
                 }
             }
         } else {
@@ -202,8 +209,8 @@ impl AppView {
         if let Some(error) = error {
             crate::log::line(&format!("capture failed: {error}"));
             let what = match kind {
-                capture::Kind::Camera => "The camera could not be turned on",
-                capture::Kind::Screen => "The screen could not be shared",
+                capture::Kind::Camera => t("The camera could not be turned on"),
+                capture::Kind::Screen => t("The screen could not be shared"),
             };
             self.notice = Some(format!("{what}: {}.", error.trim_end_matches('.')).into());
         }
@@ -276,11 +283,18 @@ impl AppView {
             output: status.output.clone().map_err(trim),
         };
         let problem = match (&status.input, &status.output) {
-            (Err(input), Err(_)) => Some(format!("No sound devices could be opened: {input}.")),
-            (Err(input), Ok(_)) => Some(format!(
-                "The microphone could not be opened: {input}. You can still listen."
+            (Err(input), Err(_)) => Some(fill(
+                t("No sound devices could be opened: {input}."),
+                &[("input", &input)],
             )),
-            (Ok(_), Err(output)) => Some(format!("The speakers could not be opened: {output}.")),
+            (Err(input), Ok(_)) => Some(fill(
+                t("The microphone could not be opened: {input}. You can still listen."),
+                &[("input", &input)],
+            )),
+            (Ok(_), Err(output)) => Some(fill(
+                t("The speakers could not be opened: {output}."),
+                &[("output", &output)],
+            )),
             (Ok(_), Ok(_)) => None,
         };
         if let Some(problem) = problem {
@@ -389,9 +403,9 @@ impl AppView {
     pub(super) fn render_voice_panel(&self, handle: &Handle) -> Option<AnyElement> {
         let voice = self.voice.as_ref()?;
         let (label, color) = match voice.phase {
-            Phase::Connected => ("Voice Connected", theme::online()),
-            Phase::Connecting => ("Connecting…", theme::warning()),
-            Phase::Reconnecting => ("Reconnecting…", theme::warning()),
+            Phase::Connected => (t("Voice Connected"), theme::online()),
+            Phase::Connecting => (t("Connecting…"), theme::warning()),
+            Phase::Reconnecting => (t("Reconnecting…"), theme::warning()),
         };
         let channel = self.store.channel(voice.target.channel);
         let place = match (
@@ -406,7 +420,7 @@ impl AppView {
                 )
             }
             (Some(channel), None) => dm_name(channel),
-            (None, _) => "Call".to_owned(),
+            (None, _) => t("Call").to_owned(),
         };
         let latency: Option<SharedString> = voice
             .latency
@@ -531,7 +545,7 @@ impl AppView {
                 let name = self
                     .store
                     .channel(channel)
-                    .map_or_else(|| "Someone".to_owned(), dm_name);
+                    .map_or_else(|| t("Someone").to_owned(), dm_name);
                 div()
                     .w(px(320.0))
                     .p_3()
@@ -561,16 +575,20 @@ impl AppView {
                                 div()
                                     .text_xs()
                                     .text_color(theme::text_muted())
-                                    .child("Incoming call…"),
+                                    .child(t("Incoming call…")),
                             ),
                     )
                     .child(
-                        button(("accept-call", channel.0), "Join", theme::online())
+                        button(("accept-call", channel.0), t("Join"), theme::online())
                             .on_click(act(handle, Action::Call(channel))),
                     )
                     .child(
-                        button(("decline-call", channel.0), "Ignore", theme::bg_selected())
-                            .on_click(act(handle, Action::DismissCall(channel))),
+                        button(
+                            ("decline-call", channel.0),
+                            t("Ignore"),
+                            theme::bg_selected(),
+                        )
+                        .on_click(act(handle, Action::DismissCall(channel))),
                     )
                     .into_any_element()
             })
@@ -630,7 +648,7 @@ impl AppView {
             };
             let mut list = div().flex().flex_col().gap(px(1.0)).child(option(
                 0,
-                "System default".into(),
+                t("System default").into(),
                 None,
             ));
             // A remembered device that is unplugged stays listed, so the
@@ -698,22 +716,22 @@ impl AppView {
         div()
             .flex()
             .flex_col()
-            .child(heading("MICROPHONE"))
+            .child(heading(t("MICROPHONE")))
             .child(devices(
                 true,
                 known.map(|devices| &devices.inputs),
                 &settings.input_device,
             ))
-            .child(heading("SPEAKERS"))
+            .child(heading(t("SPEAKERS")))
             .child(devices(
                 false,
                 known.map(|devices| &devices.outputs),
                 &settings.output_device,
             ))
-            .child(heading("LEVELS"))
+            .child(heading(t("LEVELS")))
             .child(row(
-                "Input volume",
-                "How loud your microphone is for everyone else.",
+                t("Input volume"),
+                t("How loud your microphone is for everyone else."),
                 stepper(
                     "input-volume",
                     format!("{:.0}%", settings.input_volume * 100.0).into(),
@@ -722,8 +740,8 @@ impl AppView {
                 ),
             ))
             .child(row(
-                "Output volume",
-                "How loud everyone else is.",
+                t("Output volume"),
+                t("How loud everyone else is."),
                 stepper(
                     "volume",
                     format!("{:.0}%", settings.output_volume * 100.0).into(),
@@ -732,8 +750,8 @@ impl AppView {
                 ),
             ))
             .child(row(
-                "Microphone sensitivity",
-                "Sound quieter than this is not transmitted. Lower it if your voice cuts out.",
+                t("Microphone sensitivity"),
+                t("Sound quieter than this is not transmitted. Lower it if your voice cuts out."),
                 stepper(
                     "sensitivity",
                     format!("{:.0} dB", settings.input_sensitivity_db).into(),
@@ -743,9 +761,9 @@ impl AppView {
             ))
             .children(self.voice.as_ref().map(|voice| {
                 let line = if voice.encrypted {
-                    "This call is end-to-end encrypted."
+                    t("This call is end-to-end encrypted.")
                 } else {
-                    "This call is encrypted in transit, but not end-to-end."
+                    t("This call is encrypted in transit, but not end-to-end.")
                 };
                 div()
                     .pt_3()

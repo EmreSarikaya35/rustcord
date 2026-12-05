@@ -6,6 +6,7 @@ use gpui_kit::{AnyElement, Context, FontWeight, div, px};
 
 use super::widgets::button;
 use super::{AppView, LoginMode};
+use crate::i18n::t;
 use crate::theme;
 
 impl AppView {
@@ -34,9 +35,9 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_bright())
                     .child(if asking_code {
-                        "Two-factor authentication"
+                        t("Two-factor authentication")
                     } else {
-                        "Welcome back!"
+                        t("Welcome back!")
                     }),
             )
             .child(
@@ -45,29 +46,29 @@ impl AppView {
                     .text_color(theme::text_muted())
                     .pb_2()
                     .child(if asking_code {
-                        "Enter the 6-digit code from your authenticator app."
+                        t("Enter the 6-digit code from your authenticator app.")
                     } else {
-                        "Log in with your Discord account."
+                        t("Log in with your Discord account.")
                     }),
             );
 
         if asking_code {
             card = card
-                .child(label("AUTHENTICATION CODE"))
+                .child(label(t("AUTHENTICATION CODE")))
                 .child(Input::new(&form.code));
         } else {
             match form.mode {
                 LoginMode::Password => {
                     card = card
-                        .child(label("EMAIL OR PHONE NUMBER"))
+                        .child(label(t("EMAIL OR PHONE NUMBER")))
                         .child(Input::new(&form.email))
-                        .child(label("PASSWORD"))
+                        .child(label(t("PASSWORD")))
                         .child(Input::new(&form.password));
                 }
                 LoginMode::Token => {
-                    card = card.child(label("ACCOUNT TOKEN")).child(Input::new(&form.token)).child(
+                    card = card.child(label(t("ACCOUNT TOKEN"))).child(Input::new(&form.token)).child(
                         div().text_xs().text_color(theme::text_muted()).child(
-                            "The token is kept in the system keychain and is only ever sent to Discord.",
+                            t("The token is kept in the system keychain and is only ever sent to Discord."),
                         ),
                     );
                 }
@@ -81,11 +82,11 @@ impl AppView {
         );
 
         let submit_label = if form.busy {
-            "Logging in…"
+            t("Logging in…")
         } else if asking_code {
-            "Confirm"
+            t("Confirm")
         } else {
-            "Log In"
+            t("Log In")
         };
         card = card.child(
             button("login-submit", submit_label, theme::accent())
@@ -96,12 +97,12 @@ impl AppView {
         );
 
         let (switch_label, switch_to) = if asking_code {
-            ("Back to login", form.mode)
+            (t("Back to login"), form.mode)
         } else {
             match form.mode {
-                LoginMode::Password => ("Log in with a token instead", LoginMode::Token),
+                LoginMode::Password => (t("Log in with a token instead"), LoginMode::Token),
                 LoginMode::Token => (
-                    "Log in with email and password instead",
+                    t("Log in with email and password instead"),
                     LoginMode::Password,
                 ),
             }

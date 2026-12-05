@@ -12,8 +12,9 @@ use rustcord_state::MemberRow;
 use super::widgets::{
     Handle, act, avatar_with_status, icon, icon_button, menu, placeholder, status_label,
 };
-use super::{Action, AppView, FriendsTab, MenuItem, SidePanel};
+use super::{Action, AppView, FriendsTab, MenuItem, SidePanel, StorePage};
 use crate::cdn;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme;
 
@@ -54,14 +55,14 @@ impl AppView {
             activity: store
                 .presence(user)
                 .and_then(|presence| presence.activities.first())
-                .map(|activity| activity.summary())
+                .map(crate::i18n::activity)
                 .filter(|summary| !summary.is_empty()),
             doing: store.presence(user).and_then(|presence| {
                 presence
                     .activities
                     .iter()
                     .find(|activity| activity.kind != 4)
-                    .map(|activity| activity.summary())
+                    .map(crate::i18n::activity)
             }),
         })
     }
@@ -138,9 +139,9 @@ impl AppView {
                     .overflow_y_scroll();
                 if rows.is_empty() {
                     list = list.child(placeholder(if loading {
-                        "Loading pins…"
+                        t("Loading pins…")
                     } else {
-                        "This channel has no pinned messages."
+                        t("This channel has no pinned messages.")
                     }));
                 }
                 for (index, row) in rows.iter().enumerate() {
@@ -157,7 +158,7 @@ impl AppView {
                     );
                 }
                 Some(
-                    wide_panel("Pinned Messages".into(), handle)
+                    wide_panel(t("Pinned Messages").into(), handle)
                         .child(list)
                         .into_any_element(),
                 )
@@ -169,11 +170,11 @@ impl AppView {
             }) => {
                 let (loading, total, rows) = (*loading, *total, rows.clone());
                 let title: SharedString = if loading {
-                    "Searching…".into()
+                    t("Searching…").into()
                 } else if total == 1 {
-                    "1 result".into()
+                    t("1 result").into()
                 } else {
-                    format!("{total} results").into()
+                    fill(t("{total} results"), &[("total", &total)]).into()
                 };
                 let mut list = div()
                     .id("search-results")
@@ -185,7 +186,7 @@ impl AppView {
                     .gap_2()
                     .overflow_y_scroll();
                 if rows.is_empty() && !loading {
-                    list = list.child(placeholder("Nothing matched your search."));
+                    list = list.child(placeholder(t("Nothing matched your search.")));
                 }
                 for (index, (channel, row)) in rows.iter().enumerate() {
                     let name = self.store.channel(*channel).and_then(|c| c.name.clone());
@@ -236,13 +237,16 @@ impl AppView {
                     match row {
                         MemberRow::Group { id, count } => {
                             let name = match id.as_str() {
-                                "online" => "Online".to_owned(),
-                                "offline" => "Offline".to_owned(),
+                                "online" => t("Online").to_owned(),
+                                "offline" => t("Offline").to_owned(),
                                 role => role
                                     .parse()
                                     .ok()
                                     .and_then(|role| self.store.role(guild_id, Id(role)))
-                                    .map_or_else(|| "Members".to_owned(), |role| role.name.clone()),
+                                    .map_or_else(
+                                        || t("Members").to_owned(),
+                                        |role| role.name.clone(),
+                                    ),
                             };
                             lines.push(MemberLine::Heading(format!("{} — {count}", name)));
                         }
@@ -257,7 +261,11 @@ impl AppView {
             None if channel.kind == ChannelKind::GroupDm => {
                 let mut ids: Vec<Id> = channel.recipients.iter().map(|user| user.id).collect();
                 ids.extend(self.store.me().map(|me| me.id));
-                lines.push(MemberLine::Heading(format!("Members — {}", ids.len())));
+                lines.push(MemberLine::Heading(format!(
+                    "{} — {}",
+                    t("Members"),
+                    ids.len()
+                )));
                 lines.extend(
                     ids.into_iter()
                         .filter_map(|user| self.person(None, user))
@@ -287,7 +295,7 @@ impl AppView {
                     .px_2()
                     .text_sm()
                     .text_color(theme::text_muted())
-                    .child("Loading members…"),
+                    .child(t("Loading members…")),
             );
         }
         for line in lines {
@@ -340,7 +348,7 @@ impl AppView {
                     .text_sm()
                     .text_color(theme::text_muted())
                     .hover(|style| style.bg(theme::bg_hover()))
-                    .child("Show more members")
+                    .child(t("Show more members"))
                     .on_click(act(handle, Action::MoreMembers)),
             );
         }
@@ -446,7 +454,7 @@ impl AppView {
                     .text_color(gpui_kit::white())
                     .hover(|style| style.opacity(0.9))
             })
-            .child("Add Friend")
+            .child(t("Add Friend"))
             .on_click(act(&handle, Action::ShowFriends(FriendsTab::Add)));
 
         let header = div()
@@ -464,7 +472,7 @@ impl AppView {
                     .flex_shrink_0()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_bright())
-                    .child("Friends"),
+                    .child(t("Friends")),
             )
             .child(
                 div()
@@ -475,12 +483,12 @@ impl AppView {
                     .bg(theme::text_muted())
                     .opacity(0.5),
             )
-            .child(tab_button("Online", FriendsTab::Online))
-            .child(tab_button("All", FriendsTab::All))
+            .child(tab_button(t("Online"), FriendsTab::Online))
+            .child(tab_button(t("All"), FriendsTab::All))
             .when(pending > 0 || tab == FriendsTab::Pending, |row| {
-                row.child(tab_button("Pending", FriendsTab::Pending))
+                row.child(tab_button(t("Pending"), FriendsTab::Pending))
             })
-            .child(tab_button("Blocked", FriendsTab::Blocked))
+            .child(tab_button(t("Blocked"), FriendsTab::Blocked))
             .child(add_button)
             .child(div().flex_1())
             .child(icon_button(
@@ -541,10 +549,10 @@ impl AppView {
         let heading = format!(
             "{} — {}",
             match tab {
-                FriendsTab::Online => "Online",
-                FriendsTab::All => "All friends",
-                FriendsTab::Pending => "Pending",
-                FriendsTab::Blocked | FriendsTab::Add => "Blocked",
+                FriendsTab::Online => t("Online"),
+                FriendsTab::All => t("All friends"),
+                FriendsTab::Pending => t("Pending"),
+                FriendsTab::Blocked | FriendsTab::Add => t("Blocked"),
             },
             people.len()
         );
@@ -560,13 +568,13 @@ impl AppView {
             .overflow_y_scroll();
         if people.is_empty() {
             list = list.child(placeholder(if searching {
-                "Nobody here goes by that name."
+                t("Nobody here goes by that name.")
             } else {
                 match tab {
-                    FriendsTab::Online => "No friends are online right now.",
-                    FriendsTab::All => "You have not added any friends yet.",
-                    FriendsTab::Pending => "There are no pending friend requests.",
-                    FriendsTab::Blocked | FriendsTab::Add => "You have not blocked anyone.",
+                    FriendsTab::Online => t("No friends are online right now."),
+                    FriendsTab::All => t("You have not added any friends yet."),
+                    FriendsTab::Pending => t("There are no pending friend requests."),
+                    FriendsTab::Blocked | FriendsTab::Add => t("You have not blocked anyone."),
                 }
             }));
         }
@@ -575,9 +583,9 @@ impl AppView {
             if person.activity.is_none() {
                 person.activity = Some(
                     match kind {
-                        3 => "Incoming friend request",
-                        4 => "Outgoing friend request",
-                        2 => "Blocked",
+                        3 => t("Incoming friend request"),
+                        4 => t("Outgoing friend request"),
+                        2 => t("Blocked"),
                         _ => status_label(person.status),
                     }
                     .to_owned(),
@@ -599,10 +607,10 @@ impl AppView {
             };
             let friend_menu = move || {
                 vec![
-                    MenuItem::new("Profile", Action::ShowOverlayProfile(user)),
-                    MenuItem::new("Message", Action::OpenDm(user)),
+                    MenuItem::new(t("Profile"), Action::ShowOverlayProfile(user)),
+                    MenuItem::new(t("Message"), Action::OpenDm(user)),
                     MenuItem::new(
-                        "Remove friend",
+                        t("Remove friend"),
                         Action::SetFriend {
                             user,
                             friend: false,
@@ -791,12 +799,12 @@ impl AppView {
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::text_bright())
-                    .child("Add Friend"),
+                    .child(t("Add Friend")),
             )
             .child(
                 div()
                     .text_color(theme::text_muted())
-                    .child("You can add friends with their Discord username."),
+                    .child(t("You can add friends with their Discord username.")),
             )
             .child(
                 div()
@@ -839,15 +847,103 @@ impl AppView {
                                     .hover(|style| style.opacity(0.9))
                                     .on_click(act(handle, Action::AddFriend))
                             })
-                            .child("Send Friend Request"),
+                            .child(t("Send Friend Request")),
                     ),
             )
             .children(self.friend_sent.clone().map(|name| {
-                div()
-                    .text_sm()
-                    .text_color(theme::online())
-                    .child(format!("Success! Your friend request to {name} was sent."))
+                div().text_sm().text_color(theme::online()).child(fill(
+                    t("Success! Your friend request to {name} was sent."),
+                    &[("name", &name)],
+                ))
             }))
+            .into_any_element()
+    }
+
+    /// Nitro, the shop or the quests: what it is, and a way to the browser.
+    pub(super) fn render_store(&mut self, page: StorePage, cx: &mut Context<Self>) -> AnyElement {
+        let handle = cx.weak_entity();
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_chat())
+            .child(
+                div()
+                    .h(px(theme::HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme::divider())
+                    .child(icon(page.icon(), 20.0, theme::text_muted()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_bright())
+                            .child(page.label()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .px_6()
+                    .child(
+                        div()
+                            .size(px(72.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(theme::bg_tile())
+                            .child(icon(page.icon(), 36.0, theme::text_bright())),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text_bright())
+                            .child(page.label()),
+                    )
+                    .child(div().text_color(theme::text()).child(page.about()))
+                    .child(
+                        div()
+                            .max_w(px(460.0))
+                            .text_sm()
+                            .text_center()
+                            .text_color(theme::text_muted())
+                            .child(t(
+                                "Discord serves this part only inside its own app, so rustcord \
+                                 opens it in your browser. Purchases and rewards belong to the \
+                                 account you are signed in to there.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("open-store")
+                            .mt_2()
+                            .px_4()
+                            .h(px(38.0))
+                            .flex()
+                            .items_center()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(theme::accent())
+                            .text_color(gpui_kit::white())
+                            .hover(|style| style.opacity(0.9))
+                            .child(t("Open in browser"))
+                            .on_click(act(&handle, Action::OpenUrl(page.url().to_owned()))),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -871,7 +967,7 @@ impl AppView {
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::text_bright())
-                    .child("Active Now"),
+                    .child(t("Active Now")),
             );
         if active.is_empty() {
             column = column.child(
@@ -886,17 +982,17 @@ impl AppView {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text_bright())
-                            .child("It's quiet for now..."),
+                            .child(t("It's quiet for now...")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_center()
                             .text_color(theme::text_muted())
-                            .child(
+                            .child(t(
                                 "When a friend starts an activity, like playing a game or \
                                  hanging out on voice, we'll show it here!",
-                            ),
+                            )),
                     ),
             );
         }

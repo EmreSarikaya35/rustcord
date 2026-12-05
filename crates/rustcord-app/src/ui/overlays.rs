@@ -12,6 +12,7 @@ use super::widgets::{
 };
 use super::{Action, AppView, MenuItem, Overlay};
 use crate::cdn;
+use crate::i18n::t;
 use crate::theme;
 
 /// The emoji offered by the picker, most used first.
@@ -96,7 +97,7 @@ impl AppView {
                                 div()
                                     .text_sm()
                                     .text_color(theme::text_muted())
-                                    .child("Loading…")
+                                    .child(t("Loading…"))
                             }))
                             .child(
                                 div()
@@ -107,7 +108,7 @@ impl AppView {
                                     .hover(|style| {
                                         style.text_color(theme::text_bright()).underline()
                                     })
-                                    .child("Open in browser")
+                                    .child(t("Open in browser"))
                                     .on_click(act(&handle, Action::OpenUrl(url))),
                             ),
                     )
@@ -169,7 +170,7 @@ impl AppView {
                                 .pt_1()
                                 .text_xs()
                                 .text_color(theme::text_muted())
-                                .child("Enter opens the first result. Escape closes."),
+                                .child(t("Enter opens the first result. Escape closes.")),
                         ),
                     )
             }
@@ -244,15 +245,14 @@ impl AppView {
                             .justify_end()
                             .gap_2()
                             .child(
-                                button("confirm-cancel", "Cancel", theme::bg_selected()).on_click(
-                                    {
+                                button("confirm-cancel", t("Cancel"), theme::bg_selected())
+                                    .on_click({
                                         let handle = handle.clone();
                                         move |_, _, cx| {
                                             let _ = handle
                                                 .update(cx, |this, cx| this.close_overlay(cx));
                                         }
-                                    },
-                                ),
+                                    }),
                             )
                             .child(
                                 button("confirm-ok", confirm_label.clone(), theme::danger())
@@ -364,9 +364,9 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
                     .child(if message.is_some() {
-                        "ADD REACTION"
+                        t("ADD REACTION")
                     } else {
-                        "EMOJI"
+                        t("EMOJI")
                     }),
             )
             .child(grid),
@@ -385,7 +385,7 @@ impl AppView {
         let activity = store
             .presence(user)
             .and_then(|presence| presence.activities.first())
-            .map(|activity| activity.summary())
+            .map(crate::i18n::activity)
             .filter(|summary| !summary.is_empty());
         let roles: Vec<(String, Hsla)> = guild
             .zip(guild.and_then(|g| store.member(g, user)))
@@ -464,7 +464,7 @@ impl AppView {
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text_bright())
-                            .child("APP")
+                            .child(t("APP"))
                     })),
             )
             .child(
@@ -485,7 +485,7 @@ impl AppView {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text_muted())
-                        .child("ROLES"),
+                        .child(t("ROLES")),
                 )
                 .child(
                     div()
@@ -509,11 +509,11 @@ impl AppView {
         }
         if !is_me && !known.bot {
             let friend_button = match relation {
-                Some(1) => Some(("Remove friend", false, theme::bg_selected())),
-                Some(3) => Some(("Accept request", true, theme::online())),
-                Some(4) => Some(("Cancel request", false, theme::bg_selected())),
+                Some(1) => Some((t("Remove friend"), false, theme::bg_selected())),
+                Some(3) => Some((t("Accept request"), true, theme::online())),
+                Some(4) => Some((t("Cancel request"), false, theme::bg_selected())),
                 Some(2) => None,
-                _ => Some(("Add friend", true, theme::online())),
+                _ => Some((t("Add friend"), true, theme::online())),
             };
             body = body.child(
                 div()
@@ -521,7 +521,7 @@ impl AppView {
                     .flex()
                     .gap_2()
                     .child(
-                        button("profile-message", "Message", theme::accent())
+                        button("profile-message", t("Message"), theme::accent())
                             .flex_1()
                             .on_click(act(handle, Action::OpenDm(user))),
                     )
@@ -534,7 +534,7 @@ impl AppView {
         } else if !is_me {
             body = body.child(
                 div().pt_3().child(
-                    button("profile-message", "Message", theme::accent())
+                    button("profile-message", t("Message"), theme::accent())
                         .on_click(act(handle, Action::OpenDm(user))),
                 ),
             );

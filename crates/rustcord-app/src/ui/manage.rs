@@ -13,6 +13,7 @@ use super::settings::{choice, dialog, section, setting_row, switch, wide_dialog}
 use super::widgets::{Handle, act, button};
 use super::{Action, AppView, MenuItem, Overlay};
 use crate::backend::{Command, Manage};
+use crate::i18n::{fill, t, tk};
 use crate::theme;
 
 /// The slow mode steps Discord offers, in seconds.
@@ -31,60 +32,60 @@ const ROLE_COLORS: [u32; 19] = [
 /// The permissions a role can carry, as Discord groups and names them.
 const ROLE_PERMISSIONS: [(&str, &[(&str, u8)]); 5] = [
     (
-        "GENERAL",
+        tk("GENERAL"),
         &[
-            ("View channels", 10),
-            ("Manage channels", 4),
-            ("Manage roles", 28),
-            ("Manage expressions", 30),
-            ("View audit log", 7),
-            ("Manage webhooks", 29),
-            ("Manage server", 5),
+            (tk("View channels"), 10),
+            (tk("Manage channels"), 4),
+            (tk("Manage roles"), 28),
+            (tk("Manage expressions"), 30),
+            (tk("View audit log"), 7),
+            (tk("Manage webhooks"), 29),
+            (tk("Manage server"), 5),
         ],
     ),
     (
-        "MEMBERSHIP",
+        tk("MEMBERSHIP"),
         &[
-            ("Create invite", 0),
-            ("Change nickname", 26),
-            ("Manage nicknames", 27),
-            ("Kick members", 1),
-            ("Ban members", 2),
-            ("Timeout members", 40),
+            (tk("Create invite"), 0),
+            (tk("Change nickname"), 26),
+            (tk("Manage nicknames"), 27),
+            (tk("Kick members"), 1),
+            (tk("Ban members"), 2),
+            (tk("Timeout members"), 40),
         ],
     ),
     (
-        "TEXT",
+        tk("TEXT"),
         &[
-            ("Send messages", 11),
-            ("Send messages in threads", 38),
-            ("Create public threads", 35),
-            ("Create private threads", 36),
-            ("Embed links", 14),
-            ("Attach files", 15),
-            ("Add reactions", 6),
-            ("Use external emoji", 18),
-            ("Mention @everyone", 17),
-            ("Manage messages", 13),
-            ("Manage threads", 34),
-            ("Read message history", 16),
-            ("Use application commands", 31),
+            (tk("Send messages"), 11),
+            (tk("Send messages in threads"), 38),
+            (tk("Create public threads"), 35),
+            (tk("Create private threads"), 36),
+            (tk("Embed links"), 14),
+            (tk("Attach files"), 15),
+            (tk("Add reactions"), 6),
+            (tk("Use external emoji"), 18),
+            (tk("Mention @everyone"), 17),
+            (tk("Manage messages"), 13),
+            (tk("Manage threads"), 34),
+            (tk("Read message history"), 16),
+            (tk("Use application commands"), 31),
         ],
     ),
     (
-        "VOICE",
+        tk("VOICE"),
         &[
-            ("Connect", 20),
-            ("Speak", 21),
-            ("Video", 9),
-            ("Use voice activity", 25),
-            ("Priority speaker", 8),
-            ("Mute members", 22),
-            ("Deafen members", 23),
-            ("Move members", 24),
+            (tk("Connect"), 20),
+            (tk("Speak"), 21),
+            (tk("Video"), 9),
+            (tk("Use voice activity"), 25),
+            (tk("Priority speaker"), 8),
+            (tk("Mute members"), 22),
+            (tk("Deafen members"), 23),
+            (tk("Move members"), 24),
         ],
     ),
-    ("ADVANCED", &[("Administrator", 3)]),
+    (tk("ADVANCED"), &[(tk("Administrator"), 3)]),
 ];
 
 /// What the role editor is set to besides the name.
@@ -199,15 +200,14 @@ pub(crate) enum ManageAction {
 
 /// A length of time in the largest unit that fits: "5 seconds", "1 hour".
 pub(crate) fn span(seconds: u32) -> String {
-    let (count, unit) = match seconds {
-        0..60 => (seconds, "second"),
-        60..3600 => (seconds / 60, "minute"),
-        3600..86_400 => (seconds / 3600, "hour"),
-        86_400..604_800 => (seconds / 86_400, "day"),
-        _ => (seconds / 604_800, "week"),
+    let (count, one, many) = match seconds {
+        0..60 => (seconds, t("{count} second"), t("{count} seconds")),
+        60..3600 => (seconds / 60, t("{count} minute"), t("{count} minutes")),
+        3600..86_400 => (seconds / 3600, t("{count} hour"), t("{count} hours")),
+        86_400..604_800 => (seconds / 86_400, t("{count} day"), t("{count} days")),
+        _ => (seconds / 604_800, t("{count} week"), t("{count} weeks")),
     };
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{plural}")
+    fill(if count == 1 { one } else { many }, &[("count", &count)])
 }
 
 /// A channel name as Discord stores it: text channels are lower case with
@@ -238,10 +238,10 @@ pub(crate) fn icon_data_uri(path: &std::path::Path, bytes: &[u8]) -> Result<Stri
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
-        _ => return Err("A server icon has to be a PNG, JPEG, GIF or WebP picture.".into()),
+        _ => return Err(t("A server icon has to be a PNG, JPEG, GIF or WebP picture.").into()),
     };
     if bytes.len() > 10 * 1024 * 1024 {
-        return Err("That picture is larger than 10 MB.".into());
+        return Err(t("That picture is larger than 10 MB.").into());
     }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{kind};base64,{data}"))
@@ -263,9 +263,9 @@ pub(crate) fn timeout_end(until: Option<&str>, now: DateTime<Utc>) -> Option<Dat
 
 fn kind_label(kind: ChannelKind) -> &'static str {
     match kind {
-        ChannelKind::GuildVoice | ChannelKind::GuildStageVoice => "Voice",
-        ChannelKind::GuildCategory => "Category",
-        _ => "Text",
+        ChannelKind::GuildVoice | ChannelKind::GuildStageVoice => t("Voice"),
+        ChannelKind::GuildCategory => t("Category"),
+        _ => t("Text"),
     }
 }
 
@@ -312,10 +312,17 @@ impl AppView {
                 };
                 let name = channel.name.clone().unwrap_or_default();
                 let topic = channel.topic.clone().unwrap_or_default();
-                Self::fill(&self.prompt_input, "Channel name", name, true, window, cx);
+                Self::fill(
+                    &self.prompt_input,
+                    t("Channel name"),
+                    name,
+                    true,
+                    window,
+                    cx,
+                );
                 Self::fill(
                     &self.topic_input,
-                    "What this channel is for",
+                    t("What this channel is for"),
                     topic,
                     false,
                     window,
@@ -390,11 +397,17 @@ impl AppView {
                 };
                 let name = channel.name.clone().unwrap_or_default();
                 let text = if channel.kind == ChannelKind::GuildCategory {
-                    format!("Delete the category {name}? Its channels are kept.")
+                    fill(
+                        t("Delete the category {name}? Its channels are kept."),
+                        &[("name", &name)],
+                    )
                 } else {
-                    format!("Delete #{name}? Its messages are lost and this cannot be undone.")
+                    fill(
+                        t("Delete #{name}? Its messages are lost and this cannot be undone."),
+                        &[("name", &name)],
+                    )
                 };
-                self.overlay = Some(confirm(text, "Delete", Manage::DeleteChannel(id)));
+                self.overlay = Some(confirm(text, t("Delete"), Manage::DeleteChannel(id)));
                 false
             }
             ManageAction::EditGuild(guild) => {
@@ -403,7 +416,7 @@ impl AppView {
                     .guild(guild)
                     .map(|guild| guild.name.clone())
                     .unwrap_or_default();
-                Self::fill(&self.prompt_input, "Server name", name, true, window, cx);
+                Self::fill(&self.prompt_input, t("Server name"), name, true, window, cx);
                 self.overlay = Some(Overlay::EditGuild(guild));
                 false
             }
@@ -422,7 +435,7 @@ impl AppView {
                     .member(guild, user)
                     .and_then(|member| member.nick.clone())
                     .unwrap_or_default();
-                Self::fill(&self.prompt_input, "Nickname", nick, false, window, cx);
+                Self::fill(&self.prompt_input, t("Nickname"), nick, false, window, cx);
                 self.overlay = Some(Overlay::Member { guild, user });
                 false
             }
@@ -450,9 +463,9 @@ impl AppView {
                 let name = self
                     .store
                     .me()
-                    .map(|me| format!("{}'s server", me.display_name()))
+                    .map(|me| fill(t("{name}'s server"), &[("name", &me.display_name())]))
                     .unwrap_or_default();
-                Self::fill(&self.prompt_input, "Server name", name, true, window, cx);
+                Self::fill(&self.prompt_input, t("Server name"), name, true, window, cx);
                 self.overlay = Some(Overlay::NewGuild);
                 false
             }
@@ -524,7 +537,7 @@ impl AppView {
                         permissions: found.permissions.0,
                     };
                     let name = found.name.clone();
-                    Self::fill(&self.prompt_input, "Role name", name, false, window, cx);
+                    Self::fill(&self.prompt_input, t("Role name"), name, false, window, cx);
                 }
                 self.overlay = Some(Overlay::Roles {
                     guild,
@@ -572,8 +585,11 @@ impl AppView {
                     .map(|role| role.name.clone())
                     .unwrap_or_default();
                 self.overlay = Some(confirm(
-                    format!("Delete the role {name}? Everyone who has it loses it."),
-                    "Delete",
+                    fill(
+                        t("Delete the role {name}? Everyone who has it loses it."),
+                        &[("name", &name)],
+                    ),
+                    t("Delete"),
                     Manage::DeleteRole { guild, role },
                 ));
                 false
@@ -581,8 +597,11 @@ impl AppView {
             ManageAction::AskKick { guild, user } => {
                 let name = self.member_name(guild, user);
                 self.overlay = Some(confirm(
-                    format!("Kick {name}? They can come back with a new invite."),
-                    "Kick",
+                    fill(
+                        t("Kick {name}? They can come back with a new invite."),
+                        &[("name", &name)],
+                    ),
+                    t("Kick"),
                     Manage::Kick { guild, user },
                 ));
                 false
@@ -590,8 +609,11 @@ impl AppView {
             ManageAction::AskBan { guild, user } => {
                 let name = self.member_name(guild, user);
                 self.overlay = Some(confirm(
-                    format!("Ban {name}? They cannot come back until the ban is lifted."),
-                    "Ban",
+                    fill(
+                        t("Ban {name}? They cannot come back until the ban is lifted."),
+                        &[("name", &name)],
+                    ),
+                    t("Ban"),
                     Manage::Ban { guild, user },
                 ));
                 false
@@ -652,7 +674,7 @@ impl AppView {
     fn member_name(&self, guild: Id, user: Id) -> String {
         self.store
             .display_name(Some(guild), user)
-            .unwrap_or("this member")
+            .unwrap_or(t("this member"))
             .to_owned()
     }
 
@@ -667,14 +689,14 @@ impl AppView {
         let mut items = Vec::new();
         if !category && !channel.kind.is_thread() && may(Permissions::CREATE_INSTANT_INVITE) {
             items.push(item(
-                "Invite people",
+                t("Invite people"),
                 ManageAction::Do(Manage::Invite(channel.id)),
             ));
         }
         if may(Permissions::MANAGE_CHANNELS) && !channel.kind.is_thread() {
             if category {
                 items.push(item(
-                    "Create channel",
+                    t("Create channel"),
                     ManageAction::NewChannel {
                         guild,
                         parent: Some(channel.id),
@@ -683,7 +705,7 @@ impl AppView {
             }
             if may(Permissions::MANAGE_ROLES) {
                 items.push(item(
-                    "Permissions",
+                    t("Permissions"),
                     ManageAction::ChannelPermissions {
                         channel: channel.id,
                         target: None,
@@ -692,18 +714,18 @@ impl AppView {
             }
             items.push(item(
                 if category {
-                    "Edit category"
+                    t("Edit category")
                 } else {
-                    "Edit channel"
+                    t("Edit channel")
                 },
                 ManageAction::EditChannel(channel.id),
             ));
             items.push(
                 item(
                     if category {
-                        "Delete category"
+                        t("Delete category")
                     } else {
-                        "Delete channel"
+                        t("Delete channel")
                     },
                     ManageAction::AskDeleteChannel(channel.id),
                 )
@@ -731,13 +753,13 @@ impl AppView {
             .map(|channel| channel.id);
         if let Some(channel) = invite_to {
             items.push(item(
-                "Invite people",
+                t("Invite people"),
                 ManageAction::Do(Manage::Invite(channel)),
             ));
         }
         if self.store.may(guild, None, Permissions::MANAGE_CHANNELS) {
             items.push(item(
-                "Create channel",
+                t("Create channel"),
                 ManageAction::NewChannel {
                     guild,
                     parent: None,
@@ -745,16 +767,16 @@ impl AppView {
             ));
         }
         if self.store.may(guild, None, Permissions::MANAGE_ROLES) {
-            items.push(item("Roles", ManageAction::Roles { guild, role: None }));
+            items.push(item(t("Roles"), ManageAction::Roles { guild, role: None }));
         }
         if self.store.may(guild, None, Permissions::BAN_MEMBERS) {
-            items.push(item("Bans", ManageAction::Bans(guild)));
+            items.push(item(t("Bans"), ManageAction::Bans(guild)));
         }
         if self.store.may(guild, None, Permissions::VIEW_AUDIT_LOG) {
-            items.push(item("Audit log", ManageAction::AuditLog(guild)));
+            items.push(item(t("Audit log"), ManageAction::AuditLog(guild)));
         }
         if self.store.may(guild, None, Permissions::MANAGE_GUILD) {
-            items.push(item("Server settings", ManageAction::EditGuild(guild)));
+            items.push(item(t("Server settings"), ManageAction::EditGuild(guild)));
         }
         items
     }
@@ -774,18 +796,21 @@ impl AppView {
 
     /// The menu of a member in a server's member list.
     pub(super) fn member_menu(&self, guild: Id, user: Id) -> Vec<MenuItem> {
-        let mut items = vec![MenuItem::new("Profile", Action::ShowOverlayProfile(user))];
+        let mut items = vec![MenuItem::new(
+            t("Profile"),
+            Action::ShowOverlayProfile(user),
+        )];
         if self.store.me().is_some_and(|me| me.id != user) {
-            items.push(MenuItem::new("Message", Action::OpenDm(user)));
+            items.push(MenuItem::new(t("Message"), Action::OpenDm(user)));
         }
         if self.can_manage_member(guild, user) {
             items.push(MenuItem::new(
-                "Manage member",
+                t("Manage member"),
                 Action::Manage(ManageAction::Member { guild, user }),
             ));
         }
         items.push(MenuItem::new(
-            "Copy user ID",
+            t("Copy user ID"),
             Action::CopyText(user.to_string().into()),
         ));
         items
@@ -796,7 +821,7 @@ impl AppView {
             .flex()
             .gap_2()
             .child(
-                button("manage-cancel", "Cancel", theme::bg_selected()).on_click({
+                button("manage-cancel", t("Cancel"), theme::bg_selected()).on_click({
                     let handle = handle.clone();
                     move |_, _, cx| {
                         let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
@@ -825,9 +850,9 @@ impl AppView {
         let mut dialog = dialog(
             handle,
             if category {
-                "Edit Category"
+                t("Edit Category")
             } else {
-                "Edit Channel"
+                t("Edit Channel")
             },
             if category || form.kind.is_voice() {
                 name.into()
@@ -835,13 +860,13 @@ impl AppView {
                 format!("#{name}").into()
             },
         )
-        .child(Self::label("NAME"))
+        .child(Self::label(t("NAME")))
         .child(Input::new(&self.prompt_input));
         if form.kind.is_voice() {
             let mut limits = div().flex().flex_wrap().gap_2();
             for limit in USER_LIMITS {
                 let label = if limit == 0 {
-                    "No limit".to_owned()
+                    t("No limit").to_owned()
                 } else {
                     limit.to_string()
                 };
@@ -852,12 +877,12 @@ impl AppView {
                     chosen(ManageAction::UserLimit(limit)),
                 ));
             }
-            dialog = dialog.child(Self::label("USER LIMIT")).child(limits);
+            dialog = dialog.child(Self::label(t("USER LIMIT"))).child(limits);
         } else if !category {
             let mut slow = div().flex().flex_wrap().gap_2();
             for seconds in SLOWMODES {
                 let label = if seconds == 0 {
-                    "Off".to_owned()
+                    t("Off").to_owned()
                 } else {
                     span(seconds)
                 };
@@ -869,17 +894,17 @@ impl AppView {
                 ));
             }
             dialog = dialog
-                .child(Self::label("TOPIC"))
+                .child(Self::label(t("TOPIC")))
                 .child(Input::new(&self.topic_input))
-                .child(Self::label("SLOW MODE"))
+                .child(Self::label(t("SLOW MODE")))
                 .child(slow);
         }
         if !category {
             dialog = dialog.child(
                 div().pt_2().child(
                     setting_row(
-                        "Age-restricted channel",
-                        "People have to confirm their age before they see what is in it.",
+                        t("Age-restricted channel"),
+                        t("People have to confirm their age before they see what is in it."),
                         switch(form.nsfw),
                     )
                     .id("manage-nsfw")
@@ -898,15 +923,19 @@ impl AppView {
                         button(
                             "manage-delete",
                             if category {
-                                "Delete category"
+                                t("Delete category")
                             } else {
-                                "Delete channel"
+                                t("Delete channel")
                             },
                             theme::danger(),
                         )
                         .on_click(act(handle, chosen(ManageAction::AskDeleteChannel(id)))),
                     )
-                    .child(Self::footer(handle, "Save", ManageAction::SaveChannel(id))),
+                    .child(Self::footer(
+                        handle,
+                        t("Save"),
+                        ManageAction::SaveChannel(id),
+                    )),
             )
             .into()
     }
@@ -932,41 +961,46 @@ impl AppView {
             ));
         }
         let hint = match kind {
-            ChannelKind::GuildVoice => "Talk, show your camera and share your screen.",
-            ChannelKind::GuildCategory => "A heading that channels are sorted under.",
-            _ => "Send messages, pictures and files.",
+            ChannelKind::GuildVoice => t("Talk, show your camera and share your screen."),
+            ChannelKind::GuildCategory => t("A heading that channels are sorted under."),
+            _ => t("Send messages, pictures and files."),
         };
-        dialog(handle, "Create Channel", format!("in {within}").into())
-            .child(Self::label("KIND"))
-            .child(kinds)
-            .child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child(hint),
-            )
-            .child(Self::label("NAME"))
-            .child(Input::new(&self.prompt_input))
-            .child(div().pt_4().flex().justify_end().child(Self::footer(
-                handle,
-                "Create",
-                ManageAction::SaveNewChannel { guild, parent },
-            )))
-            .into()
+        dialog(
+            handle,
+            t("Create Channel"),
+            fill(t("in {within}"), &[("within", &within)]).into(),
+        )
+        .child(Self::label(t("KIND")))
+        .child(kinds)
+        .child(
+            div()
+                .pt_1()
+                .text_xs()
+                .text_color(theme::text_muted())
+                .child(hint),
+        )
+        .child(Self::label(t("NAME")))
+        .child(Input::new(&self.prompt_input))
+        .child(div().pt_4().flex().justify_end().child(Self::footer(
+            handle,
+            t("Create"),
+            ManageAction::SaveNewChannel { guild, parent },
+        )))
+        .into()
     }
 
     pub(super) fn render_new_guild(&self, handle: &Handle) -> Div {
         dialog(
             handle,
-            "Create a Server",
-            "A place for you and your friends. It starts with a text and a voice channel.".into(),
+            t("Create a Server"),
+            t("A place for you and your friends. It starts with a text and a voice channel.")
+                .into(),
         )
-        .child(Self::label("NAME"))
+        .child(Self::label(t("NAME")))
         .child(Input::new(&self.prompt_input))
         .child(div().pt_4().flex().justify_end().child(Self::footer(
             handle,
-            "Create",
+            t("Create"),
             ManageAction::SaveNewGuild,
         )))
         .into()
@@ -983,12 +1017,12 @@ impl AppView {
             .guild(guild)
             .is_some_and(|guild| guild.icon.is_some());
         let mut icon = div().flex().gap_2().child(
-            button("guild-icon", "Choose a picture…", theme::bg_selected())
+            button("guild-icon", t("Choose a picture…"), theme::bg_selected())
                 .on_click(act(handle, Action::Manage(ManageAction::PickIcon(guild)))),
         );
         if has_icon {
             icon = icon.child(
-                button("guild-icon-remove", "Remove icon", theme::bg_selected()).on_click(act(
+                button("guild-icon-remove", t("Remove icon"), theme::bg_selected()).on_click(act(
                     handle,
                     Action::Manage(ManageAction::Do(Manage::EditGuild {
                         guild,
@@ -997,21 +1031,21 @@ impl AppView {
                 )),
             );
         }
-        dialog(handle, "Server Settings", name.into())
-            .child(Self::label("NAME"))
+        dialog(handle, t("Server Settings"), name.into())
+            .child(Self::label(t("NAME")))
             .child(Input::new(&self.prompt_input))
-            .child(Self::label("ICON"))
+            .child(Self::label(t("ICON")))
             .child(icon)
             .child(
                 div()
                     .pt_1()
                     .text_xs()
                     .text_color(theme::text_muted())
-                    .child("A PNG, JPEG, GIF or WebP picture, best square and at least 512 pixels wide."),
+                    .child(t("A PNG, JPEG, GIF or WebP picture, best square and at least 512 pixels wide.")),
             )
             .child(div().pt_4().flex().justify_end().child(Self::footer(
                 handle,
-                "Save",
+                t("Save"),
                 ManageAction::SaveGuild(guild),
             )))
             .into()
@@ -1020,8 +1054,8 @@ impl AppView {
     pub(super) fn render_invite(&self, handle: &Handle, link: SharedString) -> Div {
         dialog(
             handle,
-            "Invite People",
-            "Anyone with this link can join. It stops working after 7 days.".into(),
+            t("Invite People"),
+            t("Anyone with this link can join. It stops working after 7 days.").into(),
         )
         .child(
             div()
@@ -1042,7 +1076,7 @@ impl AppView {
                 .justify_end()
                 .gap_2()
                 .child(
-                    button("invite-done", "Done", theme::bg_selected()).on_click({
+                    button("invite-done", t("Done"), theme::bg_selected()).on_click({
                         let handle = handle.clone();
                         move |_, _, cx| {
                             let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
@@ -1050,7 +1084,7 @@ impl AppView {
                     }),
                 )
                 .child(
-                    button("invite-copy", "Copy link", theme::accent())
+                    button("invite-copy", t("Copy link"), theme::accent())
                         .on_click(act(handle, Action::CopyText(link))),
                 ),
         )
@@ -1127,7 +1161,9 @@ impl AppView {
                 .justify_center()
                 .text_sm()
                 .text_color(theme::text_muted())
-                .child("Choose a role to change it. Faded roles are not below yours.")
+                .child(t(
+                    "Choose a role to change it. Faded roles are not below yours.",
+                ))
                 .into_any_element(),
             Some((role, _)) => {
                 let form = self.role_form;
@@ -1165,21 +1201,21 @@ impl AppView {
                             .on_click(act(handle, manage(action)))
                     };
                     pane = pane
-                        .child(section("NAME").pt_0())
+                        .child(section(t("NAME")).pt_0())
                         .child(Input::new(&self.prompt_input))
-                        .child(Self::label("COLOR"))
+                        .child(Self::label(t("COLOR")))
                         .child(colors)
                         .child(div().pt_2().child(flag(
                             "role-hoist",
-                            "Show members separately",
-                            "Lists the members with this role under their own heading.",
+                            t("Show members separately"),
+                            t("Lists the members with this role under their own heading."),
                             form.hoist,
                             ManageAction::RoleHoist,
                         )))
                         .child(flag(
                             "role-mention",
-                            "Allow anyone to mention this role",
-                            "Otherwise only people who may mention everyone can.",
+                            t("Allow anyone to mention this role"),
+                            t("Otherwise only people who may mention everyone can."),
                             form.mentionable,
                             ManageAction::RoleMentionable,
                         ));
@@ -1189,12 +1225,12 @@ impl AppView {
                     for (name, bit) in permissions {
                         chips = chips.child(choice(
                             handle,
-                            *name,
+                            t(name),
                             form.permissions & (1 << bit) != 0,
                             manage(ManageAction::RolePermission(*bit)),
                         ));
                     }
-                    let heading = section(heading);
+                    let heading = section(t(heading));
                     pane = pane
                         .child(if index == 0 && everyone {
                             heading.pt_0()
@@ -1218,7 +1254,7 @@ impl AppView {
                 let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
             }
         };
-        wide_dialog(handle, "Roles", name.into())
+        wide_dialog(handle, t("Roles"), name.into())
             .child(
                 div()
                     .pt_4()
@@ -1234,7 +1270,7 @@ impl AppView {
                     .flex()
                     .justify_between()
                     .child(
-                        button("role-new", "New role", theme::bg_selected()).on_click(act(
+                        button("role-new", t("New role"), theme::bg_selected()).on_click(act(
                             handle,
                             manage(ManageAction::Do(Manage::CreateRole(guild))),
                         )),
@@ -1246,21 +1282,22 @@ impl AppView {
                             let managed = editing.is_some_and(|(role, _)| role.managed);
                             if role != guild && !managed {
                                 right = right.child(
-                                    button("role-delete", "Delete role", theme::danger()).on_click(
-                                        act(
+                                    button("role-delete", t("Delete role"), theme::danger())
+                                        .on_click(act(
                                             handle,
                                             manage(ManageAction::AskDeleteRole { guild, role }),
-                                        ),
-                                    ),
+                                        )),
                                 );
                             }
-                            right =
-                                right.child(button("role-save", "Save", theme::accent()).on_click(
-                                    act(handle, manage(ManageAction::SaveRole { guild, role })),
-                                ));
+                            right = right.child(
+                                button("role-save", t("Save"), theme::accent()).on_click(act(
+                                    handle,
+                                    manage(ManageAction::SaveRole { guild, role }),
+                                )),
+                            );
                         }
                         right.child(
-                            button("role-done", "Done", theme::bg_selected()).on_click(close),
+                            button("role-done", t("Done"), theme::bg_selected()).on_click(close),
                         )
                     }),
             )
@@ -1274,21 +1311,23 @@ impl AppView {
         let manage = |action: ManageAction| Action::Manage(action);
         let mut dialog = dialog(
             handle,
-            "Manage Member",
+            t("Manage Member"),
             self.member_name(guild, user).into(),
         );
 
         if outranks && may(Permissions::MANAGE_NICKNAMES) {
-            dialog = dialog.child(Self::label("NICKNAME")).child(
+            dialog = dialog.child(Self::label(t("NICKNAME"))).child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.prompt_input)))
-                    .child(button("member-nick", "Set", theme::accent()).on_click(act(
-                        handle,
-                        manage(ManageAction::SaveMemberNick { guild, user }),
-                    ))),
+                    .child(
+                        button("member-nick", t("Set"), theme::accent()).on_click(act(
+                            handle,
+                            manage(ManageAction::SaveMemberNick { guild, user }),
+                        )),
+                    ),
             );
         }
 
@@ -1309,12 +1348,12 @@ impl AppView {
                     })),
                 ));
             }
-            dialog = dialog.child(Self::label("ROLES")).child(chips).child(
+            dialog = dialog.child(Self::label(t("ROLES"))).child(chips).child(
                 div()
                     .pt_1()
                     .text_xs()
                     .text_color(theme::text_muted())
-                    .child("Click a role to give it or take it away."),
+                    .child(t("Click a role to give it or take it away.")),
             );
         }
 
@@ -1337,15 +1376,17 @@ impl AppView {
                 ));
             }
             let state = match end {
-                Some(end) => format!(
-                    "Timed out until {}. They cannot write, react or speak until then.",
-                    end.with_timezone(&Local).format("%d.%m.%Y %H:%M")
+                Some(end) => fill(
+                    t("Timed out until {end}. They cannot write, react or speak until then."),
+                    &[("end", &end.with_timezone(&Local).format("%d.%m.%Y %H:%M"))],
                 ),
-                None => "Not timed out. A timeout stops them from writing, reacting and speaking."
-                    .to_owned(),
+                None => {
+                    t("Not timed out. A timeout stops them from writing, reacting and speaking.")
+                        .to_owned()
+                }
             };
             dialog = dialog
-                .child(Self::label("TIMEOUT"))
+                .child(Self::label(t("TIMEOUT")))
                 .child(chips)
                 .child(
                     div()
@@ -1360,15 +1401,19 @@ impl AppView {
                 )
                 .children(end.map(|_| {
                     div().pt_2().flex().child(
-                        button("member-untimeout", "Remove timeout", theme::bg_selected())
-                            .on_click(act(
-                                handle,
-                                manage(ManageAction::Timeout {
-                                    guild,
-                                    user,
-                                    seconds: None,
-                                }),
-                            )),
+                        button(
+                            "member-untimeout",
+                            t("Remove timeout"),
+                            theme::bg_selected(),
+                        )
+                        .on_click(act(
+                            handle,
+                            manage(ManageAction::Timeout {
+                                guild,
+                                user,
+                                seconds: None,
+                            }),
+                        )),
                     )
                 }));
         }
@@ -1376,19 +1421,19 @@ impl AppView {
         let mut left = div().flex().gap_2();
         if outranks && may(Permissions::KICK_MEMBERS) {
             left = left.child(
-                button("member-kick", "Kick", theme::danger())
+                button("member-kick", t("Kick"), theme::danger())
                     .on_click(act(handle, manage(ManageAction::AskKick { guild, user }))),
             );
         }
         if outranks && may(Permissions::BAN_MEMBERS) {
             left = left.child(
-                button("member-ban", "Ban", theme::danger())
+                button("member-ban", t("Ban"), theme::danger())
                     .on_click(act(handle, manage(ManageAction::AskBan { guild, user }))),
             );
         }
         dialog
             .child(div().pt_5().flex().justify_between().child(left).child(
-                button("member-done", "Done", theme::accent()).on_click({
+                button("member-done", t("Done"), theme::accent()).on_click({
                     let handle = handle.clone();
                     move |_, _, cx| {
                         let _ = handle.update(cx, |this, cx| this.close_overlay(cx));

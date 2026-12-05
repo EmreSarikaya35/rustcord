@@ -15,6 +15,7 @@ use super::widgets::{
 };
 use super::{Action, AppView, NotifyChange, Setting, SettingsTab};
 use crate::cdn;
+use crate::i18n::{fill, t};
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
@@ -24,14 +25,14 @@ const PAGE_WIDTH: f32 = 660.0;
 impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
-            Self::Account => "My Account",
-            Self::Appearance => "Appearance",
-            Self::Accessibility => "Accessibility",
-            Self::Voice => "Voice & Video",
-            Self::Chat => "Chat",
-            Self::Notifications => "Notifications",
-            Self::Keybinds => "Keybinds",
-            Self::Advanced => "Advanced",
+            Self::Account => t("My Account"),
+            Self::Appearance => t("Appearance"),
+            Self::Accessibility => t("Accessibility"),
+            Self::Voice => t("Voice & Video"),
+            Self::Chat => t("Chat"),
+            Self::Notifications => t("Notifications"),
+            Self::Keybinds => t("Keybinds"),
+            Self::Advanced => t("Advanced"),
         }
     }
 }
@@ -290,9 +291,9 @@ impl AppView {
             .gap(px(2.0))
             .overflow_y_scroll()
             .bg(theme::bg_sidebar())
-            .child(group("USER SETTINGS"))
+            .child(group(t("USER SETTINGS")))
             .child(tab(SettingsTab::Account))
-            .child(group("APP SETTINGS"))
+            .child(group(t("APP SETTINGS")))
             .child(tab(SettingsTab::Appearance))
             .child(tab(SettingsTab::Accessibility))
             .child(tab(SettingsTab::Voice))
@@ -355,7 +356,7 @@ impl AppView {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
-                    .child("ESC"),
+                    .child(t("ESC")),
             )
             .on_click({
                 let handle = handle.clone();
@@ -433,10 +434,10 @@ impl AppView {
         };
         let profile =
             div()
-                .child(section("PROFILE"))
-                .child(field("DISPLAY NAME", &self.profile_name))
-                .child(field("PRONOUNS", &self.profile_pronouns))
-                .child(field("ABOUT ME", &self.profile_bio))
+                .child(section(t("PROFILE")))
+                .child(field(t("DISPLAY NAME"), &self.profile_name))
+                .child(field(t("PRONOUNS"), &self.profile_pronouns))
+                .child(field(t("ABOUT ME"), &self.profile_bio))
                 .child(
                     div()
                         .pt_3()
@@ -444,7 +445,7 @@ impl AppView {
                         .items_center()
                         .gap_3()
                         .child(
-                            button("save-profile", "Save Profile", theme::accent())
+                            button("save-profile", t("Save Profile"), theme::accent())
                                 .on_click(act(handle, Action::SaveProfile)),
                         )
                         .children(self.profile_note.clone().map(|note| {
@@ -468,7 +469,7 @@ impl AppView {
             choice(
                 handle,
                 if target == Status::Offline {
-                    "Invisible"
+                    t("Invisible")
                 } else {
                     status_label(target)
                 },
@@ -479,7 +480,7 @@ impl AppView {
             .child(div().size(px(10.0)).rounded_full().bg(status_color(target)))
         };
         div()
-            .child(section("ACCOUNT"))
+            .child(section(t("ACCOUNT")))
             .child(
                 div()
                     .p_3()
@@ -518,11 +519,11 @@ impl AppView {
                             ),
                     )
                     .child(
-                        button("log-out", "Log Out", theme::danger())
+                        button("log-out", t("Log Out"), theme::danger())
                             .on_click(act(handle, Action::AskLogOut)),
                     ),
             )
-            .child(section("STATUS"))
+            .child(section(t("STATUS")))
             .child(
                 div()
                     .flex()
@@ -569,7 +570,7 @@ impl AppView {
                 .guild(guild)
                 .map_or_else(String::new, |guild| guild.name.clone())
                 .into(),
-            (None, None) => "Direct Messages".into(),
+            (None, None) => t("Direct Messages").into(),
         };
         let body = match channel {
             Some(channel) => {
@@ -581,34 +582,34 @@ impl AppView {
                 let chosen = own.map_or(3, |o| o.message_notifications);
                 div()
                     .child(flag(
-                        "Mute channel",
-                        "No unread markers or notifications, except when you are mentioned.",
+                        t("Mute channel"),
+                        t("No unread markers or notifications, except when you are mentioned."),
                         muted,
                         NotifyChange::ChannelMuted(channel, !muted),
                     ))
-                    .child(section("NOTIFY ME ABOUT"))
+                    .child(section(t("NOTIFY ME ABOUT")))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
                             .child(level(
-                                "Server default",
+                                t("Server default"),
                                 chosen == 3,
                                 NotifyChange::ChannelLevel(channel, 3),
                             ))
                             .child(level(
-                                "All messages",
+                                t("All messages"),
                                 chosen == 0,
                                 NotifyChange::ChannelLevel(channel, 0),
                             ))
                             .child(level(
-                                "Only @mentions",
+                                t("Only @mentions"),
                                 chosen == 1,
                                 NotifyChange::ChannelLevel(channel, 1),
                             ))
                             .child(level(
-                                "Nothing",
+                                t("Nothing"),
                                 chosen == 2,
                                 NotifyChange::ChannelLevel(channel, 2),
                             )),
@@ -623,40 +624,48 @@ impl AppView {
                 };
                 div()
                     .child(flag(
-                        "Mute server",
-                        "No unread markers or notifications, except when you are mentioned.",
+                        t("Mute server"),
+                        t("No unread markers or notifications, except when you are mentioned."),
                         settings.muted,
                         NotifyChange::Muted(!settings.muted),
                     ))
-                    .child(section("NOTIFY ME ABOUT"))
+                    .child(section(t("NOTIFY ME ABOUT")))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(level("All messages", chosen == 0, NotifyChange::Level(0)))
-                            .child(level("Only @mentions", chosen == 1, NotifyChange::Level(1)))
-                            .child(level("Nothing", chosen == 2, NotifyChange::Level(2))),
+                            .child(level(
+                                t("All messages"),
+                                chosen == 0,
+                                NotifyChange::Level(0),
+                            ))
+                            .child(level(
+                                t("Only @mentions"),
+                                chosen == 1,
+                                NotifyChange::Level(1),
+                            ))
+                            .child(level(t("Nothing"), chosen == 2, NotifyChange::Level(2))),
                     )
-                    .child(section("MENTIONS"))
+                    .child(section(t("MENTIONS")))
                     .child(flag(
-                        "Suppress @everyone and @here",
-                        "Mentions of everyone do not count as mentions of you.",
+                        t("Suppress @everyone and @here"),
+                        t("Mentions of everyone do not count as mentions of you."),
                         settings.suppress_everyone,
                         NotifyChange::SuppressEveryone(!settings.suppress_everyone),
                     ))
                     .child(flag(
-                        "Suppress role mentions",
-                        "Mentions of your roles do not count as mentions of you.",
+                        t("Suppress role mentions"),
+                        t("Mentions of your roles do not count as mentions of you."),
                         settings.suppress_roles,
                         NotifyChange::SuppressRoles(!settings.suppress_roles),
                     ))
             }
         };
-        let dialog = dialog(handle, "Notification Settings", title)
+        let dialog = dialog(handle, t("Notification Settings"), title)
             .child(body)
             .child(div().pt_4().flex().justify_end().child(
-                button("notify-done", "Done", theme::accent()).on_click({
+                button("notify-done", t("Done"), theme::accent()).on_click({
                     let handle = handle.clone();
                     move |_, _, cx| {
                         let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
@@ -672,13 +681,15 @@ impl AppView {
             .store
             .guild(guild)
             .map_or_else(String::new, |guild| guild.name.clone());
-        let dialog = dialog(handle, "Change Nickname", name.into())
+        let dialog = dialog(handle, t("Change Nickname"), name.into())
             .child(
                 div()
                     .pt_2()
                     .text_xs()
                     .text_color(theme::text_muted())
-                    .child("How you are called in this server. Leave it empty to use your name."),
+                    .child(t(
+                        "How you are called in this server. Leave it empty to use your name.",
+                    )),
             )
             .child(div().pt_3().child(Input::new(&self.prompt_input)))
             .child(
@@ -688,7 +699,7 @@ impl AppView {
                     .justify_end()
                     .gap_2()
                     .child(
-                        button("nick-cancel", "Cancel", theme::bg_selected()).on_click({
+                        button("nick-cancel", t("Cancel"), theme::bg_selected()).on_click({
                             let handle = handle.clone();
                             move |_, _, cx| {
                                 let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
@@ -696,7 +707,7 @@ impl AppView {
                         }),
                     )
                     .child(
-                        button("nick-save", "Save", theme::accent())
+                        button("nick-save", t("Save"), theme::accent())
                             .on_click(act(handle, Action::SaveNickname(guild))),
                     ),
             );
@@ -757,20 +768,31 @@ impl AppView {
                     .on_click(act(handle, Action::SetTheme(palette))),
             );
         }
+        let mut languages = div().flex().flex_wrap().gap_2();
+        for choice_ in crate::i18n::LangChoice::ALL {
+            languages = languages.child(choice(
+                handle,
+                choice_.label(),
+                settings.language == choice_,
+                Action::SetLanguage(choice_),
+            ));
+        }
         div()
-            .child(section("THEME"))
+            .child(section(t("THEME")))
             .child(themes)
-            .child(section("MESSAGES"))
+            .child(section(t("LANGUAGE")))
+            .child(languages)
+            .child(section(t("MESSAGES")))
             .child(toggle(
                 handle,
-                "Compact messages",
-                "Hide avatars and tighten the spacing between messages.",
+                t("Compact messages"),
+                t("Hide avatars and tighten the spacing between messages."),
                 settings.compact,
                 Setting::Compact,
             ))
             .child(setting_row(
-                "Chat font size",
-                "The size of the text of messages.",
+                t("Chat font size"),
+                t("The size of the text of messages."),
                 stepper(
                     handle,
                     "font-size",
@@ -781,8 +803,8 @@ impl AppView {
             ))
             .child(toggle(
                 handle,
-                "12-hour clock",
-                "Show times as 3:07 PM instead of 15:07.",
+                t("12-hour clock"),
+                t("Show times as 3:07 PM instead of 15:07."),
                 settings.clock12,
                 Setting::Clock12,
             ))
@@ -791,19 +813,19 @@ impl AppView {
     fn render_accessibility_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section("COLORS"))
+            .child(section(t("COLORS")))
             .child(toggle(
                 handle,
-                "Role colors in names",
-                "Draw names in the color of the person's highest role.",
+                t("Role colors in names"),
+                t("Draw names in the color of the person's highest role."),
                 settings.role_colors,
                 Setting::RoleColors,
             ))
-            .child(section("LINKS"))
+            .child(section(t("LINKS")))
             .child(toggle(
                 handle,
-                "Always underline links",
-                "Make links stand out by more than their color.",
+                t("Always underline links"),
+                t("Make links stand out by more than their color."),
                 settings.underline_links,
                 Setting::UnderlineLinks,
             ))
@@ -812,40 +834,40 @@ impl AppView {
     fn render_chat_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section("DISPLAY"))
+            .child(section(t("DISPLAY")))
             .child(toggle(
                 handle,
-                "Show pictures and videos",
-                "Show them under the message. When off, they are listed as files.",
+                t("Show pictures and videos"),
+                t("Show them under the message. When off, they are listed as files."),
                 settings.show_media,
                 Setting::ShowMedia,
             ))
             .child(toggle(
                 handle,
-                "Show link previews",
-                "Show a card for the web pages linked in a message.",
+                t("Show link previews"),
+                t("Show a card for the web pages linked in a message."),
                 settings.show_embeds,
                 Setting::ShowEmbeds,
             ))
             .child(toggle(
                 handle,
-                "Show reactions",
-                "Show the emoji people reacted with under a message.",
+                t("Show reactions"),
+                t("Show the emoji people reacted with under a message."),
                 settings.show_reactions,
                 Setting::ShowReactions,
             ))
             .child(toggle(
                 handle,
-                "Always show spoilers",
-                "Show hidden text without having to click it.",
+                t("Always show spoilers"),
+                t("Show hidden text without having to click it."),
                 settings.spoilers_always,
                 Setting::SpoilersAlways,
             ))
-            .child(section("TYPING"))
+            .child(section(t("TYPING")))
             .child(toggle(
                 handle,
-                "Show when I am typing",
-                "Let others see the typing indicator while you write.",
+                t("Show when I am typing"),
+                t("Let others see the typing indicator while you write."),
                 settings.send_typing,
                 Setting::SendTyping,
             ))
@@ -854,25 +876,25 @@ impl AppView {
     fn render_notification_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
-            .child(section("DESKTOP"))
+            .child(section(t("DESKTOP")))
             .child(toggle(
                 handle,
-                "Desktop notifications",
-                "Show a notification for mentions and direct messages.",
+                t("Desktop notifications"),
+                t("Show a notification for mentions and direct messages."),
                 settings.desktop_notifications,
                 Setting::DesktopNotifications,
             ))
             .child(toggle(
                 handle,
-                "Show message text",
-                "Put what was written in the notification. When off, only who wrote.",
+                t("Show message text"),
+                t("Put what was written in the notification. When off, only who wrote."),
                 settings.notification_preview,
                 Setting::NotificationPreview,
             ))
             .child(toggle(
                 handle,
-                "Notification sound",
-                "Play the system sound with each notification.",
+                t("Notification sound"),
+                t("Play the system sound with each notification."),
                 settings.notification_sound,
                 Setting::NotificationSound,
             ))
@@ -886,9 +908,13 @@ impl AppView {
             .get(crate::keybinds::KeyAction::PushToTalk)
             .map(crate::keybinds::Chord::label);
         let mode_hint: SharedString = match (&talk_key, settings.push_to_talk) {
-            (Some(key), true) => format!("Your microphone sends while {key} is held.").into(),
-            (Some(_), false) => "Your microphone sends whenever you speak.".into(),
-            (None, _) => "Push to talk needs a key: give it one under Keybinds.".into(),
+            (Some(key), true) => fill(
+                t("Your microphone sends while {key} is held."),
+                &[("key", &key)],
+            )
+            .into(),
+            (Some(_), false) => t("Your microphone sends whenever you speak.").into(),
+            (None, _) => t("Push to talk needs a key: give it one under Keybinds.").into(),
         };
         let quality = |label: &'static str, height: u16, fps: u8| {
             choice(
@@ -900,32 +926,32 @@ impl AppView {
         };
         let mut modes = div().flex().flex_shrink_0().gap_2().child(choice(
             handle,
-            "Voice Activity",
+            t("Voice Activity"),
             !settings.push_to_talk,
             Action::SetPushToTalk(false),
         ));
         modes = modes.child(if talk_key.is_some() {
             choice(
                 handle,
-                "Push to Talk",
+                t("Push to Talk"),
                 settings.push_to_talk,
                 Action::SetPushToTalk(true),
             )
         } else {
             choice(
                 handle,
-                "Push to Talk",
+                t("Push to Talk"),
                 false,
                 Action::SettingsPage(SettingsTab::Keybinds),
             )
         });
         div()
-            .child(section("INPUT MODE"))
-            .child(setting_row("Input mode", mode_hint, modes))
-            .child(section("SCREEN SHARE"))
+            .child(section(t("INPUT MODE")))
+            .child(setting_row(t("Input mode"), mode_hint, modes))
+            .child(section(t("SCREEN SHARE")))
             .child(setting_row(
-                "Stream quality",
-                "Sharper and smoother streams need a faster computer and connection.",
+                t("Stream quality"),
+                t("Sharper and smoother streams need a faster computer and connection."),
                 div()
                     .flex()
                     .flex_shrink_0()
@@ -938,10 +964,10 @@ impl AppView {
     }
 
     fn render_advanced_settings(&self, handle: &Handle) -> Div {
-        div().child(section("DEVELOPER")).child(toggle(
+        div().child(section(t("DEVELOPER"))).child(toggle(
             handle,
-            "Developer mode",
-            "Offer to copy the ids of servers, channels, people and messages in their menus.",
+            t("Developer mode"),
+            t("Offer to copy the ids of servers, channels, people and messages in their menus."),
             self.settings.developer_mode,
             Setting::DeveloperMode,
         ))

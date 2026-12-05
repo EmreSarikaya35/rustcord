@@ -99,6 +99,9 @@ libclang for camera and screen capture (not needed with
   mute and deafen, speaking indicators, choice of microphone and speakers,
   end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
+- English and Turkish interface, chosen from the system language or in the
+  settings (texts live in `crates/rustcord-app/src/lang/`)
+- Nitro, Shop and Quests entries that open the official pages in the browser
 - Settings in the manner of the official client: Discord's four themes (light,
   ash, dark, onyx), compact messages, chat font size, 12-hour clock, role colors,
   underlined links, hiding pictures, link previews and reactions, always

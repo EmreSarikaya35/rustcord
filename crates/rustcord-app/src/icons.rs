@@ -46,6 +46,9 @@ icons! {
     MessagePlus => "message-plus", r#"<path fill="currentColor" stroke="none" d="M11 4a8.500 8.500 0 0 0-7.400 12.600L2.500 21l4.600-1A8.500 8.500 0 0 0 19.400 11H17V8h-3V4.600A8.500 8.500 0 0 0 11 4z"/><path stroke-width="2.200" d="M19.500 2v6M16.500 5h6"/>"#;
     Plus => "plus", r#"<path d="M5 12h14M12 5v14"/>"#;
     Close => "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
+    Nitro => "nitro", r#"<circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="m12 6.5 1.6 3.9 3.9 1.6-3.9 1.6-1.6 3.9-1.6-3.9-3.9-1.6 3.9-1.6z"/>"#;
+    Shop => "shop", r#"<path d="M4 9.5V20h16V9.5"/><path d="M2.5 9.5 4.5 4h15l2 5.5a3.2 3.2 0 0 1-6.3 0 3.2 3.2 0 0 1-6.4 0 3.2 3.2 0 0 1-6.3 0z"/><path d="M9.5 20v-5.5h5V20"/>"#;
+    Quests => "quests", r#"<circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="m15.9 8.1-2.3 5.5-5.5 2.3 2.3-5.5z"/>"#;
     Search => "search", r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#;
     Pin => "pin", r#"<path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#;
     Users => "users", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>"#;
