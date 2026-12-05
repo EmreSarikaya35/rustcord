@@ -6,6 +6,7 @@ use gpui_kit::{Context, Div, FontWeight, Keystroke, SharedString, div, px};
 
 use super::widgets::{Handle, act, button, icon};
 use super::{Action, AppView, Setting};
+use super::{Overlay, SettingsTab};
 use crate::backend::Command;
 use crate::icons::Icon;
 use crate::keybinds::{Chord, HotkeyEvent, KeyAction};
@@ -20,6 +21,7 @@ pub(super) fn chord_of(keystroke: &Keystroke) -> Chord {
         shift: keystroke.modifiers.shift,
         platform: keystroke.modifiers.platform,
         key: keystroke.key.to_lowercase(),
+        code: None,
     }
 }
 
@@ -32,21 +34,33 @@ pub(super) fn gate(push_to_talk: bool, talk_held: bool, mute_held: bool) -> MicG
 }
 
 impl AppView {
-    /// The system saw a shortcut, whichever window was in front.
+    /// The listener saw a shortcut or, while one is recorded, a mouse
+    /// button, whichever window was in front.
     pub(super) fn on_hotkey(&mut self, event: HotkeyEvent, cx: &mut Context<Self>) {
-        let Some((action, chord)) = self.hotkeys.bind(event) else {
-            return;
-        };
-        if self.recording.is_some() {
-            // The keys of another shortcut are as good as any.
-            if event.pressed {
-                let chord = chord.clone();
-                self.record_keybind(chord);
+        match event {
+            HotkeyEvent::Action { action, pressed } => {
+                // While recording, keys are for the recorder alone.
+                if self.recording.is_none() {
+                    self.key_action(action, pressed);
+                }
             }
-        } else {
-            self.key_action(action, event.pressed);
+            HotkeyEvent::Mouse(button) => {
+                if self.recording_keybind() {
+                    self.record_keybind(Chord::mouse(button));
+                } else {
+                    self.recording = None;
+                }
+            }
         }
+        self.hotkeys.capture_mouse(self.recording.is_some());
         cx.notify();
+    }
+
+    /// Whether the next key press is to become a shortcut.
+    pub(super) fn recording_keybind(&self) -> bool {
+        self.recording.is_some()
+            && matches!(self.overlay, Some(Overlay::Settings))
+            && self.settings_tab == SettingsTab::Keybinds
     }
 
     /// Does what a shortcut stands for. `pressed` is false when a key that
@@ -128,12 +142,11 @@ impl AppView {
 
     /// Has the system watch for the shortcuts as they are now.
     pub(super) fn apply_keybinds(&mut self) {
-        self.refused_keybinds = if self.settings.global_keybinds {
-            self.hotkeys.set(&self.settings.keybinds.chosen())
+        if self.settings.global_keybinds {
+            self.hotkeys.set(&self.settings.keybinds);
         } else {
             self.hotkeys.clear();
-            Vec::new()
-        };
+        }
         // A key that was held may no longer be a shortcut.
         self.talk_held = false;
         self.mute_held = false;
@@ -145,27 +158,24 @@ impl AppView {
         self.apply_keybinds();
     }
 
-    /// The key press that follows "record": becomes the shortcut, unless
-    /// it is Escape or cannot be one.
-    pub(super) fn record_keybind(&mut self, chord: Chord) {
-        let Some(action) = self.recording else {
+    /// The key press or mouse button that follows "record": becomes the
+    /// shortcut, unless it is Escape.
+    pub(super) fn record_keybind(&mut self, mut chord: Chord) {
+        let Some(action) = self.recording.take() else {
             return;
         };
+        self.hotkeys.capture_mouse(false);
         let bare = !(chord.control || chord.alt || chord.shift || chord.platform);
         if chord.key == "escape" && bare {
-            self.recording = None;
-            self.keybind_note = None;
             return;
         }
-        match chord.check() {
-            Ok(()) => {
-                self.recording = None;
-                self.keybind_note = None;
-                self.settings.keybinds.set(action, chord);
-                self.save_keybinds();
-            }
-            Err(refusal) => self.keybind_note = Some(refusal.message().into()),
+        if chord.code.is_none() {
+            // The key is still down: ask which one it is, so that it can be
+            // watched for while another window is in front.
+            chord.code = self.hotkeys.key_held_now();
         }
+        self.settings.keybinds.set(action, chord);
+        self.save_keybinds();
     }
 
     /// The call that is ringing for the user, if any.
@@ -190,16 +200,16 @@ impl AppView {
         let row = |action: KeyAction| {
             let chord = self.settings.keybinds.get(action);
             let recording = self.recording == Some(action);
-            let refused = self.refused_keybinds.contains(&action);
             let label: SharedString = if recording {
-                "Press keys…".into()
+                "Press a key…".into()
             } else {
                 chord.map_or_else(|| "Not set".into(), |chord| chord.label().into())
             };
-            let hint: SharedString = if refused {
-                "Another program has these keys, so they only work in this window.".into()
-            } else if global && self.settings.keybinds.is_default(action) {
-                format!("{}. These keys only work in this window.", action.hint()).into()
+            let window_only = global
+                && self.hotkeys.available()
+                && chord.is_some_and(|chord| chord.code.is_none());
+            let hint: SharedString = if window_only {
+                format!("{} (in this window only)", action.hint()).into()
             } else {
                 action.hint().into()
             };
@@ -215,16 +225,7 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .child(div().text_color(theme::text_bright()).child(action.label()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if refused {
-                                    theme::danger()
-                                } else {
-                                    theme::text_muted()
-                                })
-                                .child(hint),
-                        ),
+                        .child(div().text_xs().text_color(theme::text_muted()).child(hint)),
                 )
                 .child(
                     div()
@@ -278,16 +279,31 @@ impl AppView {
                 )
         };
 
-        let note: SharedString = if let Some(note) = &self.keybind_note {
-            note.clone()
-        } else if self.recording.is_some() {
-            "Press the keys for this shortcut, or Escape to keep the old one.".into()
+        let (note, warning): (SharedString, bool) = if self.recording.is_some() {
+            (
+                "Press a key, a key combination or a mouse button. Escape keeps the old one."
+                    .into(),
+                false,
+            )
         } else if global && !self.hotkeys.available() {
-            "This system does not let programs watch for shortcuts, so they only work \
-             while this window is in front."
-                .into()
+            (
+                "This system does not let programs see the keyboard while another window \
+                 is in front, so shortcuts only work in this window."
+                    .into(),
+                true,
+            )
+        } else if global && self.hotkeys.needs_permission() {
+            (
+                "To use shortcuts while another app is in front, allow rustcord under \
+                 System Settings → Privacy & Security → Input Monitoring, then restart it."
+                    .into(),
+                true,
+            )
         } else {
-            "Click a box and press the keys you want. Mouse buttons can't be used.".into()
+            (
+                "Click a box, then press the key you want. A single key is enough.".into(),
+                false,
+            )
         };
         let mut page = div()
             .id("keybinds")
@@ -300,7 +316,7 @@ impl AppView {
                     .pt_4()
                     .pb_1()
                     .text_xs()
-                    .text_color(if self.keybind_note.is_some() {
+                    .text_color(if warning {
                         theme::danger()
                     } else {
                         theme::text_muted()
@@ -331,9 +347,9 @@ impl AppView {
                                     .child("Work in the background"),
                             )
                             .child(div().text_xs().text_color(theme::text_muted()).child(
-                                "Shortcuts act while another window is in front. Their keys \
-                             are then taken from other programs.",
-                            )),
+                                "Shortcuts act while another window is in front. The keys still reach \
+                             that window.",
+                        )),
                     )
                     .child(
                         div()

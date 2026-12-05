@@ -394,9 +394,6 @@ pub struct AppView {
     hotkeys: Hotkeys,
     /// The action whose shortcut the next key press becomes.
     recording: Option<KeyAction>,
-    keybind_note: Option<SharedString>,
-    /// Actions whose keys the system would not hand over.
-    refused_keybinds: Vec<KeyAction>,
     talk_held: bool,
     mute_held: bool,
     /// What the backend was last told about the held keys.
@@ -575,8 +572,6 @@ impl AppView {
             settings_tab: SettingsTab::General,
             hotkeys,
             recording: None,
-            keybind_note: None,
-            refused_keybinds: Vec::new(),
             talk_held: false,
             mute_held: false,
             gate: MicGate::default(),
@@ -1938,27 +1933,24 @@ impl AppView {
                 close_overlay = false;
                 self.settings_tab = tab;
                 self.recording = None;
-                self.keybind_note = None;
                 if tab == SettingsTab::Voice {
                     self.command(Command::ListAudioDevices);
                 }
             }
             Action::RecordKeybind(action) => {
                 close_overlay = false;
-                self.keybind_note = None;
                 self.recording = (self.recording != Some(action)).then_some(action);
+                self.hotkeys.capture_mouse(self.recording.is_some());
             }
             Action::ClearKeybind(action) => {
                 close_overlay = false;
                 self.recording = None;
-                self.keybind_note = None;
                 self.settings.keybinds.clear(action);
                 self.save_keybinds();
             }
             Action::ResetKeybinds => {
                 close_overlay = false;
                 self.recording = None;
-                self.keybind_note = None;
                 self.settings.keybinds = Keybinds::default();
                 self.save_keybinds();
             }
@@ -2210,21 +2202,26 @@ impl AppView {
         self.epoch += 1;
         let chord = keybinds::chord_of(keystroke);
         if self.recording.is_some() {
-            if matches!(self.overlay, Some(Overlay::Settings)) {
+            if self.recording_keybind() {
                 self.record_keybind(chord);
                 cx.notify();
                 return true;
             }
             self.recording = None;
+            self.hotkeys.capture_mouse(false);
         }
-        if let Some(action) = self.settings.keybinds.action_for(&chord) {
-            // The system reports the ones it watches; acting here as well
+        if let Some((action, bound)) = self.settings.keybinds.action_for(&chord) {
+            // A key people type with still has to reach the text box.
+            let passes = bound.types_text();
+            // The listener reports the ones it watches; acting here as well
             // would do everything twice.
-            if !self.hotkeys.watches(&chord) {
+            if !self.hotkeys.watches(bound) {
                 self.key_action(action, true);
+                cx.notify();
             }
-            cx.notify();
-            return true;
+            if !passes {
+                return true;
+            }
         }
         let modifiers = keystroke.modifiers;
         let command = modifiers.platform || modifiers.control;

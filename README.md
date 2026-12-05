@@ -123,11 +123,12 @@ channels.
 
 Settings → Keybinds assigns your own keys to mute, deafen, push to talk,
 push to mute, camera, screen share, leaving a call and answering or ignoring
-one. Keys you choose there also work while another window is in front (on
-macOS, Windows and X11; not on Wayland), which takes them from other
-programs, so a key you type with needs Ctrl, Alt or Cmd with it. Assigning a
-push to talk key makes the microphone send only while it is held. Mouse
-buttons cannot be assigned.
+one. A single key is enough, with or without modifiers, and so is the middle
+mouse button (on macOS the side buttons too). Shortcuts recorded there also
+work while another window is in front, and the key still reaches that
+window. macOS asks for the Input Monitoring permission for this; on Linux it
+needs X11. Assigning a push to talk key makes the microphone send only while
+it is held.
 
 ## Voice
 

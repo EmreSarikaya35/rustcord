@@ -7,6 +7,7 @@ mod config;
 mod icons;
 mod images;
 mod keybinds;
+mod keystate;
 mod log;
 mod notify;
 mod rich;
