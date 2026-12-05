@@ -13,9 +13,72 @@ const CACHE_BUDGET: usize = 96 * 1024 * 1024;
 /// Largest file fetched for display, in bytes.
 pub const MAX_DOWNLOAD: usize = 12 * 1024 * 1024;
 
+/// Pixel data one animation may keep, in bytes; frames beyond it are left
+/// out.
+const ANIMATION_BUDGET: usize = 16 * 1024 * 1024;
+
+/// Most frames kept of one animation.
+const ANIMATION_FRAMES: usize = 150;
+
+/// The frames of an animated GIF, WebP or PNG, scaled down to fit half the
+/// asked size: moving pictures are kept smaller, there are many of each.
+/// `None` for anything that does not move.
+fn decode_animation(bytes: &[u8], max_width: u32, max_height: u32) -> Option<Vec<Frame>> {
+    use image::AnimationDecoder;
+    use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+    use std::io::Cursor;
+
+    let frames = match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Gif => GifDecoder::new(Cursor::new(bytes)).ok()?.into_frames(),
+        image::ImageFormat::WebP => {
+            let decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.has_animation() {
+                return None;
+            }
+            decoder.into_frames()
+        }
+        image::ImageFormat::Png => {
+            let decoder = PngDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.is_apng().ok()? {
+                return None;
+            }
+            decoder.apng().ok()?.into_frames()
+        }
+        _ => return None,
+    };
+    let (max_width, max_height) = ((max_width / 2).max(1), (max_height / 2).max(1));
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for frame in frames.take(ANIMATION_FRAMES) {
+        let Ok(frame) = frame else {
+            break;
+        };
+        let delay = frame.delay();
+        let mut rgba = frame.into_buffer();
+        if rgba.width() > max_width || rgba.height() > max_height {
+            rgba = image::DynamicImage::ImageRgba8(rgba)
+                .resize(max_width, max_height, FilterType::Triangle)
+                .into_rgba8();
+        }
+        used += rgba.as_raw().len();
+        if used > ANIMATION_BUDGET && !kept.is_empty() {
+            break;
+        }
+        // The renderer wants BGRA.
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        kept.push(Frame::from_parts(rgba, 0, 0, delay));
+    }
+    (kept.len() > 1).then_some(kept)
+}
+
 /// Decodes a picture and scales it down so that it fits in `max_width` by
-/// `max_height` device pixels. Animated pictures show their first frame.
+/// `max_height` device pixels. Animated pictures keep their frames.
 pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Option<Arc<RenderImage>> {
+    if let Some(frames) = decode_animation(bytes, max_width, max_height) {
+        return Some(Arc::new(RenderImage::new(frames)));
+    }
     let image = image::load_from_memory(bytes).ok()?;
     let image = if image.width() > max_width || image.height() > max_height {
         image.resize(max_width, max_height, FilterType::Triangle)
@@ -118,10 +181,10 @@ impl ImageCache {
         now: Instant,
     ) -> Vec<Arc<RenderImage>> {
         self.clock += 1;
-        let bytes = image
-            .as_ref()
-            .and_then(|image| image.as_bytes(0))
-            .map_or(0, <[u8]>::len);
+        // Every frame of an animation has the size of the first.
+        let bytes = image.as_ref().map_or(0, |image| {
+            image.as_bytes(0).map_or(0, <[u8]>::len) * image.frame_count()
+        });
         let slot = image.map_or(Slot::Failed(now), Slot::Ready);
         if let Some(old) = self.entries.insert(
             url,
@@ -173,6 +236,36 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    fn gif(frames: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for index in 0..frames {
+                let shade = (index * 40) as u8;
+                let picture = RgbaImage::from_pixel(8, 4, image::Rgba([shade, 0, 0, 255]));
+                encoder.encode_frame(Frame::new(picture)).unwrap();
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn an_animated_gif_keeps_its_frames_at_half_the_size() {
+        let image = decode(&gif(3), 8, 8).unwrap();
+        assert_eq!(image.frame_count(), 3);
+        assert_eq!(image.size(0).width.0, 4);
+        let mut cache = ImageCache::default();
+        cache.insert("a".to_owned(), Some(image));
+        assert_eq!(cache.total, 3 * 4 * 2 * 4);
+    }
+
+    #[test]
+    fn a_gif_of_one_frame_is_a_plain_picture() {
+        let image = decode(&gif(1), 8, 8).unwrap();
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0).width.0, 8);
+    }
 
     #[test]
     fn a_failed_picture_is_asked_for_again_later() {
