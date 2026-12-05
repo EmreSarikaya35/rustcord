@@ -64,15 +64,15 @@ pub(crate) fn icon_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.0))
+        .size(px(32.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded_lg()
         .cursor_pointer()
         .hover(|style| style.bg(theme::bg_selected()))
-        .child(icon(shape, 18.0, theme::text_muted()))
+        .child(icon(shape, 20.0, theme::text_subtle()))
         .on_click(act(handle, action))
 }
 

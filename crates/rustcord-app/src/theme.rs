@@ -1,5 +1,6 @@
-//! Colors and sizes: Discord's four themes. The values of Onyx are measured
-//! from the official client; the others follow its published look.
+//! Colors and sizes: Discord's four themes, as measured from the official
+//! client. Its translucent greys are written here already laid over the
+//! surface they sit on.
 
 use crate::i18n::t;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -59,87 +60,103 @@ fn pick(colors: [u32; 4]) -> Rgba {
 
 /// Behind the servers and the title bar.
 pub fn bg_darkest() -> Rgba {
-    pick([0xf3f3f4, 0x2c2d32, 0x121214, 0x000000])
+    pick([0xe8e8ea, 0x25262a, 0x070709, 0x000000])
 }
 pub fn bg_sidebar() -> Rgba {
-    pick([0xf3f3f4, 0x2c2d32, 0x121214, 0x000000])
-}
-pub fn bg_chat() -> Rgba {
     pick([0xfbfbfb, 0x323339, 0x1a1a1e, 0x000000])
 }
+pub fn bg_chat() -> Rgba {
+    pick([0xffffff, 0x393a41, 0x222327, 0x101013])
+}
 pub fn bg_hover() -> Rgba {
-    pick([0xe8e8eb, 0x393a41, 0x1d1d21, 0x141416])
+    pick([0xefeff0, 0x3e3f45, 0x29292d, 0x121213])
 }
 pub fn bg_selected() -> Rgba {
-    pick([0xdcdce0, 0x43444b, 0x2a2a2f, 0x242426])
+    pick([0xe3e3e5, 0x46474d, 0x333338, 0x242426])
 }
 pub fn bg_code() -> Rgba {
-    pick([0xf0f0f2, 0x2c2d32, 0x121214, 0x0c0c0c])
+    pick([0xf8f9fe, 0x3b3d4f, 0x262837, 0x161725])
 }
 pub fn text() -> Rgba {
-    pick([0x2f3035, 0xdfe0e2, 0xdfe0e2, 0xdfe0e2])
+    pick([0x2e2e34, 0xf3f3f4, 0xefeff1, 0xd4d5d8])
 }
 pub fn text_bright() -> Rgba {
-    pick([0x151517, 0xfbfbfb, 0xfbfbfb, 0xffffff])
+    pick([0x28282d, 0xffffff, 0xfbfbfb, 0xdcdcdf])
 }
 pub fn text_muted() -> Rgba {
-    pick([0x5f606a, 0x9b9ca3, 0x94959c, 0x868790])
+    pick([0x6c6d76, 0xabacb2, 0x96979e, 0x81828a])
 }
 pub fn accent() -> Rgba {
     pick([0x5865f2, 0x5865f2, 0x5865f2, 0x5865f2])
 }
 pub fn link() -> Rgba {
-    pick([0x006ce7, 0x7bb0f5, 0x7bb0f5, 0x7bb0f5])
+    pick([0x006dd4, 0x76aff6, 0x4d96ee, 0x2781e7])
 }
 pub fn mention_bg() -> Rgba {
-    pick([0xe0e3ff, 0x3c4270, 0x2c3160, 0x2c3160])
+    pick([0xd7dafc, 0x40446b, 0x2f3358, 0x212449])
 }
 pub fn mention_text() -> Rgba {
-    pick([0x4752c4, 0xc9cdfb, 0xc9cdfb, 0xc9cdfb])
+    pick([0x2e3c88, 0xcdd7ff, 0xa9bbff, 0x8ca0fd])
 }
 pub fn danger() -> Rgba {
-    pick([0xda373c, 0xf23f43, 0xf23f43, 0xf23f43])
+    pick([0xd6363f, 0xda3e44, 0xda3e44, 0xda3e44])
 }
 pub fn online() -> Rgba {
-    pick([0x2d9d55, 0x43a25a, 0x43a25a, 0x43a25a])
+    pick([0x269153, 0x3d9e60, 0x3d9e60, 0x3d9e60])
 }
 pub fn offline() -> Rgba {
     pick([0x84858d, 0x84858d, 0x84858d, 0x84858d])
 }
 /// Menus, dialogs and whatever else floats above the app.
 pub fn bg_floating() -> Rgba {
-    pick([0xffffff, 0x393a41, 0x242429, 0x121213])
+    pick([0xffffff, 0x393a41, 0x242429, 0x0a0a0c])
 }
 pub fn bg_input() -> Rgba {
-    pick([0xffffff, 0x393a41, 0x222327, 0x0c0c0c])
+    pick([0xebeced, 0x393a41, 0x393a41, 0x131416])
 }
 pub fn bg_mentioned() -> Rgba {
-    pick([0xfdf3dc, 0x444037, 0x2f2a1c, 0x2b2719])
+    pick([0xe4e6fd, 0x3e415d, 0x2b2e47, 0x1c1e37])
 }
 /// The thin lines between the parts of the window.
 pub fn divider() -> Rgba {
-    pick([0xe1e1e4, 0x414249, 0x28282d, 0x1e1e20])
+    pick([0xe2e2e4, 0x44454c, 0x303135, 0x2b2b2f])
 }
 pub fn bg_user_panel() -> Rgba {
-    pick([0xffffff, 0x26272b, 0x202024, 0x0c0c0c])
+    pick([0xf3f3f4, 0x2c2d32, 0x121214, 0x000000])
 }
 pub fn bg_message_hover() -> Rgba {
-    pick([0xf3f3f4, 0x2f3036, 0x1e1e23, 0x0a0a0b])
+    pick([0xf9f9f9, 0x3f4047, 0x292a2e, 0x18181b])
 }
 pub fn warning() -> Rgba {
-    pick([0xc98a00, 0xf0b232, 0xf0b232, 0xf0b232])
+    pick([0xbb7300, 0xfdb833, 0xfdb833, 0xfdb833])
+}
+/// Right-click menus.
+pub fn bg_menu() -> Rgba {
+    pick([0xffffff, 0x3c3d45, 0x28282d, 0x121214])
+}
+/// Words that warn: a menu entry that deletes or leaves.
+pub fn text_danger() -> Rgba {
+    pick([0xb92733, 0xffa09b, 0xf87e7a, 0xeb5f5e])
+}
+/// Names and labels that are neither read nor selected: channels, headings.
+pub fn text_channel() -> Rgba {
+    pick([0x666770, 0x999aa1, 0x81828a, 0x7a7b83])
+}
+/// Icons and labels of things to press, before the pointer is on them.
+pub fn text_subtle() -> Rgba {
+    pick([0x595a63, 0xc5c6ca, 0xabacb2, 0x96979e])
 }
 /// A server without a picture, and other round or square placeholders.
 pub fn bg_tile() -> Rgba {
-    pick([0xe3e3e6, 0x3a3b42, 0x28292f, 0x28292f])
+    pick([0xdedee1, 0x333438, 0x18181b, 0x121213])
 }
 /// A card on the page, such as one of "Active Now".
 pub fn bg_card() -> Rgba {
-    pick([0xffffff, 0x393a41, 0x202024, 0x0c0c0c])
+    pick([0xffffff, 0x3f4048, 0x2c2d32, 0x17181b])
 }
 /// A quiet button drawn on the sidebar, such as the one that finds chats.
 pub fn bg_button() -> Rgba {
-    pick([0xe6e6e9, 0x26272b, 0x1d1d21, 0x121213])
+    pick([0xefeff0, 0x3e3f45, 0x29292d, 0x121213])
 }
 /// Text on a colored button or badge, whatever the palette.
 pub fn on_color() -> Rgba {
@@ -159,7 +176,7 @@ pub fn avatar_color(seed: u64) -> Rgba {
 pub const GUILD_BAR_WIDTH: f32 = 72.0;
 pub const CHANNEL_LIST_WIDTH: f32 = 304.0;
 pub const AVATAR_SIZE: f32 = 40.0;
-pub const SIDE_PANEL_WIDTH: f32 = 240.0;
+pub const SIDE_PANEL_WIDTH: f32 = 264.0;
 /// The strip at the top that names what is shown and moves the window.
 pub const TITLE_BAR_HEIGHT: f32 = 32.0;
 /// The header above the chat, the friends and the channel list.

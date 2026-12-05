@@ -201,20 +201,22 @@ impl AppView {
 
         let header = match self.selected_guild {
             // A server's name, and the search next to it.
-            Some(_) => div()
+            // A server's name; pressing it opens what can be done with the server.
+            Some(guild) => div()
                 .px_4()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap_1()
+                .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_bright())
-                .child(div().truncate().child(title))
-                .child(icon_button(
-                    "open-switcher",
-                    Icon::Search,
-                    &handle,
-                    Action::OpenSwitcher,
-                )),
+                .hover(|style| style.bg(theme::bg_hover()))
+                .child(div().min_w_0().truncate().child(title))
+                .child(icon(Icon::ChevronDown, 16.0, theme::text_bright()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    menu(&handle, move |this| this.guild_menu(guild)),
+                ),
             // Above the direct messages: the button that finds a chat.
             None => div().px_2().flex().items_center().child(
                 div()
@@ -331,8 +333,10 @@ impl AppView {
                     .cursor_pointer()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text_muted())
+                    .text_color(theme::text_channel())
                     .hover(|style| style.text_color(theme::text_bright()))
+                    .pl_2()
+                    .child(div().truncate().child(name))
                     .child(icon(
                         if collapsed {
                             Icon::ChevronRight
@@ -342,7 +346,6 @@ impl AppView {
                         12.0,
                         theme::text_muted(),
                     ))
-                    .child(div().truncate().child(name))
                     .on_click(act(handle, Action::ToggleCategory(id)))
                     .on_mouse_down(
                         MouseButton::Right,

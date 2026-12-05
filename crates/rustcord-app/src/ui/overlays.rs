@@ -64,10 +64,11 @@ impl AppView {
                 backdrop(&handle, 0.0).child(
                     swallow_clicks(
                         floating()
+                            .bg(theme::bg_menu())
                             .absolute()
                             .left(x)
                             .top(y)
-                            .w(px(220.0))
+                            .w(px(222.0))
                             .p_2()
                             .flex()
                             .flex_col(),
@@ -858,9 +859,9 @@ pub(super) fn floating() -> Div {
 
 fn menu_row(index: usize, item: MenuItem, handle: &Handle) -> gpui_kit::Stateful<Div> {
     let color = if item.danger {
-        theme::danger()
+        theme::text_danger()
     } else {
-        theme::text()
+        theme::text_bright()
     };
     div()
         .id(("menu-item", index))
@@ -868,19 +869,12 @@ fn menu_row(index: usize, item: MenuItem, handle: &Handle) -> gpui_kit::Stateful
         .px_2()
         .flex()
         .items_center()
-        .rounded_sm()
+        .rounded(px(4.0))
         .cursor_pointer()
         .text_sm()
+        .font_weight(FontWeight::MEDIUM)
         .text_color(color)
-        .hover(move |style| {
-            style
-                .bg(if item.danger {
-                    theme::danger()
-                } else {
-                    theme::accent()
-                })
-                .text_color(theme::text_bright())
-        })
+        .hover(|style| style.bg(theme::bg_selected()))
         .child(item.label.clone())
         .on_click(act(handle, item.action))
 }
