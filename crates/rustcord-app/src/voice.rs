@@ -20,6 +20,7 @@ pub struct VoicePrefs {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub output_volume: f32,
+    pub input_volume: f32,
     pub threshold_db: f32,
 }
 
@@ -321,6 +322,7 @@ impl Coordinator {
                 deafened: self.deafened,
                 threshold_db: self.prefs.threshold_db,
                 output_volume: self.prefs.output_volume,
+                input_volume: self.prefs.input_volume,
                 listen_only: true,
                 want_video: !own,
             }),
@@ -513,6 +515,7 @@ impl Coordinator {
             deafened: self.deafened,
             threshold_db: self.mic_threshold_db(),
             output_volume: self.prefs.output_volume,
+            input_volume: self.prefs.input_volume,
             listen_only: false,
             want_video: false,
         })))
@@ -593,6 +596,7 @@ mod tests {
             input_device: None,
             output_device: Some("Speakers".to_owned()),
             output_volume: 0.8,
+            input_volume: 1.0,
             threshold_db: -40.0,
         });
         coordinator.on_gateway(&ready());

@@ -583,6 +583,7 @@ pub fn start(
                                 call.set_devices(prefs.input_device.clone(), prefs.output_device.clone());
                             }
                             call.set_output_volume(prefs.output_volume);
+                            call.set_input_volume(prefs.input_volume);
                         }
                         voice.coordinator.prefs = prefs;
                         if let Some(call) = &voice.call {

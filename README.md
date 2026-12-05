@@ -99,6 +99,11 @@ libclang for camera and screen capture (not needed with
   mute and deafen, speaking indicators, choice of microphone and speakers,
   end-to-end encryption (DAVE), recovery from dropped connections
 - Automatic reconnection
+- Settings in the manner of the official client: themes (dark, light,
+  midnight), compact messages, chat font size, 12-hour clock, role colors,
+  underlined links, hiding pictures, link previews and reactions, always
+  showing spoilers, notification text, input mode, microphone and speaker
+  volume, stream quality, developer mode
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
   turn on your own camera, share your screen (H.264)

@@ -5,7 +5,7 @@
 //! window. Dropping the [`Capture`] stops it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -23,16 +23,39 @@ impl Kind {
     fn rate(self) -> u32 {
         match self {
             Kind::Camera => 30,
-            Kind::Screen => 15,
+            Kind::Screen => SCREEN_RATE.load(Ordering::Relaxed).clamp(5, 60),
+        }
+    }
+
+    /// The most rows a picture from this source is sent with.
+    fn max_height(self) -> u32 {
+        match self {
+            Kind::Camera => MAX_HEIGHT,
+            Kind::Screen => SCREEN_HEIGHT.load(Ordering::Relaxed).clamp(360, 2160),
         }
     }
 
     fn bits_per_second(self) -> u32 {
         match self {
             Kind::Camera => 1_500_000,
-            Kind::Screen => 2_500_000,
+            // More for sharper and for smoother pictures, though less than
+            // in proportion: neighboring pictures of a screen are alike.
+            Kind::Screen => {
+                let sharp = if self.max_height() > 720 { 1.8 } else { 1.0 };
+                let smooth = if self.rate() > 15 { 1.6 } else { 1.0 };
+                (2_500_000.0 * sharp * smooth) as u32
+            }
         }
     }
+}
+
+static SCREEN_HEIGHT: AtomicU32 = AtomicU32::new(720);
+static SCREEN_RATE: AtomicU32 = AtomicU32::new(15);
+
+/// Sets how sharp and how smooth the next shared screen is.
+pub fn set_screen_quality(height: u16, frames_per_second: u8) {
+    SCREEN_HEIGHT.store(u32::from(height), Ordering::Relaxed);
+    SCREEN_RATE.store(u32::from(frames_per_second), Ordering::Relaxed);
 }
 
 /// Sent pictures are at most this high; larger sources are scaled down.
@@ -46,7 +69,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// requires.
 pub fn shape_for(width: u32, height: u32, kind: Kind) -> VideoShape {
     let (width, height) = (width.max(2), height.max(2));
-    let scale = f64::from(MAX_HEIGHT.min(height)) / f64::from(height);
+    let scale = f64::from(kind.max_height().min(height)) / f64::from(height);
     let even = |side: f64| ((side.round() as u32) / 2 * 2).max(2);
     VideoShape {
         width: even(f64::from(width) * scale),

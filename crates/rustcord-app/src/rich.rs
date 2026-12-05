@@ -41,9 +41,13 @@ pub trait Names {
 }
 
 /// `reveal` shows spoilers instead of hiding them.
-pub fn layout(nodes: &[Node], names: &dyn Names, reveal: bool) -> RichText {
+pub fn layout(nodes: &[Node], names: &dyn Names, reveal: bool, underline: bool) -> RichText {
     let mut out = RichText::default();
-    let mut walker = Walker { names, reveal };
+    let mut walker = Walker {
+        names,
+        reveal,
+        underline,
+    };
     walker.walk(nodes, HighlightStyle::default(), &mut out);
     // Blocks end with a line break; one at the very end would draw as an
     // empty line under the message.
@@ -71,6 +75,8 @@ fn push_click(out: &mut RichText, text: &str, style: HighlightStyle, click: Clic
 struct Walker<'a> {
     names: &'a dyn Names,
     reveal: bool,
+    /// Whether links are underlined.
+    underline: bool,
 }
 
 fn push(out: &mut RichText, text: &str, style: HighlightStyle) {
@@ -182,6 +188,10 @@ impl Walker<'_> {
                     url,
                     HighlightStyle {
                         color: Some(theme::link().into()),
+                        underline: self.underline.then(|| UnderlineStyle {
+                            thickness: px(1.0),
+                            ..UnderlineStyle::default()
+                        }),
                         ..style
                     },
                     Click::Url(url.clone()),
@@ -247,7 +257,7 @@ mod tests {
     use super::*;
 
     fn layout_test(nodes: &[Node], names: &dyn Names) -> RichText {
-        layout(nodes, names, false)
+        layout(nodes, names, false, false)
     }
 
     struct NoNames;
@@ -272,6 +282,7 @@ mod tests {
         let rich = layout(
             &parse("a **b *c* d** <@1> <#9> `x` ~~y~~ https://e.example"),
             &NoNames,
+            false,
             false,
         );
         assert_eq!(

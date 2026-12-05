@@ -129,11 +129,7 @@ impl AppView {
     /// Tells the backend what the held keys mean for the microphone, when
     /// that changed.
     pub(super) fn sync_gate(&mut self) {
-        let gate = gate(
-            self.settings.keybinds.push_to_talk(),
-            self.talk_held,
-            self.mute_held,
-        );
+        let gate = gate(self.settings.push_to_talk, self.talk_held, self.mute_held);
         if gate != self.gate {
             self.gate = gate;
             self.command(Command::MicGate(gate));
@@ -154,6 +150,10 @@ impl AppView {
     }
 
     pub(super) fn save_keybinds(&mut self) {
+        // Without a key, push to talk would silence the microphone for good.
+        if !self.settings.keybinds.push_to_talk() {
+            self.settings.push_to_talk = false;
+        }
         self.settings.save();
         self.apply_keybinds();
     }
@@ -175,6 +175,10 @@ impl AppView {
             chord.code = self.hotkeys.key_held_now();
         }
         self.settings.keybinds.set(action, chord);
+        // Giving push to talk a key is asking for push to talk.
+        if action == KeyAction::PushToTalk {
+            self.settings.push_to_talk = true;
+        }
         self.save_keybinds();
     }
 

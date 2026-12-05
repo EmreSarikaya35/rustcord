@@ -51,12 +51,17 @@ impl AppView {
                 "No messages here yet. Say hello!"
             })
         } else {
-            list(
-                self.list.clone(),
-                cx.processor(|this, ix: usize, _window, cx| this.render_row(ix, cx)),
-            )
-            .size_full()
-            .into_any_element()
+            div()
+                .size_full()
+                .text_size(px(f32::from(self.settings.chat_font_size)))
+                .child(
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix: usize, _window, cx| this.render_row(ix, cx)),
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
         };
 
         let banner: Option<(SharedString, gpui_kit::Rgba)> = match (&self.notice, self.status) {

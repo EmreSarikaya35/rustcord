@@ -132,6 +132,32 @@ pub struct Pending {
     pub failed: Option<String>,
 }
 
+/// The user's choices about how messages look.
+#[derive(Clone, Copy, Debug)]
+pub struct Display {
+    pub clock12: bool,
+    pub show_media: bool,
+    pub show_embeds: bool,
+    pub show_reactions: bool,
+    pub spoilers_always: bool,
+    pub role_colors: bool,
+    pub underline_links: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            clock12: false,
+            show_media: true,
+            show_embeds: true,
+            show_reactions: true,
+            spoilers_always: false,
+            role_colors: true,
+            underline_links: false,
+        }
+    }
+}
+
 /// What the builder needs besides the store.
 pub struct RowContext<'a> {
     pub store: &'a Store,
@@ -141,6 +167,7 @@ pub struct RowContext<'a> {
     pub read_up_to: Option<Id>,
     pub revealed: &'a std::collections::HashSet<Id>,
     pub pending: &'a [Pending],
+    pub display: Display,
 }
 
 struct StoreNames<'a> {
@@ -192,7 +219,13 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
             .to_owned()
             .into()
     };
-    let color_of = |user: Id| guild.and_then(|g| store.member_color(g, user)).map(color);
+    let display = context.display;
+    let color_of = |user: Id| {
+        guild
+            .filter(|_| display.role_colors)
+            .and_then(|g| store.member_color(g, user))
+            .map(color)
+    };
 
     for message in store.messages(context.channel) {
         let timestamp = message.id.timestamp_ms();
@@ -221,7 +254,8 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
             guild,
             today,
             message,
-            context.revealed.contains(&message.id),
+            display.spoilers_always || context.revealed.contains(&message.id),
+            display,
         );
         if grouped {
             row.header = None;
@@ -250,7 +284,12 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
             .filter(|pending| pending.channel == context.channel)
             .enumerate()
         {
-            let mut body = rich::layout(&markdown::parse(&pending.content), &names, false);
+            let mut body = rich::layout(
+                &markdown::parse(&pending.content),
+                &names,
+                false,
+                display.underline_links,
+            );
             if !pending.attachments.is_empty() {
                 if !body.text.is_empty() {
                     body.text.push('\n');
@@ -299,6 +338,7 @@ fn message_row(
     today: NaiveDate,
     message: &Message,
     revealed: bool,
+    display: Display,
 ) -> Row {
     let me = store.me().map(|me| me.id);
     let timestamp = message.id.timestamp_ms();
@@ -310,13 +350,23 @@ fn message_row(
             .to_owned()
             .into()
     };
-    let color_of = |user: Id| guild.and_then(|g| store.member_color(g, user)).map(color);
+    let color_of = |user: Id| {
+        guild
+            .filter(|_| display.role_colors)
+            .and_then(|g| store.member_color(g, user))
+            .map(color)
+    };
     let names = StoreNames {
         store,
         guild,
         message: Some(message),
     };
-    let mut body = rich::layout(&markdown::parse(&message.content), &names, revealed);
+    let mut body = rich::layout(
+        &markdown::parse(&message.content),
+        &names,
+        revealed,
+        display.underline_links,
+    );
     if let Some(text) = system_text(message) {
         body = RichText {
             text: format!("{} {text}", name_of(&message.author)),
@@ -352,7 +402,11 @@ fn message_row(
             .content_type
             .as_deref()
             .is_some_and(|kind| kind.starts_with("image/"));
-        match (is_image, attachment.width, attachment.height) {
+        match (
+            is_image && display.show_media,
+            attachment.width,
+            attachment.height,
+        ) {
             (true, Some(width), Some(height)) => {
                 let (w, h) = cdn::fit(width, height, MEDIA_MAX_WIDTH, MEDIA_MAX_HEIGHT);
                 media.push(Media {
@@ -383,7 +437,12 @@ fn message_row(
     }
 
     let mut embeds = Vec::new();
-    for embed in &message.embeds {
+    let shown_embeds: &[_] = if display.show_embeds {
+        &message.embeds
+    } else {
+        &[]
+    };
+    for embed in shown_embeds {
         let picture =
             |source: &Option<rustcord_proto::model::EmbedMedia>, max_w: f32, max_h: f32| {
                 let source = source.as_ref()?;
@@ -420,10 +479,14 @@ fn message_row(
             author: embed.author.as_ref().map(|a| a.name.clone().into()),
             title: embed.title.clone().map(Into::into),
             url: embed.url.clone(),
-            description: embed
-                .description
-                .as_deref()
-                .map(|text| rich::layout(&markdown::parse(text), &names, true)),
+            description: embed.description.as_deref().map(|text| {
+                rich::layout(
+                    &markdown::parse(text),
+                    &names,
+                    true,
+                    display.underline_links,
+                )
+            }),
             fields: embed
                 .fields
                 .iter()
@@ -455,6 +518,7 @@ fn message_row(
     let reactions = message
         .reactions
         .iter()
+        .filter(|_| display.show_reactions)
         .map(|reaction| ReactionChip {
             label: emoji_label(&reaction.emoji),
             image: cdn::emoji(cdn, &reaction.emoji, 16),
@@ -484,7 +548,7 @@ fn message_row(
         header: (!system).then(|| RowHeader {
             author: name_of(&message.author),
             color: color_of(message.author.id),
-            time: format_time(timestamp, today).into(),
+            time: format_time(timestamp, today, display.clock12).into(),
             avatar: cdn::avatar(cdn, &message.author, 40),
             bot: message.author.bot,
         }),
@@ -503,7 +567,7 @@ fn message_row(
         own: Some(message.author.id) == me,
         state: SendState::Sent,
         time: local(timestamp)
-            .map(|time| time.format("%H:%M").to_string())
+            .map(|time| time.format(clock(display.clock12)).to_string())
             .unwrap_or_default()
             .into(),
         raw: message.content.clone().into(),
@@ -511,9 +575,10 @@ fn message_row(
 }
 
 /// A row for a message outside the open channel's buffer: a pin or a search hit.
-pub fn single(store: &Store, cdn: &str, channel: Id, message: &Message) -> Row {
+pub fn single(store: &Store, cdn: &str, channel: Id, message: &Message, display: Display) -> Row {
     let guild = store.channel(channel).and_then(|c| c.guild_id);
-    message_row(store, cdn, guild, Local::now().date_naive(), message, true)
+    let today = Local::now().date_naive();
+    message_row(store, cdn, guild, today, message, true, display)
 }
 
 pub fn emoji_label(emoji: &Emoji) -> SharedString {
@@ -552,17 +617,23 @@ fn local(timestamp_ms: u64) -> Option<DateTime<Local>> {
     Some(utc.with_timezone(&Local))
 }
 
-pub fn format_time(timestamp_ms: u64, today: NaiveDate) -> String {
+/// How the time of day is written.
+fn clock(clock12: bool) -> &'static str {
+    if clock12 { "%-I:%M %p" } else { "%H:%M" }
+}
+
+pub fn format_time(timestamp_ms: u64, today: NaiveDate, clock12: bool) -> String {
     let Some(time) = local(timestamp_ms) else {
         return String::new();
     };
     let date = time.date_naive();
+    let clock = time.format(clock(clock12));
     if date == today {
-        time.format("Today at %H:%M").to_string()
+        format!("Today at {clock}")
     } else if today.pred_opt() == Some(date) {
-        time.format("Yesterday at %H:%M").to_string()
+        format!("Yesterday at {clock}")
     } else {
-        time.format("%d.%m.%Y %H:%M").to_string()
+        format!("{} {clock}", time.format("%d.%m.%Y"))
     }
 }
 
@@ -624,6 +695,15 @@ mod tests {
     }
 
     fn rows(store: &Store, read_up_to: Option<Id>, pending: &[Pending]) -> Vec<Row> {
+        rows_shown(store, read_up_to, pending, Display::default())
+    }
+
+    fn rows_shown(
+        store: &Store,
+        read_up_to: Option<Id>,
+        pending: &[Pending],
+        display: Display,
+    ) -> Vec<Row> {
         build(&RowContext {
             store,
             cdn: "https://cdn",
@@ -631,7 +711,50 @@ mod tests {
             read_up_to,
             revealed: &HashSet::new(),
             pending,
+            display,
         })
+    }
+
+    #[test]
+    fn display_choices_decide_what_a_message_shows() {
+        let mut store = store();
+        add(
+            &mut store,
+            id_at(EPOCH + DAY_MS, 1),
+            1,
+            json!({"content": "||secret|| https://e.example",
+                "attachments": [{"id": "1", "filename": "a.png", "size": 2048,
+                    "url": "https://x/a.png", "content_type": "image/png",
+                    "width": 1600, "height": 1200}],
+                "embeds": [{"title": "A page", "url": "https://e.example"}],
+                "reactions": [{"count": 2, "me": true, "emoji": {"id": null, "name": "👍"}}]}),
+        );
+        let shown = &rows(&store, None, &[])[0];
+        assert_eq!((shown.media.len(), shown.files.len()), (1, 0));
+        assert_eq!((shown.embeds.len(), shown.reactions.len()), (1, 1));
+        assert!(shown.header.as_ref().unwrap().color.is_some());
+
+        let plain = Display {
+            clock12: true,
+            show_media: false,
+            show_embeds: false,
+            show_reactions: false,
+            spoilers_always: true,
+            role_colors: false,
+            underline_links: true,
+        };
+        let hidden = &rows_shown(&store, None, &[], plain)[0];
+        assert_eq!((hidden.media.len(), hidden.files.len()), (0, 1));
+        assert_eq!((hidden.embeds.len(), hidden.reactions.len()), (0, 0));
+        assert!(hidden.header.as_ref().unwrap().color.is_none());
+        assert!(hidden.time.ends_with("AM") || hidden.time.ends_with("PM"));
+        assert!(
+            hidden
+                .body
+                .runs
+                .iter()
+                .any(|(_, style)| style.underline.is_some())
+        );
     }
 
     #[test]

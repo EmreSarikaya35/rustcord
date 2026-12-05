@@ -91,6 +91,7 @@ fn a_failed_device_falls_back_on_its_own_side_only() {
         deafened: false,
         threshold_db: -45.0,
         output_volume: 1.0,
+        input_volume: 1.0,
         listen_only: false,
         want_video: false,
     };
@@ -148,6 +149,7 @@ impl Server {
             deafened: false,
             threshold_db: -45.0,
             output_volume: 1.0,
+            input_volume: 1.0,
             listen_only: false,
             want_video: false,
         }
@@ -767,4 +769,16 @@ async fn a_watching_connection_sends_no_audio() {
     while let Ok(Ok(len)) = timeout(Duration::from_millis(50), server.udp.recv(&mut buffer)).await {
         assert_eq!(len, 8, "only keepalives may be sent");
     }
+}
+
+#[test]
+fn the_microphone_is_amplified_without_wrapping() {
+    let mut frame = [0i16; FRAME_LEN];
+    frame[0] = 1000;
+    frame[1] = -20_000;
+    frame[2] = 20_000;
+    let louder = amplify(&frame, 2.0);
+    assert_eq!(&louder[..4], &[2000, i16::MIN, i16::MAX, 0]);
+    let quieter = amplify(&frame, 0.5);
+    assert_eq!(&quieter[..3], &[500, -10_000, 10_000]);
 }

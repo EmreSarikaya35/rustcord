@@ -8,6 +8,7 @@ use rustcord_proto::rest::DEFAULT_BASE_URL;
 use serde::{Deserialize, Serialize};
 
 use crate::keybinds::Keybinds;
+use crate::theme::Palette;
 
 use crate::voice::VoicePrefs;
 
@@ -111,9 +112,35 @@ pub struct Settings {
     /// How loud the microphone must be to transmit, in dB below full scale.
     pub input_sensitivity_db: f32,
     pub output_volume: f32,
+    /// How much the microphone is amplified.
+    pub input_volume: f32,
     /// Whether the user left themselves muted or deafened.
     pub self_mute: bool,
     pub self_deaf: bool,
+    pub theme: Palette,
+    /// The size of message text, in pixels.
+    pub chat_font_size: u8,
+    /// Times as 3:07 PM instead of 15:07.
+    pub clock12: bool,
+    /// Draw names in the color of the person's highest role.
+    pub role_colors: bool,
+    pub underline_links: bool,
+    /// Show pictures and videos under the message that carries them.
+    pub show_media: bool,
+    /// Show previews of the links in a message.
+    pub show_embeds: bool,
+    pub show_reactions: bool,
+    /// Show hidden text without a click.
+    pub spoilers_always: bool,
+    /// Put the text of the message in its notification.
+    pub notification_preview: bool,
+    /// Send the microphone only while the push to talk key is held.
+    pub push_to_talk: bool,
+    /// The most rows of a shared screen, and its pictures per second.
+    pub screen_share_height: u16,
+    pub screen_share_fps: u8,
+    /// Offer to copy the ids of things.
+    pub developer_mode: bool,
     pub keybinds: Keybinds,
     /// Whether shortcuts work while another window is in front.
     pub global_keybinds: bool,
@@ -138,8 +165,23 @@ impl Default for Settings {
             output_device: None,
             input_sensitivity_db: rustcord_voice::conn::DEFAULT_THRESHOLD_DB,
             output_volume: 1.0,
+            input_volume: 1.0,
             self_mute: false,
             self_deaf: false,
+            theme: Palette::Dark,
+            chat_font_size: 16,
+            clock12: false,
+            role_colors: true,
+            underline_links: false,
+            show_media: true,
+            show_embeds: true,
+            show_reactions: true,
+            spoilers_always: false,
+            notification_preview: true,
+            push_to_talk: false,
+            screen_share_height: 720,
+            screen_share_fps: 15,
+            developer_mode: true,
             keybinds: Keybinds::default(),
             global_keybinds: true,
         }
@@ -169,6 +211,7 @@ impl Settings {
             input_device: self.input_device.clone(),
             output_device: self.output_device.clone(),
             output_volume: self.output_volume,
+            input_volume: self.input_volume,
             threshold_db: self.input_sensitivity_db,
         }
     }

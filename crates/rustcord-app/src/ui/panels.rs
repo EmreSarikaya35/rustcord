@@ -42,6 +42,7 @@ impl AppView {
                 .unwrap_or(known.display_name())
                 .to_owned(),
             color: guild
+                .filter(|_| self.settings.role_colors)
                 .and_then(|g| store.member_color(g, user))
                 .map(|c| rgb(c).into()),
             avatar: cdn::avatar(&self.endpoints.cdn, known, 32),

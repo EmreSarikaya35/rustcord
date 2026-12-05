@@ -72,6 +72,8 @@ pub struct VoiceParams {
     pub deafened: bool,
     pub threshold_db: f32,
     pub output_volume: f32,
+    /// How much the microphone is amplified; 1.0 leaves it as it is.
+    pub input_volume: f32,
     /// Nothing is captured or sent: the connection only watches, as with
     /// someone else's screen share.
     pub listen_only: bool,
@@ -130,6 +132,7 @@ enum Control {
     Deafen(bool),
     Volume(f32),
     Threshold(f32),
+    InputVolume(f32),
     Devices {
         input: Option<String>,
         output: Option<String>,
@@ -186,6 +189,10 @@ impl VoiceHandle {
 
     pub fn set_output_volume(&self, volume: f32) {
         let _ = self.control.send(Control::Volume(volume));
+    }
+
+    pub fn set_input_volume(&self, volume: f32) {
+        let _ = self.control.send(Control::InputVolume(volume));
     }
 
     pub fn set_threshold_db(&self, threshold: f32) {
@@ -277,6 +284,15 @@ impl Drop for VoiceHandle {
 }
 
 /// Joins a call using the sound card. Must be called inside a Tokio runtime.
+/// The frame made louder or quieter, without wrapping around at the limits.
+fn amplify(frame: &[i16; FRAME_LEN], volume: f32) -> [i16; FRAME_LEN] {
+    let mut out = [0; FRAME_LEN];
+    for (to, from) in out.iter_mut().zip(frame) {
+        *to = (f32::from(*from) * volume).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+    }
+    out
+}
+
 pub fn connect(params: VoiceParams, events: UnboundedSender<VoiceEvent>) -> VoiceHandle {
     start(params, events, None)
 }
@@ -331,6 +347,7 @@ fn start(
             muted: params.muted,
             deafened: params.deafened,
             threshold_db: params.threshold_db,
+            input_volume: params.input_volume,
             params,
             events,
             mixer,
@@ -490,6 +507,7 @@ struct Call {
     muted: bool,
     deafened: bool,
     threshold_db: f32,
+    input_volume: f32,
     media: Option<Media>,
     /// The media socket between address discovery and the session keys.
     pending_udp: Option<(UdpSocket, u32)>,
@@ -853,6 +871,7 @@ impl Call {
                 }
             }
             Control::Threshold(threshold) => self.threshold_db = threshold,
+            Control::InputVolume(volume) => self.input_volume = volume,
             Control::Devices { input, output } => {
                 self.params.input_device = input;
                 self.params.output_device = output;
@@ -1195,6 +1214,13 @@ impl Call {
         if self.media.is_none() || self.params.listen_only {
             return Ok(());
         }
+        let amplified;
+        let frame = if (self.input_volume - 1.0).abs() < 0.01 {
+            frame
+        } else {
+            amplified = amplify(frame, self.input_volume);
+            &amplified
+        };
         for out in self.outbound.on_frame(frame, self.muted, self.threshold_db) {
             match out {
                 Out::Speaking(speaking) => {

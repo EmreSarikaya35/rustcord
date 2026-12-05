@@ -81,6 +81,7 @@ pub(crate) fn button(
     label: impl Into<SharedString>,
     color: impl Into<Hsla>,
 ) -> Stateful<Div> {
+    let color: Hsla = color.into();
     div()
         .id(id)
         .h(px(34.0))
@@ -91,10 +92,15 @@ pub(crate) fn button(
         .justify_center()
         .rounded_md()
         .cursor_pointer()
-        .bg(color.into())
+        .bg(color)
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::text_bright())
+        // Light buttons take dark text, colored ones white.
+        .text_color(if color.l > 0.65 {
+            theme::text()
+        } else {
+            theme::on_color()
+        })
         .hover(|style| style.opacity(0.85))
         .child(label.into())
 }
@@ -131,7 +137,7 @@ pub(crate) fn avatar(image: Option<Arc<RenderImage>>, name: &str, seed: u64, siz
             .items_center()
             .justify_center()
             .bg(theme::avatar_color(seed))
-            .text_color(theme::text_bright())
+            .text_color(theme::on_color())
             .text_size(px((size * 0.4).max(9.0)))
             .font_weight(FontWeight::SEMIBOLD)
             .child(initials(name)),

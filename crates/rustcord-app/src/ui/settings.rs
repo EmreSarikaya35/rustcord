@@ -1,0 +1,618 @@
+//! The settings: a page per subject, chosen from a list on the left.
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Div, FontWeight, SharedString, Stateful, div, px};
+use rustcord_proto::model::Status;
+
+use super::widgets::{
+    Handle, act, avatar_with_status, button, icon, status_color, status_label, swallow_clicks,
+};
+use super::{Action, AppView, Setting, SettingsTab};
+use crate::cdn;
+use crate::icons::Icon;
+use crate::theme::{self, Palette};
+
+const SIDEBAR_WIDTH: f32 = 232.0;
+const PAGE_WIDTH: f32 = 660.0;
+
+impl SettingsTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Account => "My Account",
+            Self::Appearance => "Appearance",
+            Self::Accessibility => "Accessibility",
+            Self::Voice => "Voice & Video",
+            Self::Chat => "Chat",
+            Self::Notifications => "Notifications",
+            Self::Keybinds => "Keybinds",
+            Self::Advanced => "Advanced",
+        }
+    }
+}
+
+/// The small capital heading over a group of settings.
+pub(super) fn section(title: &'static str) -> Div {
+    div()
+        .pt_5()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::text_muted())
+        .child(title)
+}
+
+/// A setting with its explanation on the left and its control on the right.
+pub(super) fn setting_row(
+    label: &'static str,
+    hint: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_color(theme::text_bright()).child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_muted())
+                        .child(hint.into()),
+                ),
+        )
+        .child(control)
+}
+
+/// The sliding switch of a setting that is on or off.
+pub(super) fn switch(on: bool) -> Div {
+    div()
+        .w(px(40.0))
+        .h(px(24.0))
+        .p(px(3.0))
+        .flex()
+        .flex_shrink_0()
+        .rounded_full()
+        .when(on, |track| track.bg(theme::online()).justify_end())
+        .when(!on, |track| track.bg(theme::offline()))
+        .child(div().size(px(18.0)).rounded_full().bg(theme::on_color()))
+}
+
+/// A setting that is on or off; a click anywhere on it flips it.
+pub(super) fn toggle(
+    handle: &Handle,
+    label: &'static str,
+    hint: &'static str,
+    on: bool,
+    setting: Setting,
+) -> Stateful<Div> {
+    setting_row(label, hint, switch(on))
+        .id(label)
+        .cursor_pointer()
+        .on_click(act(handle, Action::ToggleSetting(setting)))
+}
+
+/// One of several choices next to each other.
+pub(super) fn choice(
+    handle: &Handle,
+    label: impl Into<SharedString>,
+    selected: bool,
+    action: Action,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(label.clone())
+        .h(px(32.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .when(selected, |option| {
+            option
+                .bg(theme::bg_selected())
+                .text_color(theme::text_bright())
+        })
+        .when(!selected, |option| {
+            option
+                .bg(theme::bg_sidebar())
+                .hover(|style| style.bg(theme::bg_hover()))
+        })
+        .child(label)
+        .on_click(act(handle, action))
+}
+
+/// A value with a button on each side to lower and raise it.
+pub(super) fn stepper(
+    handle: &Handle,
+    id: &'static str,
+    value: SharedString,
+    lower: Action,
+    raise: Action,
+) -> Div {
+    let step = |suffix: &'static str, label: &'static str, action: Action| {
+        div()
+            .id((id, usize::from(suffix == "raise")))
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(theme::bg_sidebar())
+            .hover(|style| style.bg(theme::bg_hover()))
+            .text_color(theme::text_bright())
+            .child(label)
+            .on_click(act(handle, action))
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .child(step("lower", "−", lower))
+        .child(
+            div()
+                .w(px(64.0))
+                .flex()
+                .justify_center()
+                .text_sm()
+                .text_color(theme::text_bright())
+                .child(value),
+        )
+        .child(step("raise", "+", raise))
+}
+
+impl AppView {
+    /// The settings, over the whole window.
+    pub(super) fn render_settings(&mut self, handle: &Handle) -> Div {
+        let page = self.settings_tab;
+        let tab = |target: SettingsTab| {
+            let selected = page == target;
+            div()
+                .id(target.label())
+                .h(px(32.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |tab| {
+                    tab.bg(theme::bg_selected())
+                        .text_color(theme::text_bright())
+                })
+                .when(!selected, |tab| {
+                    tab.text_color(theme::text_muted())
+                        .hover(|style| style.bg(theme::bg_hover()))
+                })
+                .child(target.label())
+                .on_click(act(handle, Action::SettingsPage(target)))
+        };
+        let group = |title: &'static str| {
+            div()
+                .px_3()
+                .pt_4()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_muted())
+                .child(title)
+        };
+        let sidebar = div()
+            .id("settings-tabs")
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .px_2()
+            .pt_8()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .overflow_y_scroll()
+            .bg(theme::bg_sidebar())
+            .child(group("USER SETTINGS"))
+            .child(tab(SettingsTab::Account))
+            .child(group("APP SETTINGS"))
+            .child(tab(SettingsTab::Appearance))
+            .child(tab(SettingsTab::Accessibility))
+            .child(tab(SettingsTab::Voice))
+            .child(tab(SettingsTab::Chat))
+            .child(tab(SettingsTab::Notifications))
+            .child(tab(SettingsTab::Keybinds))
+            .child(tab(SettingsTab::Advanced))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(SharedString::from(format!(
+                        "rustcord {}",
+                        env!("CARGO_PKG_VERSION")
+                    ))),
+            );
+
+        let content: AnyElement = match page {
+            SettingsTab::Account => self.render_account_settings(handle).into_any_element(),
+            SettingsTab::Appearance => self.render_appearance_settings(handle).into_any_element(),
+            SettingsTab::Accessibility => self
+                .render_accessibility_settings(handle)
+                .into_any_element(),
+            SettingsTab::Voice => div()
+                .child(self.render_voice_settings(handle))
+                .child(self.render_video_settings(handle))
+                .into_any_element(),
+            SettingsTab::Chat => self.render_chat_settings(handle).into_any_element(),
+            SettingsTab::Notifications => {
+                self.render_notification_settings(handle).into_any_element()
+            }
+            SettingsTab::Keybinds => self.render_keybind_settings(handle).into_any_element(),
+            SettingsTab::Advanced => self.render_advanced_settings(handle).into_any_element(),
+        };
+        let close = div()
+            .id("close-settings")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .child(
+                div()
+                    .size(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme::text_muted())
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(icon(Icon::Close, 18.0, theme::text_muted())),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .child("ESC"),
+            )
+            .on_click({
+                let handle = handle.clone();
+                move |_, _, cx| {
+                    let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+                }
+            });
+        swallow_clicks(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .bg(theme::bg_chat())
+                .text_color(theme::text()),
+        )
+        .child(sidebar)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .child(
+                    div()
+                        .id("settings-page")
+                        .w(px(PAGE_WIDTH))
+                        .h_full()
+                        .px_8()
+                        .pt_8()
+                        .pb_8()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_bright())
+                                .child(page.label()),
+                        )
+                        .child(content),
+                )
+                .child(div().pt_8().child(close)),
+        )
+    }
+
+    fn render_account_settings(&mut self, handle: &Handle) -> Div {
+        let me = self.store.me().cloned();
+        let name = me
+            .as_ref()
+            .map_or_else(String::new, |user| user.display_name().to_owned());
+        let username = me
+            .as_ref()
+            .map_or_else(String::new, |user| user.username.clone());
+        let seed = me.as_ref().map_or(0, |user| user.id.0);
+        let url = me
+            .as_ref()
+            .and_then(|user| cdn::avatar(&self.endpoints.cdn, user, 64));
+        let image = url.as_deref().and_then(|url| self.image(url, 128, 128));
+        let status = self.store.status();
+        let status_option = |target: Status| {
+            choice(
+                handle,
+                if target == Status::Offline {
+                    "Invisible"
+                } else {
+                    status_label(target)
+                },
+                status == target,
+                Action::SetStatus(target),
+            )
+            .flex_row_reverse()
+            .child(div().size(px(10.0)).rounded_full().bg(status_color(target)))
+        };
+        div()
+            .child(section("ACCOUNT"))
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_md()
+                    .bg(theme::bg_sidebar())
+                    .child(avatar_with_status(
+                        image,
+                        &name,
+                        seed,
+                        48.0,
+                        status,
+                        theme::bg_sidebar(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_bright())
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(theme::text_muted())
+                                    .child(username),
+                            ),
+                    )
+                    .child(
+                        button("log-out", "Log Out", theme::danger())
+                            .on_click(act(handle, Action::AskLogOut)),
+                    ),
+            )
+            .child(section("STATUS"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(status_option(Status::Online))
+                    .child(status_option(Status::Idle))
+                    .child(status_option(Status::Dnd))
+                    .child(status_option(Status::Offline)),
+            )
+    }
+
+    fn render_appearance_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        let mut themes = div().flex().flex_wrap().gap_2();
+        for palette in Palette::ALL {
+            themes = themes.child(choice(
+                handle,
+                palette.label(),
+                settings.theme == palette,
+                Action::SetTheme(palette),
+            ));
+        }
+        div()
+            .child(section("THEME"))
+            .child(themes)
+            .child(section("MESSAGES"))
+            .child(toggle(
+                handle,
+                "Compact messages",
+                "Hide avatars and tighten the spacing between messages.",
+                settings.compact,
+                Setting::Compact,
+            ))
+            .child(setting_row(
+                "Chat font size",
+                "The size of the text of messages.",
+                stepper(
+                    handle,
+                    "font-size",
+                    format!("{} px", settings.chat_font_size).into(),
+                    Action::AdjustFontSize(-1),
+                    Action::AdjustFontSize(1),
+                ),
+            ))
+            .child(toggle(
+                handle,
+                "12-hour clock",
+                "Show times as 3:07 PM instead of 15:07.",
+                settings.clock12,
+                Setting::Clock12,
+            ))
+    }
+
+    fn render_accessibility_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        div()
+            .child(section("COLORS"))
+            .child(toggle(
+                handle,
+                "Role colors in names",
+                "Draw names in the color of the person's highest role.",
+                settings.role_colors,
+                Setting::RoleColors,
+            ))
+            .child(section("LINKS"))
+            .child(toggle(
+                handle,
+                "Always underline links",
+                "Make links stand out by more than their color.",
+                settings.underline_links,
+                Setting::UnderlineLinks,
+            ))
+    }
+
+    fn render_chat_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        div()
+            .child(section("DISPLAY"))
+            .child(toggle(
+                handle,
+                "Show pictures and videos",
+                "Show them under the message. When off, they are listed as files.",
+                settings.show_media,
+                Setting::ShowMedia,
+            ))
+            .child(toggle(
+                handle,
+                "Show link previews",
+                "Show a card for the web pages linked in a message.",
+                settings.show_embeds,
+                Setting::ShowEmbeds,
+            ))
+            .child(toggle(
+                handle,
+                "Show reactions",
+                "Show the emoji people reacted with under a message.",
+                settings.show_reactions,
+                Setting::ShowReactions,
+            ))
+            .child(toggle(
+                handle,
+                "Always show spoilers",
+                "Show hidden text without having to click it.",
+                settings.spoilers_always,
+                Setting::SpoilersAlways,
+            ))
+            .child(section("TYPING"))
+            .child(toggle(
+                handle,
+                "Show when I am typing",
+                "Let others see the typing indicator while you write.",
+                settings.send_typing,
+                Setting::SendTyping,
+            ))
+    }
+
+    fn render_notification_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        div()
+            .child(section("DESKTOP"))
+            .child(toggle(
+                handle,
+                "Desktop notifications",
+                "Show a notification for mentions and direct messages.",
+                settings.desktop_notifications,
+                Setting::DesktopNotifications,
+            ))
+            .child(toggle(
+                handle,
+                "Show message text",
+                "Put what was written in the notification. When off, only who wrote.",
+                settings.notification_preview,
+                Setting::NotificationPreview,
+            ))
+            .child(toggle(
+                handle,
+                "Notification sound",
+                "Play the system sound with each notification.",
+                settings.notification_sound,
+                Setting::NotificationSound,
+            ))
+    }
+
+    /// What the voice page says about push to talk and shared screens.
+    fn render_video_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        let talk_key = settings
+            .keybinds
+            .get(crate::keybinds::KeyAction::PushToTalk)
+            .map(crate::keybinds::Chord::label);
+        let mode_hint: SharedString = match (&talk_key, settings.push_to_talk) {
+            (Some(key), true) => format!("Your microphone sends while {key} is held.").into(),
+            (Some(_), false) => "Your microphone sends whenever you speak.".into(),
+            (None, _) => "Push to talk needs a key: give it one under Keybinds.".into(),
+        };
+        let quality = |label: &'static str, height: u16, fps: u8| {
+            choice(
+                handle,
+                label,
+                settings.screen_share_height == height && settings.screen_share_fps == fps,
+                Action::SetScreenShare { height, fps },
+            )
+        };
+        let mut modes = div().flex().flex_shrink_0().gap_2().child(choice(
+            handle,
+            "Voice Activity",
+            !settings.push_to_talk,
+            Action::SetPushToTalk(false),
+        ));
+        modes = modes.child(if talk_key.is_some() {
+            choice(
+                handle,
+                "Push to Talk",
+                settings.push_to_talk,
+                Action::SetPushToTalk(true),
+            )
+        } else {
+            choice(
+                handle,
+                "Push to Talk",
+                false,
+                Action::SettingsPage(SettingsTab::Keybinds),
+            )
+        });
+        div()
+            .child(section("INPUT MODE"))
+            .child(setting_row("Input mode", mode_hint, modes))
+            .child(section("SCREEN SHARE"))
+            .child(setting_row(
+                "Stream quality",
+                "Sharper and smoother streams need a faster computer and connection.",
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(quality("720p 15", 720, 15))
+                    .child(quality("720p 30", 720, 30))
+                    .child(quality("1080p 15", 1080, 15))
+                    .child(quality("1080p 30", 1080, 30)),
+            ))
+    }
+
+    fn render_advanced_settings(&self, handle: &Handle) -> Div {
+        div().child(section("DEVELOPER")).child(toggle(
+            handle,
+            "Developer mode",
+            "Offer to copy the ids of servers, channels, people and messages in their menus.",
+            self.settings.developer_mode,
+            Setting::DeveloperMode,
+        ))
+    }
+}

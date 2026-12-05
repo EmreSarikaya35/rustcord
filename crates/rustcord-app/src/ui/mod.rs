@@ -9,6 +9,7 @@ mod memo;
 mod overlays;
 mod panels;
 pub mod rows;
+mod settings;
 mod sidebar;
 mod voice;
 mod widgets;
@@ -38,6 +39,7 @@ use crate::config::{self, Endpoints, Settings};
 use crate::images::ImageCache;
 use crate::keybinds::{Hotkeys, KeyAction, Keybinds};
 use crate::theme;
+use crate::theme::Palette;
 use crate::voice::MicGate;
 use rows::{Pending, Row, RowContext};
 
@@ -226,6 +228,14 @@ pub(crate) enum Action {
     FocusTile(Option<VideoSource>),
     ToggleMute,
     ToggleDeafen,
+    SetTheme(Palette),
+    /// Makes message text larger or smaller by this many pixels.
+    AdjustFontSize(i8),
+    SetPushToTalk(bool),
+    SetScreenShare {
+        height: u16,
+        fps: u8,
+    },
     RecordKeybind(KeyAction),
     ClearKeybind(KeyAction),
     ResetKeybinds,
@@ -235,6 +245,7 @@ pub(crate) enum Action {
         name: Option<String>,
     },
     AdjustVolume(i8),
+    AdjustInputVolume(i8),
     AdjustSensitivity(i8),
 }
 
@@ -245,14 +256,28 @@ pub(crate) enum Setting {
     SendTyping,
     Compact,
     GlobalKeybinds,
+    Clock12,
+    RoleColors,
+    UnderlineLinks,
+    ShowMedia,
+    ShowEmbeds,
+    ShowReactions,
+    SpoilersAlways,
+    NotificationPreview,
+    DeveloperMode,
 }
 
 /// The pages of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
-    General,
+    Account,
+    Appearance,
+    Accessibility,
     Voice,
+    Chat,
+    Notifications,
     Keybinds,
+    Advanced,
 }
 
 /// A panel on the right side of the chat, in place of the member list.
@@ -420,6 +445,19 @@ fn new_nonce() -> String {
     (ms.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string()
 }
 
+/// Draws everything with these colors from now on, the text boxes of the
+/// component library included.
+fn apply_palette(palette: Palette, window: &mut Window, cx: &mut gpui_kit::App) {
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+    theme::set_palette(palette);
+    let mode = if palette == Palette::Light {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    Theme::change(mode, Some(window), cx);
+}
+
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = |placeholder: &'static str,
@@ -529,6 +567,8 @@ impl AppView {
         if !endpoints.is_custom() {
             backend::refresh_build_number(&mut settings);
         }
+        apply_palette(settings.theme, window, cx);
+        crate::capture::set_screen_quality(settings.screen_share_height, settings.screen_share_fps);
         let mut view = Self {
             endpoints,
             settings,
@@ -569,7 +609,7 @@ impl AppView {
             voice: None,
             dismissed_calls: HashSet::new(),
             audio_devices: None,
-            settings_tab: SettingsTab::General,
+            settings_tab: SettingsTab::Account,
             hotkeys,
             recording: None,
             talk_held: false,
@@ -991,7 +1031,13 @@ impl AppView {
             };
             built.push((
                 message.channel_id,
-                rows::single(&self.store, &self.endpoints.cdn, channel, &message),
+                rows::single(
+                    &self.store,
+                    &self.endpoints.cdn,
+                    channel,
+                    &message,
+                    self.display(),
+                ),
             ));
         }
         built
@@ -1085,6 +1131,20 @@ impl AppView {
         }
     }
 
+    /// The user's choices about how messages look.
+    fn display(&self) -> rows::Display {
+        let settings = &self.settings;
+        rows::Display {
+            clock12: settings.clock12,
+            show_media: settings.show_media,
+            show_embeds: settings.show_embeds,
+            show_reactions: settings.show_reactions,
+            spoilers_always: settings.spoilers_always,
+            role_colors: settings.role_colors,
+            underline_links: settings.underline_links,
+        }
+    }
+
     fn maybe_notify(&mut self, message: &Message, cx: &mut Context<Self>) {
         if !self.settings.desktop_notifications || !self.store.should_notify(message) {
             return;
@@ -1108,7 +1168,9 @@ impl AppView {
             }
             _ => author,
         };
-        let body = if message.content.is_empty() {
+        let body = if !self.settings.notification_preview {
+            "Sent a message".to_owned()
+        } else if message.content.is_empty() {
             "Sent an attachment".to_owned()
         } else {
             message.content.chars().take(200).collect()
@@ -1307,6 +1369,7 @@ impl AppView {
             read_up_to: self.read_up_to,
             revealed: &self.revealed,
             pending: &self.pending,
+            display: self.display(),
         });
         let old: Vec<Id> = self.rows.iter().map(|row| row.id).collect();
         let new: Vec<Id> = rows.iter().map(|row| row.id).collect();
@@ -1898,15 +1961,31 @@ impl AppView {
                     Setting::SendTyping => &mut self.settings.send_typing,
                     Setting::Compact => &mut self.settings.compact,
                     Setting::GlobalKeybinds => &mut self.settings.global_keybinds,
+                    Setting::Clock12 => &mut self.settings.clock12,
+                    Setting::RoleColors => &mut self.settings.role_colors,
+                    Setting::UnderlineLinks => &mut self.settings.underline_links,
+                    Setting::ShowMedia => &mut self.settings.show_media,
+                    Setting::ShowEmbeds => &mut self.settings.show_embeds,
+                    Setting::ShowReactions => &mut self.settings.show_reactions,
+                    Setting::SpoilersAlways => &mut self.settings.spoilers_always,
+                    Setting::NotificationPreview => &mut self.settings.notification_preview,
+                    Setting::DeveloperMode => &mut self.settings.developer_mode,
                 };
                 *flag = !*flag;
                 self.settings.save();
-                if setting == Setting::GlobalKeybinds {
-                    self.apply_keybinds();
+                match setting {
+                    Setting::GlobalKeybinds => self.apply_keybinds(),
+                    Setting::Compact
+                    | Setting::Clock12
+                    | Setting::ShowMedia
+                    | Setting::ShowEmbeds
+                    | Setting::ShowReactions
+                    | Setting::SpoilersAlways
+                    | Setting::RoleColors
+                    | Setting::UnderlineLinks => self.sync_rows(false),
+                    _ => {}
                 }
-                if setting == Setting::Compact {
-                    self.sync_rows(false);
-                }
+                self.epoch += 1;
             }
             Action::LogOut => self.log_out(None, true, cx),
             Action::ShowOverlayProfile(user) => {
@@ -1926,7 +2005,7 @@ impl AppView {
             }
             Action::OpenSettings => {
                 close_overlay = false;
-                self.settings_tab = SettingsTab::General;
+                self.settings_tab = SettingsTab::Account;
                 self.overlay = Some(Overlay::Settings);
             }
             Action::SettingsPage(tab) => {
@@ -1936,6 +2015,34 @@ impl AppView {
                 if tab == SettingsTab::Voice {
                     self.command(Command::ListAudioDevices);
                 }
+            }
+            Action::SetTheme(palette) => {
+                close_overlay = false;
+                self.settings.theme = palette;
+                self.settings.save();
+                apply_palette(palette, window, cx);
+                self.epoch += 1;
+                self.sync_rows(false);
+            }
+            Action::AdjustFontSize(steps) => {
+                close_overlay = false;
+                let size = i16::from(self.settings.chat_font_size) + i16::from(steps);
+                self.settings.chat_font_size = size.clamp(12, 24) as u8;
+                self.settings.save();
+                self.sync_rows(false);
+            }
+            Action::SetPushToTalk(on) => {
+                close_overlay = false;
+                self.settings.push_to_talk = on;
+                self.settings.save();
+                self.sync_gate();
+            }
+            Action::SetScreenShare { height, fps } => {
+                close_overlay = false;
+                self.settings.screen_share_height = height;
+                self.settings.screen_share_fps = fps;
+                self.settings.save();
+                crate::capture::set_screen_quality(height, fps);
             }
             Action::RecordKeybind(action) => {
                 close_overlay = false;
@@ -1957,6 +2064,10 @@ impl AppView {
             Action::SetAudioDevice { input, name } => {
                 close_overlay = false;
                 self.set_audio_device(input, name);
+            }
+            Action::AdjustInputVolume(steps) => {
+                close_overlay = false;
+                self.adjust_input_volume(steps);
             }
             Action::AdjustVolume(steps) => {
                 close_overlay = false;
@@ -2070,7 +2181,11 @@ impl AppView {
         cx.notify();
     }
 
-    pub(crate) fn open_menu(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+    pub(crate) fn open_menu(&mut self, mut items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        if !self.settings.developer_mode {
+            // Ids are for people who build things; the rest are spared them.
+            items.retain(|item| !(item.label.starts_with("Copy") && item.label.ends_with(" ID")));
+        }
         if items.is_empty() {
             return;
         }

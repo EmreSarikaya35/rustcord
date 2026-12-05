@@ -368,6 +368,12 @@ impl AppView {
         self.send_voice_prefs();
     }
 
+    pub(super) fn adjust_input_volume(&mut self, steps: i8) {
+        let volume = self.settings.input_volume + f32::from(steps) * VOLUME_STEP;
+        self.settings.input_volume = (volume * 10.0).round().clamp(0.0, 20.0) / 10.0;
+        self.send_voice_prefs();
+    }
+
     pub(super) fn adjust_sensitivity(&mut self, steps: i8) {
         let threshold = self.settings.input_sensitivity_db + f32::from(steps) * SENSITIVITY_STEP;
         self.settings.input_sensitivity_db = threshold.clamp(-70.0, -10.0);
@@ -705,6 +711,16 @@ impl AppView {
                 &settings.output_device,
             ))
             .child(heading("LEVELS"))
+            .child(row(
+                "Input volume",
+                "How loud your microphone is for everyone else.",
+                stepper(
+                    "input-volume",
+                    format!("{:.0}%", settings.input_volume * 100.0).into(),
+                    Action::AdjustInputVolume(-1),
+                    Action::AdjustInputVolume(1),
+                ),
+            ))
             .child(row(
                 "Output volume",
                 "How loud everyone else is.",
