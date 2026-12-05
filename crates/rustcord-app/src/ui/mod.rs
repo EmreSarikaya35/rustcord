@@ -3,6 +3,7 @@
 
 mod call;
 mod chat;
+mod keybinds;
 mod login;
 mod memo;
 mod overlays;
@@ -35,7 +36,9 @@ use rustcord_state::{Change, Store};
 use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome, VideoSource};
 use crate::config::{self, Endpoints, Settings};
 use crate::images::ImageCache;
+use crate::keybinds::{Hotkeys, KeyAction, Keybinds};
 use crate::theme;
+use crate::voice::MicGate;
 use rows::{Pending, Row, RowContext};
 
 /// Older history is requested when the first visible row is this close to
@@ -223,9 +226,10 @@ pub(crate) enum Action {
     FocusTile(Option<VideoSource>),
     ToggleMute,
     ToggleDeafen,
-    SettingsPage {
-        voice: bool,
-    },
+    RecordKeybind(KeyAction),
+    ClearKeybind(KeyAction),
+    ResetKeybinds,
+    SettingsPage(SettingsTab),
     SetAudioDevice {
         input: bool,
         name: Option<String>,
@@ -240,6 +244,15 @@ pub(crate) enum Setting {
     NotificationSound,
     SendTyping,
     Compact,
+    GlobalKeybinds,
+}
+
+/// The pages of the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    General,
+    Voice,
+    Keybinds,
 }
 
 /// A panel on the right side of the chat, in place of the member list.
@@ -377,7 +390,18 @@ pub struct AppView {
     /// The sound devices, once the settings asked for them.
     audio_devices: Option<rustcord_voice::Devices>,
     /// Whether the settings show the audio page.
-    settings_voice: bool,
+    settings_tab: SettingsTab,
+    hotkeys: Hotkeys,
+    /// The action whose shortcut the next key press becomes.
+    recording: Option<KeyAction>,
+    keybind_note: Option<SharedString>,
+    /// Actions whose keys the system would not hand over.
+    refused_keybinds: Vec<KeyAction>,
+    talk_held: bool,
+    mute_held: bool,
+    /// What the backend was last told about the held keys.
+    gate: MicGate,
+    _hotkeys: Task<()>,
     collapsed: HashSet<Id>,
     revealed: HashSet<Id>,
     images: ImageCache,
@@ -492,6 +516,17 @@ impl AppView {
             this.on_scrolled(event.visible_range.start, cx);
         }));
 
+        let (hotkey_sender, mut hotkey_events) = tokio::sync::mpsc::unbounded_channel();
+        let hotkeys = Hotkeys::new(hotkey_sender);
+        let hotkey_task = cx.spawn(async move |this, cx| {
+            while let Some(event) = hotkey_events.recv().await {
+                let alive = this.update(cx, |this, cx| this.on_hotkey(event, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
         let endpoints = Endpoints::from_env();
         let mut settings = Settings::load();
         if !endpoints.is_custom() {
@@ -537,7 +572,15 @@ impl AppView {
             voice: None,
             dismissed_calls: HashSet::new(),
             audio_devices: None,
-            settings_voice: false,
+            settings_tab: SettingsTab::General,
+            hotkeys,
+            recording: None,
+            keybind_note: None,
+            refused_keybinds: Vec::new(),
+            talk_held: false,
+            mute_held: false,
+            gate: MicGate::default(),
+            _hotkeys: hotkey_task,
             collapsed: HashSet::new(),
             revealed: HashSet::new(),
             images: ImageCache::default(),
@@ -551,6 +594,8 @@ impl AppView {
             _events: None,
             _ticker: None,
         };
+
+        view.apply_keybinds();
 
         // A token in the environment is for development against the mock
         // server; otherwise use the one remembered from the last login.
@@ -671,6 +716,8 @@ impl AppView {
                     );
                 }
                 self.backend = Some(backend);
+                self.gate = MicGate::default();
+                self.sync_gate();
                 self.status = Some(ConnStatus::Connecting);
                 self.login.error = None;
                 self._events = Some(cx.spawn(async move |this, cx| {
@@ -1855,9 +1902,13 @@ impl AppView {
                     Setting::NotificationSound => &mut self.settings.notification_sound,
                     Setting::SendTyping => &mut self.settings.send_typing,
                     Setting::Compact => &mut self.settings.compact,
+                    Setting::GlobalKeybinds => &mut self.settings.global_keybinds,
                 };
                 *flag = !*flag;
                 self.settings.save();
+                if setting == Setting::GlobalKeybinds {
+                    self.apply_keybinds();
+                }
                 if setting == Setting::Compact {
                     self.sync_rows(false);
                 }
@@ -1880,15 +1931,36 @@ impl AppView {
             }
             Action::OpenSettings => {
                 close_overlay = false;
-                self.settings_voice = false;
+                self.settings_tab = SettingsTab::General;
                 self.overlay = Some(Overlay::Settings);
             }
-            Action::SettingsPage { voice } => {
+            Action::SettingsPage(tab) => {
                 close_overlay = false;
-                self.settings_voice = voice;
-                if voice {
+                self.settings_tab = tab;
+                self.recording = None;
+                self.keybind_note = None;
+                if tab == SettingsTab::Voice {
                     self.command(Command::ListAudioDevices);
                 }
+            }
+            Action::RecordKeybind(action) => {
+                close_overlay = false;
+                self.keybind_note = None;
+                self.recording = (self.recording != Some(action)).then_some(action);
+            }
+            Action::ClearKeybind(action) => {
+                close_overlay = false;
+                self.recording = None;
+                self.keybind_note = None;
+                self.settings.keybinds.clear(action);
+                self.save_keybinds();
+            }
+            Action::ResetKeybinds => {
+                close_overlay = false;
+                self.recording = None;
+                self.keybind_note = None;
+                self.settings.keybinds = Keybinds::default();
+                self.save_keybinds();
             }
             Action::SetAudioDevice { input, name } => {
                 close_overlay = false;
@@ -2136,6 +2208,24 @@ impl AppView {
             return false;
         }
         self.epoch += 1;
+        let chord = keybinds::chord_of(keystroke);
+        if self.recording.is_some() {
+            if matches!(self.overlay, Some(Overlay::Settings)) {
+                self.record_keybind(chord);
+                cx.notify();
+                return true;
+            }
+            self.recording = None;
+        }
+        if let Some(action) = self.settings.keybinds.action_for(&chord) {
+            // The system reports the ones it watches; acting here as well
+            // would do everything twice.
+            if !self.hotkeys.watches(&chord) {
+                self.key_action(action, true);
+            }
+            cx.notify();
+            return true;
+        }
         let modifiers = keystroke.modifiers;
         let command = modifiers.platform || modifiers.control;
         let plain = !command && !modifiers.alt && !modifiers.shift;
@@ -2161,8 +2251,6 @@ impl AppView {
                 }
             }
             "k" if command => self.open_switcher(window, cx),
-            "m" if command && modifiers.shift => self.toggle_mute(),
-            "d" if command && modifiers.shift => self.toggle_deafen(),
             "f" if command => self.run(Action::ShowSearch, window, cx),
             "tab" | "enter" if suggesting => {
                 self.pick_suggestion(self.suggestion_selected, window, cx)
@@ -2264,6 +2352,10 @@ impl Render for AppView {
             .flex()
             .relative()
             .track_focus(&self.focus)
+            .on_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, cx| {
+                this.on_key_released(&event.keystroke.key);
+                cx.notify();
+            }))
             .text_color(theme::text())
             .bg(theme::bg_chat())
             .on_mouse_move(cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, _| {

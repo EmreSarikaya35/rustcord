@@ -95,7 +95,19 @@ pub struct Coordinator {
     /// Whether the camera is on, which the others see in the voice state.
     camera: bool,
     streams: HashMap<StreamKey, Stream>,
+    gate: MicGate,
     pub prefs: VoicePrefs,
+}
+
+/// What held keys do to the microphone, without the others seeing the user
+/// as muted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MicGate {
+    /// Nothing is sent: push to talk is in use and its key is up, or the
+    /// push to mute key is down.
+    pub closed: bool,
+    /// Everything is sent, however quiet: the push to talk key is down.
+    pub open: bool,
 }
 
 impl Coordinator {
@@ -114,7 +126,26 @@ impl Coordinator {
             waiting: false,
             camera: false,
             streams: HashMap::new(),
+            gate: MicGate::default(),
             prefs,
+        }
+    }
+
+    pub fn set_gate(&mut self, gate: MicGate) {
+        self.gate = gate;
+    }
+
+    /// Whether the microphone is kept from sending.
+    pub fn mic_muted(&self) -> bool {
+        self.muted || self.deafened || self.gate.closed
+    }
+
+    /// How loud the microphone must be to send.
+    pub fn mic_threshold_db(&self) -> f32 {
+        if self.gate.open {
+            f32::NEG_INFINITY
+        } else {
+            self.prefs.threshold_db
         }
     }
 
@@ -478,9 +509,9 @@ impl Coordinator {
             token: token.into(),
             input_device: self.prefs.input_device.clone(),
             output_device: self.prefs.output_device.clone(),
-            muted: self.muted || self.deafened,
+            muted: self.mic_muted(),
             deafened: self.deafened,
-            threshold_db: self.prefs.threshold_db,
+            threshold_db: self.mic_threshold_db(),
             output_volume: self.prefs.output_volume,
             listen_only: false,
             want_video: false,

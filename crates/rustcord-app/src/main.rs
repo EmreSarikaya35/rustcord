@@ -6,6 +6,7 @@ mod cdn;
 mod config;
 mod icons;
 mod images;
+mod keybinds;
 mod log;
 mod notify;
 mod rich;

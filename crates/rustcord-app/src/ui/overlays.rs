@@ -12,7 +12,7 @@ use super::widgets::{
     Handle, act, avatar_with_status, backdrop, button, icon, picture, status_color, status_label,
     swallow_clicks,
 };
-use super::{Action, AppView, MenuItem, Overlay, Setting};
+use super::{Action, AppView, MenuItem, Overlay, Setting, SettingsTab};
 use crate::cdn;
 use crate::icons::Icon;
 use crate::theme;
@@ -587,9 +587,9 @@ impl AppView {
                 .on_click(act(handle, Action::SetStatus(target)))
         };
 
-        let voice_page = self.settings_voice;
-        let tab = |label: &'static str, voice: bool| {
-            let selected = voice_page == voice;
+        let page = self.settings_tab;
+        let tab = |label: &'static str, target: SettingsTab| {
+            let selected = page == target;
             div()
                 .id(label)
                 .h(px(30.0))
@@ -607,7 +607,7 @@ impl AppView {
                     tab.hover(|style| style.bg(theme::bg_hover()))
                 })
                 .child(label)
-                .on_click(act(handle, Action::SettingsPage { voice }))
+                .on_click(act(handle, Action::SettingsPage(target)))
         };
         let card = swallow_clicks(
             floating()
@@ -654,11 +654,14 @@ impl AppView {
                 .pt_3()
                 .flex()
                 .gap_2()
-                .child(tab("General", false))
-                .child(tab("Voice & Audio", true)),
+                .child(tab("General", SettingsTab::General))
+                .child(tab("Voice & Audio", SettingsTab::Voice))
+                .child(tab("Keybinds", SettingsTab::Keybinds)),
         );
-        let card = if voice_page {
+        let card = if page == SettingsTab::Voice {
             card.child(self.render_voice_settings(handle))
+        } else if page == SettingsTab::Keybinds {
+            card.child(self.render_keybind_settings(handle))
         } else {
             card.child(section("ACCOUNT"))
                 .child(

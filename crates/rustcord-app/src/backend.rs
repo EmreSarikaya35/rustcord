@@ -26,7 +26,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::capture::{self, Capture};
 use crate::config::{Endpoints, Settings};
 use crate::images;
-use crate::voice::{Coordinator, Effect, Target, VoicePrefs};
+use crate::voice::{Coordinator, Effect, MicGate, Target, VoicePrefs};
 
 /// Messages fetched when a channel is opened or scrolled back.
 pub const PAGE_SIZE: u8 = 50;
@@ -119,6 +119,8 @@ pub enum Command {
         muted: bool,
         deafened: bool,
     },
+    /// What held keys do to the microphone.
+    MicGate(MicGate),
     VoicePrefs(VoicePrefs),
     ListAudioDevices,
     /// Sent by the backend to itself when the wait after a removal is over.
@@ -559,11 +561,20 @@ pub fn start(
                     Some(Command::LeaveVoice) => voice.coordinator.leave(),
                     Some(Command::VoiceWaitOver) => voice.coordinator.on_wait_over(),
                     Some(Command::VoiceFlags { muted, deafened }) => {
+                        let effects = voice.coordinator.set_flags(muted, deafened);
                         if let Some(call) = &voice.call {
-                            call.set_muted(muted || deafened);
+                            call.set_muted(voice.coordinator.mic_muted());
                             call.set_deafened(deafened);
                         }
-                        voice.coordinator.set_flags(muted, deafened)
+                        effects
+                    }
+                    Some(Command::MicGate(gate)) => {
+                        voice.coordinator.set_gate(gate);
+                        if let Some(call) = &voice.call {
+                            call.set_muted(voice.coordinator.mic_muted());
+                            call.set_threshold_db(voice.coordinator.mic_threshold_db());
+                        }
+                        Vec::new()
                     }
                     Some(Command::VoicePrefs(prefs)) => {
                         if let Some(call) = &voice.call {
@@ -572,9 +583,11 @@ pub fn start(
                                 call.set_devices(prefs.input_device.clone(), prefs.output_device.clone());
                             }
                             call.set_output_volume(prefs.output_volume);
-                            call.set_threshold_db(prefs.threshold_db);
                         }
                         voice.coordinator.prefs = prefs;
+                        if let Some(call) = &voice.call {
+                            call.set_threshold_db(voice.coordinator.mic_threshold_db());
+                        }
                         Vec::new()
                     }
                     Some(command) => {
@@ -968,6 +981,7 @@ async fn run(command: Command, context: Arc<Context>) {
         | Command::LeaveVoice
         | Command::VoiceWaitOver
         | Command::VoiceFlags { .. }
+        | Command::MicGate(_)
         | Command::VoicePrefs(_)
         | Command::WantVideo(_)
         | Command::Camera(_)

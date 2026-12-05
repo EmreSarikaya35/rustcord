@@ -7,6 +7,8 @@ use rustcord_proto::gateway::conn::DEFAULT_GATEWAY_URL;
 use rustcord_proto::rest::DEFAULT_BASE_URL;
 use serde::{Deserialize, Serialize};
 
+use crate::keybinds::Keybinds;
+
 use crate::voice::VoicePrefs;
 
 const DEFAULT_CDN_URL: &str = "https://cdn.discordapp.com";
@@ -112,6 +114,9 @@ pub struct Settings {
     /// Whether the user left themselves muted or deafened.
     pub self_mute: bool,
     pub self_deaf: bool,
+    pub keybinds: Keybinds,
+    /// Whether shortcuts work while another window is in front.
+    pub global_keybinds: bool,
 }
 
 impl Default for Settings {
@@ -135,6 +140,8 @@ impl Default for Settings {
             output_volume: 1.0,
             self_mute: false,
             self_deaf: false,
+            keybinds: Keybinds::default(),
+            global_keybinds: true,
         }
     }
 }

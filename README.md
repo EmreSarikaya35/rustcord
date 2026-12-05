@@ -114,12 +114,20 @@ channels.
 | --- | --- |
 | `Ctrl`/`Cmd`+`K` | Quick switcher |
 | `Ctrl`/`Cmd`+`F` | Search |
-| `Ctrl`/`Cmd`+`Shift`+`M` | Mute or unmute the microphone |
-| `Ctrl`/`Cmd`+`Shift`+`D` | Deafen or undeafen |
+| `Ctrl`/`Cmd`+`Shift`+`M` | Mute or unmute the microphone (can be changed) |
+| `Ctrl`/`Cmd`+`Shift`+`D` | Deafen or undeafen (can be changed) |
 | `Enter` / `Shift`+`Enter` | Send / new line |
 | `Up` in an empty box | Edit your last message |
 | `Tab` or `Enter` | Accept a completion |
 | `Escape` | Close, cancel, or mark the channel read |
+
+Settings → Keybinds assigns your own keys to mute, deafen, push to talk,
+push to mute, camera, screen share, leaving a call and answering or ignoring
+one. Keys you choose there also work while another window is in front (on
+macOS, Windows and X11; not on Wayland), which takes them from other
+programs, so a key you type with needs Ctrl, Alt or Cmd with it. Assigning a
+push to talk key makes the microphone send only while it is held. Mouse
+buttons cannot be assigned.
 
 ## Voice
 

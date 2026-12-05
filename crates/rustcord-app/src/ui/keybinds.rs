@@ -1,0 +1,393 @@
+//! Shortcuts the user assigns: acting on them, recording new ones, and
+//! their page in the settings.
+
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Div, FontWeight, Keystroke, SharedString, div, px};
+
+use super::widgets::{Handle, act, button, icon};
+use super::{Action, AppView, Setting};
+use crate::backend::Command;
+use crate::icons::Icon;
+use crate::keybinds::{Chord, HotkeyEvent, KeyAction};
+use crate::theme;
+use crate::voice::MicGate;
+
+/// The keys of a key press, as shortcuts are kept.
+pub(super) fn chord_of(keystroke: &Keystroke) -> Chord {
+    Chord {
+        control: keystroke.modifiers.control,
+        alt: keystroke.modifiers.alt,
+        shift: keystroke.modifiers.shift,
+        platform: keystroke.modifiers.platform,
+        key: keystroke.key.to_lowercase(),
+    }
+}
+
+/// What the held keys do to the microphone.
+pub(super) fn gate(push_to_talk: bool, talk_held: bool, mute_held: bool) -> MicGate {
+    MicGate {
+        closed: mute_held || (push_to_talk && !talk_held),
+        open: push_to_talk && talk_held && !mute_held,
+    }
+}
+
+impl AppView {
+    /// The system saw a shortcut, whichever window was in front.
+    pub(super) fn on_hotkey(&mut self, event: HotkeyEvent, cx: &mut Context<Self>) {
+        let Some((action, chord)) = self.hotkeys.bind(event) else {
+            return;
+        };
+        if self.recording.is_some() {
+            // The keys of another shortcut are as good as any.
+            if event.pressed {
+                let chord = chord.clone();
+                self.record_keybind(chord);
+            }
+        } else {
+            self.key_action(action, event.pressed);
+        }
+        cx.notify();
+    }
+
+    /// Does what a shortcut stands for. `pressed` is false when a key that
+    /// acts while held is let go.
+    pub(super) fn key_action(&mut self, action: KeyAction, pressed: bool) {
+        if !self.logged_in() {
+            return;
+        }
+        match action {
+            KeyAction::PushToTalk => {
+                self.talk_held = pressed;
+                self.sync_gate();
+            }
+            KeyAction::PushToMute => {
+                self.mute_held = pressed;
+                self.sync_gate();
+            }
+            _ if !pressed => {}
+            KeyAction::ToggleMute => self.toggle_mute(),
+            KeyAction::ToggleDeafen => self.toggle_deafen(),
+            KeyAction::ToggleCamera => {
+                if self.voice.is_some() {
+                    self.toggle_camera();
+                }
+            }
+            KeyAction::ToggleScreenShare => {
+                if self.voice.is_some() {
+                    self.toggle_screen_share();
+                }
+            }
+            KeyAction::Disconnect => {
+                if self.voice.is_some() {
+                    self.command(Command::LeaveVoice);
+                }
+            }
+            KeyAction::AnswerCall => {
+                if let Some(channel) = self.ringing_call() {
+                    self.dismissed_calls.insert(channel);
+                    self.call(channel);
+                }
+            }
+            KeyAction::DeclineCall => {
+                if let Some(channel) = self.ringing_call() {
+                    self.dismissed_calls.insert(channel);
+                }
+            }
+        }
+    }
+
+    /// A key came up in the window. Only matters for held shortcuts the
+    /// system does not watch.
+    pub(super) fn on_key_released(&mut self, key: &str) {
+        let key = key.to_lowercase();
+        for action in KeyAction::ALL.into_iter().filter(|action| action.held()) {
+            let ours = self
+                .settings
+                .keybinds
+                .get(action)
+                .is_some_and(|chord| chord.key == key && !self.hotkeys.watches(chord));
+            if ours {
+                self.key_action(action, false);
+            }
+        }
+    }
+
+    /// Tells the backend what the held keys mean for the microphone, when
+    /// that changed.
+    pub(super) fn sync_gate(&mut self) {
+        let gate = gate(
+            self.settings.keybinds.push_to_talk(),
+            self.talk_held,
+            self.mute_held,
+        );
+        if gate != self.gate {
+            self.gate = gate;
+            self.command(Command::MicGate(gate));
+        }
+    }
+
+    /// Has the system watch for the shortcuts as they are now.
+    pub(super) fn apply_keybinds(&mut self) {
+        self.refused_keybinds = if self.settings.global_keybinds {
+            self.hotkeys.set(&self.settings.keybinds.chosen())
+        } else {
+            self.hotkeys.clear();
+            Vec::new()
+        };
+        // A key that was held may no longer be a shortcut.
+        self.talk_held = false;
+        self.mute_held = false;
+        self.sync_gate();
+    }
+
+    pub(super) fn save_keybinds(&mut self) {
+        self.settings.save();
+        self.apply_keybinds();
+    }
+
+    /// The key press that follows "record": becomes the shortcut, unless
+    /// it is Escape or cannot be one.
+    pub(super) fn record_keybind(&mut self, chord: Chord) {
+        let Some(action) = self.recording else {
+            return;
+        };
+        let bare = !(chord.control || chord.alt || chord.shift || chord.platform);
+        if chord.key == "escape" && bare {
+            self.recording = None;
+            self.keybind_note = None;
+            return;
+        }
+        match chord.check() {
+            Ok(()) => {
+                self.recording = None;
+                self.keybind_note = None;
+                self.settings.keybinds.set(action, chord);
+                self.save_keybinds();
+            }
+            Err(refusal) => self.keybind_note = Some(refusal.message().into()),
+        }
+    }
+
+    /// The call that is ringing for the user, if any.
+    fn ringing_call(&self) -> Option<rustcord_proto::Id> {
+        let me = self.store.me()?.id;
+        self.store
+            .calls()
+            .filter(|call| {
+                call.ringing.contains(&me) && !self.dismissed_calls.contains(&call.channel_id)
+            })
+            .map(|call| call.channel_id)
+            .find(|channel| {
+                self.voice
+                    .as_ref()
+                    .is_none_or(|voice| voice.target.channel != *channel)
+            })
+    }
+
+    /// The shortcuts page of the settings.
+    pub(super) fn render_keybind_settings(&self, handle: &Handle) -> Div {
+        let global = self.settings.global_keybinds;
+        let row = |action: KeyAction| {
+            let chord = self.settings.keybinds.get(action);
+            let recording = self.recording == Some(action);
+            let refused = self.refused_keybinds.contains(&action);
+            let label: SharedString = if recording {
+                "Press keys…".into()
+            } else {
+                chord.map_or_else(|| "Not set".into(), |chord| chord.label().into())
+            };
+            let hint: SharedString = if refused {
+                "Another program has these keys, so they only work in this window.".into()
+            } else if global && self.settings.keybinds.is_default(action) {
+                format!("{}. These keys only work in this window.", action.hint()).into()
+            } else {
+                action.hint().into()
+            };
+            div()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_color(theme::text_bright()).child(action.label()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if refused {
+                                    theme::danger()
+                                } else {
+                                    theme::text_muted()
+                                })
+                                .child(hint),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("record-keybind", action as usize))
+                        .w(px(190.0))
+                        .h(px(34.0))
+                        .px_3()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .cursor_pointer()
+                        .text_sm()
+                        .bg(theme::bg_darkest())
+                        .when(recording, |chip| {
+                            chip.border_color(theme::danger())
+                                .text_color(theme::text_bright())
+                        })
+                        .when(!recording, |chip| {
+                            chip.border_color(theme::bg_darkest())
+                                .hover(|style| style.border_color(theme::text_muted()))
+                        })
+                        .when(!recording && chord.is_some(), |chip| {
+                            chip.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_bright())
+                        })
+                        .when(!recording && chord.is_none(), |chip| {
+                            chip.text_color(theme::text_muted())
+                        })
+                        .child(label)
+                        .on_click(act(handle, Action::RecordKeybind(action))),
+                )
+                .child(
+                    div()
+                        .id(("clear-keybind", action as usize))
+                        .size(px(28.0))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .when(chord.is_some(), |clear| {
+                            clear
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme::bg_selected()))
+                                .child(icon(Icon::Close, 16.0, theme::text_muted()))
+                                .on_click(act(handle, Action::ClearKeybind(action)))
+                        }),
+                )
+        };
+
+        let note: SharedString = if let Some(note) = &self.keybind_note {
+            note.clone()
+        } else if self.recording.is_some() {
+            "Press the keys for this shortcut, or Escape to keep the old one.".into()
+        } else if global && !self.hotkeys.available() {
+            "This system does not let programs watch for shortcuts, so they only work \
+             while this window is in front."
+                .into()
+        } else {
+            "Click a box and press the keys you want. Mouse buttons can't be used.".into()
+        };
+        let mut page = div()
+            .id("keybinds")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .pt_4()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(if self.keybind_note.is_some() {
+                        theme::danger()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .child(note),
+            );
+        for action in KeyAction::ALL {
+            page = page.child(row(action));
+        }
+        let page = page
+            .child(
+                div()
+                    .id("global-keybinds")
+                    .mt_2()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_color(theme::text_bright())
+                                    .child("Work in the background"),
+                            )
+                            .child(div().text_xs().text_color(theme::text_muted()).child(
+                                "Shortcuts act while another window is in front. Their keys \
+                             are then taken from other programs.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .h(px(24.0))
+                            .p(px(3.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .when(global, |track| track.bg(theme::online()).justify_end())
+                            .when(!global, |track| track.bg(theme::offline()))
+                            .child(div().size(px(18.0)).rounded_full().bg(theme::text_bright())),
+                    )
+                    .on_click(act(handle, Action::ToggleSetting(Setting::GlobalKeybinds))),
+            )
+            .child(
+                div().pt_3().flex().child(
+                    button("reset-keybinds", "Reset to Defaults", theme::bg_selected())
+                        .on_click(act(handle, Action::ResetKeybinds)),
+                ),
+            );
+        div().flex().flex_col().min_h_0().child(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_keys_open_and_close_the_microphone() {
+        // No push to talk: the voice threshold decides, as before.
+        assert_eq!(gate(false, false, false), MicGate::default());
+        // Push to talk: silent until the key is down, then everything goes.
+        assert_eq!(
+            gate(true, false, false),
+            MicGate {
+                closed: true,
+                open: false
+            }
+        );
+        assert_eq!(
+            gate(true, true, false),
+            MicGate {
+                closed: false,
+                open: true
+            }
+        );
+        // Push to mute wins over everything.
+        for talk in [false, true] {
+            for held in [false, true] {
+                assert!(gate(talk, held, true).closed);
+                assert!(!gate(talk, held, true).open);
+            }
+        }
+    }
+}
