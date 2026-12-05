@@ -131,6 +131,11 @@ pub(crate) enum Overlay {
     },
     /// An invite link that was just made.
     Invite(SharedString),
+    /// The roles of a server, with one of them being changed.
+    Roles {
+        guild: Id,
+        role: Option<Id>,
+    },
     Confirm {
         text: SharedString,
         confirm_label: SharedString,
@@ -498,6 +503,7 @@ pub struct AppView {
     prompt_input: Entity<InputState>,
     topic_input: Entity<InputState>,
     manage_form: manage::ManageForm,
+    role_form: manage::RoleForm,
     profile_name: Entity<InputState>,
     profile_pronouns: Entity<InputState>,
     profile_bio: Entity<InputState>,
@@ -705,6 +711,7 @@ impl AppView {
             prompt_input,
             topic_input,
             manage_form: manage::ManageForm::default(),
+            role_form: manage::RoleForm::default(),
             profile_name,
             profile_pronouns,
             profile_bio,
@@ -2488,6 +2495,10 @@ impl AppView {
                 Action::Manage(ManageAction::SaveNewChannel { guild, parent })
             }
             Overlay::EditGuild(guild) => Action::Manage(ManageAction::SaveGuild(guild)),
+            Overlay::Roles {
+                guild,
+                role: Some(role),
+            } => Action::Manage(ManageAction::SaveRole { guild, role }),
             Overlay::Member { guild, user } => {
                 Action::Manage(ManageAction::SaveMemberNick { guild, user })
             }

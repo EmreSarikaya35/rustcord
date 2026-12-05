@@ -198,6 +198,10 @@ impl AppView {
                 let (guild, user) = (*guild, *user);
                 self.render_member_dialog(&handle, guild, user)
             }
+            Overlay::Roles { guild, role } => {
+                let (guild, role) = (*guild, *role);
+                self.render_roles(&handle, guild, role)
+            }
             Overlay::Invite(link) => {
                 let link = link.clone();
                 self.render_invite(&handle, link)

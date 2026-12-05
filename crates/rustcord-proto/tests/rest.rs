@@ -476,7 +476,33 @@ async fn server_management_requests() {
     .mount(&server)
     .await;
 
+    expect(
+        "POST",
+        "/guilds/5/roles",
+        Some(json!({"name": "new role"})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect(
+        "PATCH",
+        "/guilds/5/roles/9",
+        Some(json!({"color": 255})),
+        json!({}),
+    )
+    .mount(&server)
+    .await;
+    expect("DELETE", "/guilds/5/roles/9", None, json!({}))
+        .mount(&server)
+        .await;
+
     let (guild, user, role) = (Id(5), Id(7), Id(9));
+    client.create_role(guild).await.unwrap();
+    client
+        .edit_role(guild, role, &json!({"color": 255}))
+        .await
+        .unwrap();
+    client.delete_role(guild, role).await.unwrap();
     client
         .edit_channel(Id(20), &json!({"name": "help", "rate_limit_per_user": 10}))
         .await

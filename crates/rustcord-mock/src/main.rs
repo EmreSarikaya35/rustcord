@@ -108,6 +108,11 @@ async fn main() {
             put(add_role).delete(remove_role),
         )
         .route("/guilds/{guild}/bans/{user}", put(remove_member))
+        .route("/guilds/{guild}/roles", post(create_role))
+        .route(
+            "/guilds/{guild}/roles/{role}",
+            patch(edit_role).delete(delete_role),
+        )
         .route("/guilds/{guild}", patch(edit_guild))
         .route("/guilds/{guild}/channels", post(create_channel))
         .route(
@@ -610,6 +615,49 @@ async fn remove_member(
     );
     let list = app.world().member_list("100");
     app.emit("GUILD_MEMBER_LIST_UPDATE", list);
+    StatusCode::NO_CONTENT
+}
+
+async fn create_role(
+    State(app): State<App>,
+    Path(guild): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let role = app.world().create_role(&body);
+    app.emit(
+        "GUILD_ROLE_CREATE",
+        json!({"guild_id": guild, "role": role}),
+    );
+    Json(role).into_response()
+}
+
+async fn edit_role(
+    State(app): State<App>,
+    Path((guild, role)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let edited = app.world().edit_role(&role, &body);
+    match edited {
+        Some(role) => {
+            app.emit(
+                "GUILD_ROLE_UPDATE",
+                json!({"guild_id": guild, "role": role}),
+            );
+            Json(role).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn delete_role(
+    State(app): State<App>,
+    Path((guild, role)): Path<(String, String)>,
+) -> StatusCode {
+    app.world().delete_role(&role);
+    app.emit(
+        "GUILD_ROLE_DELETE",
+        json!({"guild_id": guild, "role_id": role}),
+    );
     StatusCode::NO_CONTENT
 }
 

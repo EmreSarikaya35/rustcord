@@ -590,6 +590,35 @@ impl Client {
             .map(drop)
     }
 
+    /// Creates a role with Discord's defaults ("new role", no color).
+    pub async fn create_role(&self, guild: Id) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/roles");
+        let body = json!({"name": "new role"});
+        self.call(Method::POST, "POST /guilds/:id/roles", &path, Some(&body))
+            .await
+            .map(drop)
+    }
+
+    /// Changes a role: name, color, permissions and the like.
+    pub async fn edit_role(&self, guild: Id, role: Id, body: &Value) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/roles/{role}");
+        self.call(
+            Method::PATCH,
+            "PATCH /guilds/:id/roles/:id",
+            &path,
+            Some(body),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn delete_role(&self, guild: Id, role: Id) -> Result<(), RestError> {
+        let path = format!("/guilds/{guild}/roles/{role}");
+        self.call(Method::DELETE, "DELETE /guilds/:id/roles/:id", &path, None)
+            .await
+            .map(drop)
+    }
+
     /// Removes a member from a server; they can come back with an invite.
     pub async fn kick(&self, guild: Id, user: Id) -> Result<(), RestError> {
         let path = format!("/guilds/{guild}/members/{user}");

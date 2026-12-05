@@ -145,4 +145,7 @@ pub struct Role {
     /// given to people.
     #[serde(default)]
     pub managed: bool,
+    /// Whether anyone may mention the role.
+    #[serde(default)]
+    pub mentionable: bool,
 }

@@ -167,6 +167,7 @@ fn permissions_follow_discord_overwrite_order() {
         hoist: false,
         icon: None,
         managed: false,
+        mentionable: false,
     };
     let ow = |id: u64, kind, allow: u64, deny: u64| Overwrite {
         id: Id(id),

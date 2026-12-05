@@ -361,6 +361,23 @@ impl Store {
         roles
     }
 
+    /// The roles of a server, highest first, each with whether the user may
+    /// change it: `@everyone` and whatever is below their own highest role.
+    pub fn roles_for_editing(&self, guild_id: Id) -> Vec<(&Role, bool)> {
+        let (Some(me), Some(guild)) = (self.me.as_ref(), self.guild(guild_id)) else {
+            return Vec::new();
+        };
+        let owner = guild.owner_id == Some(me.id);
+        let top = self.top_role(guild, me.id);
+        let mut roles: Vec<(&Role, bool)> = guild
+            .roles
+            .iter()
+            .map(|role| (role, owner || role.id == guild_id || role.position < top))
+            .collect();
+        roles.sort_by_key(|(role, _)| (std::cmp::Reverse(role.position), role.id));
+        roles
+    }
+
     pub fn can_view(&self, channel: Id) -> bool {
         self.permissions(channel)
             .contains(Permissions::VIEW_CHANNEL)

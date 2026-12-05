@@ -110,7 +110,8 @@ libclang for camera and screen capture (not needed with
 - Managing a server, for those with the permission (right-click a channel,
   a category, the server or a member): creating, editing and deleting
   channels and categories (name, topic, slow mode, age restriction, user
-  limit), invite links, renaming the server, giving and taking roles,
+  limit), invite links, renaming the server, creating, editing and
+  deleting roles (name, color, permissions), giving and taking roles,
   nicknames of others, timeouts, kicking and banning
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
@@ -119,7 +120,7 @@ libclang for camera and screen capture (not needed with
 Not there yet: sound of a shared screen when sharing your own, choosing a
 single window or a second monitor to share, animated pictures (the first
 frame is shown), forum channels, slash commands, creating servers,
-editing roles and channel permissions.
+channel permissions.
 
 ## Shortcuts
 

@@ -179,11 +179,20 @@ pub(super) fn stepper(
 /// A small window over the dimmed app, with a title and what it is about.
 /// Returns the dimmed layer; children go into the window on it.
 pub(super) fn dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog {
+    sized_dialog(handle, title, subject, 460.0)
+}
+
+/// A dialog with room for a list next to what is chosen in it.
+pub(super) fn wide_dialog(handle: &Handle, title: &'static str, subject: SharedString) -> Dialog {
+    sized_dialog(handle, title, subject, 760.0)
+}
+
+fn sized_dialog(handle: &Handle, title: &'static str, subject: SharedString, width: f32) -> Dialog {
     Dialog {
         layer: backdrop(handle, 0.7).flex().items_center().justify_center(),
         card: swallow_clicks(
             floating()
-                .w(px(460.0))
+                .w(px(width))
                 .p_5()
                 .flex()
                 .flex_col()

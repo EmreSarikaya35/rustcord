@@ -9,7 +9,7 @@ use rustcord_proto::Id;
 use rustcord_proto::model::{Channel, ChannelKind, Permissions};
 use serde_json::json;
 
-use super::settings::{choice, dialog, section, setting_row, switch};
+use super::settings::{choice, dialog, section, setting_row, switch, wide_dialog};
 use super::widgets::{Handle, act, button};
 use super::{Action, AppView, MenuItem, Overlay};
 use crate::backend::{Command, Manage};
@@ -21,6 +21,80 @@ const SLOWMODES: [u32; 13] = [0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 36
 const TIMEOUTS: [u32; 6] = [60, 300, 600, 3600, 86_400, 604_800];
 /// How many people a voice channel can be limited to, as Discord offers.
 const USER_LIMITS: [u32; 7] = [0, 2, 5, 10, 25, 50, 99];
+
+/// The role colors Discord offers; 0 is "no color".
+const ROLE_COLORS: [u32; 19] = [
+    0, 0x1abc9c, 0x2ecc71, 0x3498db, 0x9b59b6, 0xe91e63, 0xf1c40f, 0xe67e22, 0xe74c3c, 0x95a5a6,
+    0x11806a, 0x1f8b4c, 0x206694, 0x71368a, 0xad1457, 0xc27c0e, 0xa84300, 0x992d22, 0x607d8b,
+];
+
+/// The permissions a role can carry, as Discord groups and names them.
+const ROLE_PERMISSIONS: [(&str, &[(&str, u8)]); 5] = [
+    (
+        "GENERAL",
+        &[
+            ("View channels", 10),
+            ("Manage channels", 4),
+            ("Manage roles", 28),
+            ("Manage expressions", 30),
+            ("View audit log", 7),
+            ("Manage webhooks", 29),
+            ("Manage server", 5),
+        ],
+    ),
+    (
+        "MEMBERSHIP",
+        &[
+            ("Create invite", 0),
+            ("Change nickname", 26),
+            ("Manage nicknames", 27),
+            ("Kick members", 1),
+            ("Ban members", 2),
+            ("Timeout members", 40),
+        ],
+    ),
+    (
+        "TEXT",
+        &[
+            ("Send messages", 11),
+            ("Send messages in threads", 38),
+            ("Create public threads", 35),
+            ("Create private threads", 36),
+            ("Embed links", 14),
+            ("Attach files", 15),
+            ("Add reactions", 6),
+            ("Use external emoji", 18),
+            ("Mention @everyone", 17),
+            ("Manage messages", 13),
+            ("Manage threads", 34),
+            ("Read message history", 16),
+            ("Use application commands", 31),
+        ],
+    ),
+    (
+        "VOICE",
+        &[
+            ("Connect", 20),
+            ("Speak", 21),
+            ("Video", 9),
+            ("Use voice activity", 25),
+            ("Priority speaker", 8),
+            ("Mute members", 22),
+            ("Deafen members", 23),
+            ("Move members", 24),
+        ],
+    ),
+    ("ADVANCED", &[("Administrator", 3)]),
+];
+
+/// What the role editor is set to besides the name.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RoleForm {
+    color: u32,
+    hoist: bool,
+    mentionable: bool,
+    permissions: u64,
+}
 
 /// What a channel dialog is set to besides its text boxes.
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +148,24 @@ pub(crate) enum ManageAction {
         guild: Id,
         user: Id,
         seconds: Option<u32>,
+    },
+    /// Opens the roles of a server, on one of them if given.
+    Roles {
+        guild: Id,
+        role: Option<Id>,
+    },
+    RoleColor(u32),
+    RoleHoist,
+    RoleMentionable,
+    /// Flips one permission bit of the role being edited.
+    RolePermission(u8),
+    SaveRole {
+        guild: Id,
+        role: Id,
+    },
+    AskDeleteRole {
+        guild: Id,
+        role: Id,
     },
     AskKick {
         guild: Id,
@@ -304,6 +396,70 @@ impl AppView {
                 self.command(Command::Manage(Manage::Timeout { guild, user, until }));
                 false
             }
+            ManageAction::Roles { guild, role } => {
+                let found = role.and_then(|role| self.store.role(guild, role));
+                if let Some(found) = found {
+                    self.role_form = RoleForm {
+                        color: found.color,
+                        hoist: found.hoist,
+                        mentionable: found.mentionable,
+                        permissions: found.permissions.0,
+                    };
+                    let name = found.name.clone();
+                    Self::fill(&self.prompt_input, "Role name", name, false, window, cx);
+                }
+                self.overlay = Some(Overlay::Roles {
+                    guild,
+                    role: role.filter(|_| found.is_some()),
+                });
+                false
+            }
+            ManageAction::RoleColor(color) => {
+                self.role_form.color = color;
+                false
+            }
+            ManageAction::RoleHoist => {
+                self.role_form.hoist = !self.role_form.hoist;
+                false
+            }
+            ManageAction::RoleMentionable => {
+                self.role_form.mentionable = !self.role_form.mentionable;
+                false
+            }
+            ManageAction::RolePermission(bit) => {
+                self.role_form.permissions ^= 1 << bit;
+                false
+            }
+            ManageAction::SaveRole { guild, role } => {
+                let form = self.role_form;
+                let mut body = json!({"permissions": form.permissions.to_string()});
+                // `@everyone` has only its permissions to change.
+                if role != guild {
+                    let name = self.prompt_input.read(cx).value().trim().to_owned();
+                    if name.is_empty() {
+                        return false;
+                    }
+                    body["name"] = json!(name);
+                    body["color"] = json!(form.color);
+                    body["hoist"] = json!(form.hoist);
+                    body["mentionable"] = json!(form.mentionable);
+                }
+                self.command(Command::Manage(Manage::EditRole { guild, role, body }));
+                false
+            }
+            ManageAction::AskDeleteRole { guild, role } => {
+                let name = self
+                    .store
+                    .role(guild, role)
+                    .map(|role| role.name.clone())
+                    .unwrap_or_default();
+                self.overlay = Some(confirm(
+                    format!("Delete the role {name}? Everyone who has it loses it."),
+                    "Delete",
+                    Manage::DeleteRole { guild, role },
+                ));
+                false
+            }
             ManageAction::AskKick { guild, user } => {
                 let name = self.member_name(guild, user);
                 self.overlay = Some(confirm(
@@ -324,7 +480,7 @@ impl AppView {
             }
             ManageAction::Do(manage) => {
                 // Roles are flipped in a dialog that stays open to show them.
-                let closes = !matches!(manage, Manage::Role { .. });
+                let closes = !matches!(manage, Manage::Role { .. } | Manage::CreateRole(_));
                 self.command(Command::Manage(manage));
                 closes
             }
@@ -416,6 +572,9 @@ impl AppView {
                     parent: None,
                 },
             ));
+        }
+        if self.store.may(guild, None, Permissions::MANAGE_ROLES) {
+            items.push(item("Roles", ManageAction::Roles { guild, role: None }));
         }
         if self.store.may(guild, None, Permissions::MANAGE_GUILD) {
             items.push(item("Rename server", ManageAction::EditGuild(guild)));
@@ -675,6 +834,216 @@ impl AppView {
                 ),
         )
         .into()
+    }
+
+    /// The roles of a server on the left, the chosen one's settings on the
+    /// right.
+    pub(super) fn render_roles(&self, handle: &Handle, guild: Id, chosen: Option<Id>) -> Div {
+        let manage = |action: ManageAction| Action::Manage(action);
+        let roles = self.store.roles_for_editing(guild);
+        let color_of = |color: u32| -> gpui_kit::Hsla {
+            if color == 0 {
+                theme::text_muted().into()
+            } else {
+                gpui_kit::rgb(color).into()
+            }
+        };
+
+        let mut list = div()
+            .id("role-list")
+            .w(px(200.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .overflow_y_scroll();
+        for (role, editable) in &roles {
+            let id = role.id;
+            list = list.child(
+                div()
+                    .id(("role", id.0))
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .text_sm()
+                    .when(chosen == Some(id), |row| {
+                        row.bg(theme::bg_selected())
+                            .text_color(theme::text_bright())
+                    })
+                    .when(*editable, |row| {
+                        row.cursor_pointer()
+                            .hover(|style| style.bg(theme::bg_hover()))
+                            .on_click(act(
+                                handle,
+                                manage(ManageAction::Roles {
+                                    guild,
+                                    role: Some(id),
+                                }),
+                            ))
+                    })
+                    .when(!*editable, |row| row.opacity(0.45))
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(color_of(role.color)),
+                    )
+                    .child(div().truncate().child(role.name.clone())),
+            );
+        }
+
+        let editing = chosen.and_then(|id| roles.iter().find(|(role, _)| role.id == id));
+        let pane = match editing {
+            None => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child("Choose a role to change it. Faded roles are not below yours.")
+                .into_any_element(),
+            Some((role, _)) => {
+                let form = self.role_form;
+                let everyone = role.id == guild;
+                let mut pane = div()
+                    .id("role-pane")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll();
+                if !everyone {
+                    let mut colors = div().flex().flex_wrap().gap(px(6.0));
+                    for color in ROLE_COLORS {
+                        colors = colors.child(
+                            div()
+                                .id(("role-color", color as usize))
+                                .size(px(24.0))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(color_of(color))
+                                .border_2()
+                                .border_color(if form.color == color {
+                                    theme::text_bright()
+                                } else {
+                                    theme::bg_chat()
+                                })
+                                .on_click(act(handle, manage(ManageAction::RoleColor(color)))),
+                        );
+                    }
+                    let flag = |id: &'static str, label, hint, on, action| {
+                        setting_row(label, hint, switch(on))
+                            .id(id)
+                            .cursor_pointer()
+                            .on_click(act(handle, manage(action)))
+                    };
+                    pane = pane
+                        .child(section("NAME").pt_0())
+                        .child(Input::new(&self.prompt_input))
+                        .child(Self::label("COLOR"))
+                        .child(colors)
+                        .child(div().pt_2().child(flag(
+                            "role-hoist",
+                            "Show members separately",
+                            "Lists the members with this role under their own heading.",
+                            form.hoist,
+                            ManageAction::RoleHoist,
+                        )))
+                        .child(flag(
+                            "role-mention",
+                            "Allow anyone to mention this role",
+                            "Otherwise only people who may mention everyone can.",
+                            form.mentionable,
+                            ManageAction::RoleMentionable,
+                        ));
+                }
+                for (index, (heading, permissions)) in ROLE_PERMISSIONS.into_iter().enumerate() {
+                    let mut chips = div().flex().flex_wrap().gap_2();
+                    for (name, bit) in permissions {
+                        chips = chips.child(choice(
+                            handle,
+                            *name,
+                            form.permissions & (1 << bit) != 0,
+                            manage(ManageAction::RolePermission(*bit)),
+                        ));
+                    }
+                    let heading = section(heading);
+                    pane = pane
+                        .child(if index == 0 && everyone {
+                            heading.pt_0()
+                        } else {
+                            heading.pt_4()
+                        })
+                        .child(chips);
+                }
+                pane.into_any_element()
+            }
+        };
+
+        let name = self
+            .store
+            .guild(guild)
+            .map(|guild| guild.name.clone())
+            .unwrap_or_default();
+        let close = {
+            let handle = handle.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                let _ = handle.update(cx, |this, cx| this.close_overlay(cx));
+            }
+        };
+        wide_dialog(handle, "Roles", name.into())
+            .child(
+                div()
+                    .pt_4()
+                    .flex()
+                    .gap_4()
+                    .h(px(440.0))
+                    .child(list)
+                    .child(pane),
+            )
+            .child(
+                div()
+                    .pt_4()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        button("role-new", "New role", theme::bg_selected()).on_click(act(
+                            handle,
+                            manage(ManageAction::Do(Manage::CreateRole(guild))),
+                        )),
+                    )
+                    .child({
+                        let mut right = div().flex().gap_2();
+                        if let Some(role) = chosen.filter(|_| editing.is_some()) {
+                            // Bots keep their own roles; `@everyone` cannot go.
+                            let managed = editing.is_some_and(|(role, _)| role.managed);
+                            if role != guild && !managed {
+                                right = right.child(
+                                    button("role-delete", "Delete role", theme::danger()).on_click(
+                                        act(
+                                            handle,
+                                            manage(ManageAction::AskDeleteRole { guild, role }),
+                                        ),
+                                    ),
+                                );
+                            }
+                            right =
+                                right.child(button("role-save", "Save", theme::accent()).on_click(
+                                    act(handle, manage(ManageAction::SaveRole { guild, role })),
+                                ));
+                        }
+                        right.child(
+                            button("role-done", "Done", theme::bg_selected()).on_click(close),
+                        )
+                    }),
+            )
+            .into()
     }
 
     pub(super) fn render_member_dialog(&self, handle: &Handle, guild: Id, user: Id) -> Div {

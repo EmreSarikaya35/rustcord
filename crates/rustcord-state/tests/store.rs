@@ -855,6 +855,13 @@ fn managing_needs_known_permissions_and_a_higher_role() {
         .map(|r| r.id.0)
         .collect();
     assert_eq!(roles, [8]);
+    // One's own highest role is shown but not changed; `@everyone` is.
+    let editing: Vec<(u64, bool)> = store
+        .roles_for_editing(Id(100))
+        .iter()
+        .map(|(role, editable)| (role.id.0, *editable))
+        .collect();
+    assert_eq!(editing, [(7, false), (8, true), (100, true)]);
     assert_eq!(
         store
             .member(Id(100), Id(2))

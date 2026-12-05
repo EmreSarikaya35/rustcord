@@ -58,6 +58,8 @@ pub struct World {
     member_edits: HashMap<String, Value>,
     removed: HashSet<String>,
     guild_name: String,
+    /// The roles of the first server.
+    roles: Vec<Value>,
 }
 
 fn user(id: &str) -> Value {
@@ -150,6 +152,17 @@ impl World {
             member_edits: HashMap::new(),
             removed: HashSet::new(),
             guild_name: "Rustaceans".to_owned(),
+            roles: match json!([
+                {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
+                // Moderators may manage channels, the server, roles, nicknames and members.
+                {"id": "7", "name": "Moderators", "permissions": "1099914289207", "position": 3, "color": 0x00e6_7e22, "hoist": true},
+                {"id": "8", "name": "Contributors", "permissions": "0", "position": 2, "color": 0x003b_a55d, "hoist": true},
+                {"id": "13", "name": "Helpers", "permissions": "0", "position": 1, "color": 0x0034_98db, "hoist": false},
+                {"id": "14", "name": "Build bot", "permissions": "0", "position": 1, "color": 0, "hoist": false, "managed": true}
+            ]) {
+                Value::Array(roles) => roles,
+                _ => Vec::new(),
+            },
         };
         world.settings.insert(
             "200".into(),
@@ -327,6 +340,28 @@ impl World {
         self.removed.insert(id.to_owned());
     }
 
+    pub fn create_role(&mut self, body: &Value) -> Value {
+        let mut role = json!({"id": (300 + self.roles.len()).to_string(), "name": "new role", "permissions": "0",
+            "position": 1, "color": 0, "hoist": false, "mentionable": false});
+        for (key, value) in body.as_object().into_iter().flatten() {
+            role[key] = value.clone();
+        }
+        self.roles.push(role.clone());
+        role
+    }
+
+    pub fn edit_role(&mut self, id: &str, patch: &Value) -> Option<Value> {
+        let role = self.roles.iter_mut().find(|role| role["id"] == id)?;
+        for (key, value) in patch.as_object().into_iter().flatten() {
+            role[key] = value.clone();
+        }
+        Some(role.clone())
+    }
+
+    pub fn delete_role(&mut self, id: &str) {
+        self.roles.retain(|role| role["id"] != id);
+    }
+
     pub fn rename_guild(&mut self, name: &str) -> Value {
         self.guild_name = name.to_owned();
         json!({"id": "100", "name": name, "icon": "rusticon", "owner_id": "2"})
@@ -440,14 +475,7 @@ impl World {
                 {
                     "id": "100", "member_count": 12, "large": false, "data_mode": "full", "joined_at": "2024-01-01T00:00:00+00:00",
                     "properties": {"id": "100", "name": self.guild_name, "icon": "rusticon", "owner_id": "2"},
-                    "roles": [
-                        {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
-                        // Moderators may manage channels, the server, roles, nicknames and members.
-                        {"id": "7", "name": "Moderators", "permissions": "1099914289207", "position": 3, "color": 0x00e6_7e22, "hoist": true},
-                        {"id": "8", "name": "Contributors", "permissions": "0", "position": 2, "color": 0x003b_a55d, "hoist": true},
-                        {"id": "13", "name": "Helpers", "permissions": "0", "position": 1, "color": 0x0034_98db, "hoist": false},
-                        {"id": "14", "name": "Build bot", "permissions": "0", "position": 1, "color": 0, "hoist": false, "managed": true}
-                    ],
+                    "roles": self.roles,
                     "emojis": [{"id": "7001", "name": "ferris", "animated": false}, {"id": "7002", "name": "partyferris", "animated": true}],
                     "channels": self.channels_100(),
                     "threads": [{"id": "130", "type": 11, "name": "Async traits megathread", "parent_id": "101",

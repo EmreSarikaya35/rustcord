@@ -229,6 +229,16 @@ pub enum Manage {
         body: serde_json::Value,
     },
     DeleteChannel(Id),
+    CreateRole(Id),
+    EditRole {
+        guild: Id,
+        role: Id,
+        body: serde_json::Value,
+    },
+    DeleteRole {
+        guild: Id,
+        role: Id,
+    },
     /// Asks for an invite link to a channel.
     Invite(Id),
     EditGuild {
@@ -1058,6 +1068,11 @@ async fn run(command: Command, context: Arc<Context>) {
                     failed(rest.create_channel(guild, &body).await)
                 }
                 Manage::DeleteChannel(channel) => failed(rest.delete_channel(channel).await),
+                Manage::CreateRole(guild) => failed(rest.create_role(guild).await),
+                Manage::EditRole { guild, role, body } => {
+                    failed(rest.edit_role(guild, role, &body).await)
+                }
+                Manage::DeleteRole { guild, role } => failed(rest.delete_role(guild, role).await),
                 Manage::Invite(channel) => Some(match rest.create_invite(channel, 604_800).await {
                     Ok(code) => BackendEvent::Invite(code),
                     Err(error) => BackendEvent::ActionFailed(describe(error)),
