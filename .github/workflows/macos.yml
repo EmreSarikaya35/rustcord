@@ -1,0 +1,44 @@
+name: macOS app
+
+# Builds rustcord.app for Apple silicon and publishes it as the "latest"
+# release, so nobody has to build it on their own machine.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-app
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p rustcord-app
+      - name: Bundle, sign ad hoc and zip
+        run: scripts/bundle-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustcord-macos-arm64
+          path: dist/rustcord-macos-arm64.zip
+      - name: Publish as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/rustcord-macos-arm64.zip \
+            --target "$GITHUB_SHA" \
+            --title "rustcord (latest build)" \
+            --notes "Built from ${GITHUB_SHA} for Apple silicon Macs. Not notarized: on the first launch, right-click rustcord.app and choose Open, or run \`xattr -dr com.apple.quarantine rustcord.app\`."
