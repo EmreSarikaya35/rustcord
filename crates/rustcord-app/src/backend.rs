@@ -126,6 +126,8 @@ pub enum Command {
         user: Id,
         friend: bool,
     },
+    /// Sends a friend request to a username.
+    AddFriend(String),
     FetchImage {
         url: String,
         max_width: u32,
@@ -298,6 +300,8 @@ pub enum Manage {
 pub enum BackendEvent {
     /// The code of an invite that was asked for.
     Invite(String),
+    /// A friend request to this username went out.
+    FriendRequested(String),
     Bans {
         guild: Id,
         bans: Result<Vec<rustcord_proto::rest::Ban>, String>,
@@ -1155,6 +1159,13 @@ async fn run(command: Command, context: Arc<Context>) {
             }
         }
         Command::SetFriend { user, friend } => failed(rest.set_relationship(user, friend).await),
+        Command::AddFriend(name) => Some(match rest.add_friend(&name).await {
+            Ok(()) => BackendEvent::FriendRequested(name),
+            Err(RestError::Http(400 | 404)) => BackendEvent::ActionFailed(
+                "Hm, that didn't work. Double-check that the username is correct.".into(),
+            ),
+            Err(error) => BackendEvent::ActionFailed(describe(error)),
+        }),
         Command::FetchImage {
             url,
             max_width,

@@ -251,7 +251,7 @@ impl AppView {
                                 .text_color(theme::text_bright())
                         })
                         .when(!recording, |chip| {
-                            chip.border_color(theme::bg_darkest())
+                            chip.border_color(theme::divider())
                                 .hover(|style| style.border_color(theme::text_muted()))
                         })
                         .when(!recording && chord.is_some(), |chip| {

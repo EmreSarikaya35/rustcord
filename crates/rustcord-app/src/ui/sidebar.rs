@@ -92,9 +92,17 @@ impl AppView {
                     .bg(if home_selected {
                         theme::accent()
                     } else {
-                        theme::bg_chat()
+                        theme::bg_tile()
                     })
-                    .child(icon(Icon::Message, 24.0, theme::text_bright())),
+                    .child(icon(
+                        Icon::MessageFill,
+                        24.0,
+                        if home_selected {
+                            theme::on_color()
+                        } else {
+                            theme::text()
+                        },
+                    )),
             )
             .on_click(act(&handle, Action::SelectGuild(None)));
 
@@ -103,21 +111,20 @@ impl AppView {
             .w(px(theme::GUILD_BAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .py_3()
+            .pt(px(4.0))
+            .pb(px(self.left_bottom_room()))
             .flex()
             .flex_col()
             .gap_2()
             .overflow_y_scroll()
-            .bg(theme::bg_darkest())
             .child(home)
             .child(
                 div()
                     .mx_auto()
                     .w(px(32.0))
-                    .h(px(2.0))
+                    .h(px(1.0))
                     .flex_shrink_0()
-                    .rounded_full()
-                    .bg(theme::bg_hover()),
+                    .bg(theme::divider()),
             );
 
         for guild in guilds {
@@ -129,17 +136,20 @@ impl AppView {
             let face = match image {
                 Some(image) => tile(selected).child(
                     gpui_kit::img(gpui_kit::ImageSource::Render(image))
-                        .size(px(48.0))
-                        .when(selected, |img| img.rounded_xl())
-                        .when(!selected, |img| img.rounded_full()),
+                        .size(px(40.0))
+                        .rounded(px(12.0)),
                 ),
                 None => tile(selected)
                     .bg(if selected {
                         theme::accent()
                     } else {
-                        theme::bg_chat()
+                        theme::bg_tile()
                     })
-                    .text_color(theme::text_bright())
+                    .text_color(if selected {
+                        theme::on_color()
+                    } else {
+                        theme::text()
+                    })
                     .font_weight(FontWeight::MEDIUM)
                     .child(super::widgets::initials(&guild.name)),
             };
@@ -159,10 +169,10 @@ impl AppView {
         bar.child(
             pill(false, false, 0)
                 .id("new-guild")
-                .child(tile(false).bg(theme::bg_chat()).child(icon(
+                .child(tile(false).bg(theme::bg_tile()).child(icon(
                     Icon::Plus,
-                    22.0,
-                    theme::online(),
+                    20.0,
+                    theme::text(),
                 )))
                 .on_click(act(
                     &handle,
@@ -188,36 +198,98 @@ impl AppView {
             ),
         };
 
+        let header = match self.selected_guild {
+            // A server's name, and the search next to it.
+            Some(_) => div()
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_bright())
+                .child(div().truncate().child(title))
+                .child(icon_button(
+                    "open-switcher",
+                    Icon::Search,
+                    &handle,
+                    Action::OpenSwitcher,
+                )),
+            // Above the direct messages: the button that finds a chat.
+            None => div().px_2().flex().items_center().child(
+                div()
+                    .id("open-switcher")
+                    .w_full()
+                    .h(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme::divider())
+                    .bg(theme::bg_button())
+                    .cursor_pointer()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child("Find or start a conversation")
+                    .on_click(act(&handle, Action::OpenSwitcher)),
+            ),
+        };
         div()
             .w(px(theme::CHANNEL_LIST_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(theme::bg_sidebar())
+            .border_l_1()
+            .border_t_1()
+            .border_color(theme::divider())
+            .rounded_tl(px(12.0))
             .child(
-                div()
-                    .h(px(48.0))
+                header
+                    .h(px(theme::HEADER_HEIGHT))
                     .flex_shrink_0()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_bright())
                     .border_b_1()
-                    .border_color(theme::bg_darkest())
-                    .child(div().truncate().child(title))
-                    .child(icon_button(
-                        "open-switcher",
-                        Icon::Search,
-                        &handle,
-                        Action::OpenSwitcher,
-                    )),
+                    .border_color(theme::divider()),
             )
             .child(list)
+            .into_any_element()
+    }
+
+    /// How much room the lists on the left leave at their end for the panel
+    /// floating over them.
+    fn left_bottom_room(&self) -> f32 {
+        if self.voice.is_some() { 132.0 } else { 72.0 }
+    }
+
+    /// The servers and the channels, with the user's own panel floating
+    /// over the bottom of both, as in Discord.
+    pub(super) fn render_left(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let handle = cx.weak_entity();
+        let panel = div()
+            .absolute()
+            .left(px(8.0))
+            .right(px(8.0))
+            .bottom(px(8.0))
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme::divider())
+            .bg(theme::bg_user_panel())
+            .overflow_hidden()
             .children(self.render_voice_panel(&handle))
-            .child(self.render_user_panel(&handle))
+            .child(self.render_user_panel(&handle));
+        div()
+            .relative()
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .bg(theme::bg_sidebar())
+            .child(self.render_guild_bar(cx))
+            .child(self.render_channel_column(cx))
+            .child(panel)
             .into_any_element()
     }
 
@@ -236,7 +308,7 @@ impl AppView {
             .min_h_0()
             .px_2()
             .pt_2()
-            .pb_2()
+            .pb(px(self.left_bottom_room()))
             .flex()
             .flex_col()
             .gap(px(1.0))
@@ -249,15 +321,15 @@ impl AppView {
                     collapsed,
                 } => div()
                     .id(("category", id.0))
-                    .h(px(28.0))
+                    .h(px(32.0))
                     .flex_shrink_0()
                     .pt_2()
                     .flex()
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
                     .hover(|style| style.text_color(theme::text_bright()))
                     .child(icon(
@@ -269,7 +341,7 @@ impl AppView {
                         12.0,
                         theme::text_muted(),
                     ))
-                    .child(div().truncate().child(name.to_uppercase()))
+                    .child(div().truncate().child(name))
                     .on_click(act(handle, Action::ToggleCategory(id)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -576,35 +648,56 @@ impl AppView {
             .min_h_0()
             .px_2()
             .pt_2()
-            .pb_2()
+            .pb(px(self.left_bottom_room()))
             .flex()
             .flex_col()
-            .gap(px(1.0))
+            .gap(px(2.0))
             .overflow_y_scroll()
             .child(
                 row_base("friends", friends_selected)
-                    .h(px(42.0))
+                    .h(px(38.0))
+                    .px_3()
+                    .gap_3()
+                    .rounded(px(8.0))
                     .text_color(if friends_selected {
                         theme::text_bright()
                     } else {
                         theme::text_muted()
                     })
                     .font_weight(FontWeight::MEDIUM)
-                    .child(icon(Icon::Friends, 22.0, theme::text_muted()))
+                    .child(icon(
+                        Icon::FriendsFill,
+                        20.0,
+                        if friends_selected {
+                            theme::text_bright()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
                     .child(div().flex_1().child("Friends"))
                     .children((pending > 0).then(|| badge(pending)))
                     .on_click(act(handle, Action::ShowFriends(FriendsTab::Online))),
             )
+            .child(div().mt_2().h(px(1.0)).flex_shrink_0().bg(theme::divider()))
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(40.0))
                     .flex_shrink_0()
-                    .px_2()
-                    .pt_3()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .pl_2()
+                    .pr_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
-                    .child("DIRECT MESSAGES"),
+                    .child("Direct Messages")
+                    .child(icon_button(
+                        "new-dm",
+                        Icon::Plus,
+                        handle,
+                        Action::OpenSwitcher,
+                    )),
             );
 
         for entry in entries.iter().cloned() {
@@ -629,6 +722,9 @@ impl AppView {
             list = list.child(
                 row_base(("dm", id.0), selected)
                     .h(px(42.0))
+                    .gap_3()
+                    .rounded(px(8.0))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if bright {
                         theme::text_bright()
                     } else {
@@ -642,7 +738,7 @@ impl AppView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().text_size(px(15.0)).child(entry.name))
+                            .child(div().truncate().child(entry.name))
                             .children(entry.subtitle.map(|subtitle| {
                                 div()
                                     .truncate()
@@ -686,31 +782,30 @@ impl AppView {
         };
 
         div()
-            .h(px(52.0))
+            .h(px(56.0))
             .flex_shrink_0()
             .px_2()
             .flex()
             .items_center()
             .gap_1()
-            .bg(theme::bg_user_panel())
             .child(
                 div()
                     .id("me")
                     .flex_1()
                     .min_w_0()
-                    .h(px(40.0))
+                    .h(px(44.0))
                     .px_1()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded_md()
+                    .rounded(px(8.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme::bg_hover()))
                     .child(avatar_with_status(
                         image,
                         &name,
                         seed,
-                        32.0,
+                        36.0,
                         status,
                         theme::bg_user_panel(),
                     ))
@@ -753,7 +848,7 @@ fn pill(selected: bool, unread: bool, mentions: u32) -> Div {
     div()
         .relative()
         .w_full()
-        .h(px(48.0))
+        .h(px(40.0))
         .flex_shrink_0()
         .flex()
         .justify_center()
@@ -763,7 +858,7 @@ fn pill(selected: bool, unread: bool, mentions: u32) -> Div {
             div()
                 .absolute()
                 .left_0()
-                .top(px(if selected { 4.0 } else { 20.0 }))
+                .top(px(if selected { 0.0 } else { 16.0 }))
                 .w(px(4.0))
                 .h(px(if selected { 40.0 } else { 8.0 }))
                 .rounded_r_md()
@@ -779,14 +874,15 @@ fn pill(selected: bool, unread: bool, mentions: u32) -> Div {
 }
 
 fn tile(selected: bool) -> Div {
+    let _ = selected;
+    // Discord's servers are rounded squares, chosen or not.
     div()
-        .size(px(48.0))
+        .size(px(40.0))
         .flex()
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .when(selected, |tile| tile.rounded_xl())
-        .when(!selected, |tile| tile.rounded_full())
+        .rounded(px(12.0))
 }
 
 /// A selectable line of the channel column.

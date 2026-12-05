@@ -426,6 +426,19 @@ impl Client {
             .map(drop)
     }
 
+    /// Sends a friend request to a username.
+    pub async fn add_friend(&self, username: &str) -> Result<(), RestError> {
+        let body = json!({"username": username});
+        self.call(
+            Method::POST,
+            "POST /users/@me/relationships",
+            "/users/@me/relationships",
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Creates a server from Discord's default template: a text and a voice
     /// channel. It arrives over the gateway like any server one joins.
     pub async fn create_guild(&self, name: &str) -> Result<(), RestError> {

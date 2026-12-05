@@ -40,6 +40,10 @@ icons! {
     Forum => "forum", r#"<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2zM18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>"#;
     ChevronDown => "chevron-down", r#"<path d="m6 9 6 6 6-6"/>"#;
     ChevronRight => "chevron-right", r#"<path d="m9 18 6-6-6-6"/>"#;
+    MessageFill => "message-fill", r#"<path fill="currentColor" stroke="none" d="M12 3a9 9 0 0 0-7.900 13.300L3 21l4.800-1.100A9 9 0 1 0 12 3z"/>"#;
+    MoreVertical => "more-vertical", r#"<g fill="currentColor" stroke="none"><circle cx="12" cy="5" r="1.900"/><circle cx="12" cy="12" r="1.900"/><circle cx="12" cy="19" r="1.900"/></g>"#;
+    FriendsFill => "friends-fill", r#"<g fill="currentColor" stroke="none"><circle cx="10" cy="7.500" r="4"/><path d="M2 21a8 8 0 0 1 16 0z"/></g><path stroke-width="2.600" d="m16.500 3.500 3.500 4.500"/>"#;
+    MessagePlus => "message-plus", r#"<path fill="currentColor" stroke="none" d="M11 4a8.500 8.500 0 0 0-7.400 12.600L2.500 21l4.600-1A8.500 8.500 0 0 0 19.400 11H17V8h-3V4.600A8.500 8.500 0 0 0 11 4z"/><path stroke-width="2.200" d="M19.500 2v6M16.500 5h6"/>"#;
     Plus => "plus", r#"<path d="M5 12h14M12 5v14"/>"#;
     Close => "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
     Search => "search", r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#;

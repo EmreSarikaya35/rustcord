@@ -705,14 +705,57 @@ impl AppView {
 
     fn render_appearance_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
-        let mut themes = div().flex().flex_wrap().gap_2();
+        // Discord's own picker: a row of round swatches with the name below.
+        let mut themes = div().flex().flex_wrap().gap_4().pb_2();
         for palette in Palette::ALL {
-            themes = themes.child(choice(
-                handle,
-                palette.label(),
-                settings.theme == palette,
-                Action::SetTheme(palette),
-            ));
+            let chosen = settings.theme == palette;
+            themes = themes.child(
+                div()
+                    .id(palette.label())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(60.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(if chosen {
+                                theme::accent()
+                            } else {
+                                theme::divider()
+                            })
+                            .bg(palette.swatch())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(chosen, |swatch| {
+                                swatch.child(icon(
+                                    Icon::Check,
+                                    22.0,
+                                    if palette.is_light() {
+                                        theme::accent()
+                                    } else {
+                                        gpui_kit::rgb(0xffffff)
+                                    },
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if chosen {
+                                theme::text_bright()
+                            } else {
+                                theme::text_muted()
+                            })
+                            .child(palette.label()),
+                    )
+                    .on_click(act(handle, Action::SetTheme(palette))),
+            );
         }
         div()
             .child(section("THEME"))

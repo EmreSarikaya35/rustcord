@@ -69,6 +69,8 @@ pub(crate) enum FriendsTab {
     All,
     Pending,
     Blocked,
+    /// The page that sends a friend request by username.
+    Add,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +212,8 @@ pub(crate) enum Action {
         user: Id,
         friend: bool,
     },
+    /// Sends a friend request to the username that was typed.
+    AddFriend,
     SetMuted {
         guild: Option<Id>,
         channel: Option<Id>,
@@ -530,6 +534,12 @@ pub struct AppView {
     profile_fetched: Option<(String, String)>,
     profile_note: Option<SharedString>,
     search_input: Entity<InputState>,
+    /// Narrows the friends list by name.
+    friends_search: Entity<InputState>,
+    /// The username a friend request goes to.
+    friend_name: Entity<InputState>,
+    /// The username the last friend request went to.
+    friend_sent: Option<SharedString>,
     switcher_input: Entity<InputState>,
     focus: FocusHandle,
     last_mouse: Point<Pixels>,
@@ -550,7 +560,7 @@ fn new_nonce() -> String {
 fn apply_palette(palette: Palette, window: &mut Window, cx: &mut gpui_kit::App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
     theme::set_palette(palette);
-    let mode = if palette == Palette::Light {
+    let mode = if palette.is_light() {
         ThemeMode::Light
     } else {
         ThemeMode::Dark
@@ -588,6 +598,8 @@ impl AppView {
             state
         });
         let search_input = input("Search", false, window, cx);
+        let friends_search = input("Search", false, window, cx);
+        let friend_name = input("Enter a username", false, window, cx);
         let prompt_input = input("Nickname", false, window, cx);
         let topic_input = input("Topic", false, window, cx);
         let profile_name = input("Display name", false, window, cx);
@@ -615,6 +627,24 @@ impl AppView {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.submit_composer(window, cx),
                     InputEvent::Change => this.on_composer_changed(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &friends_search,
+                window,
+                |_, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &friend_name,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.run(Action::AddFriend, window, cx),
+                    InputEvent::Change => cx.notify(),
                     _ => {}
                 },
             ),
@@ -740,6 +770,9 @@ impl AppView {
             profile_fetched: None,
             profile_note: None,
             search_input,
+            friends_search,
+            friend_name,
+            friend_sent: None,
             switcher_input,
             focus: cx.focus_handle(),
             last_mouse: Point::default(),
@@ -1133,6 +1166,10 @@ impl AppView {
                 if matches!(self.overlay, Some(Overlay::AuditLog(open)) if open == guild) {
                     self.audit_log = Some(entries);
                 }
+            }
+            BackendEvent::FriendRequested(name) => {
+                self.notice = None;
+                self.friend_sent = Some(name.into());
             }
             BackendEvent::Invite(code) => {
                 self.overlay = Some(Overlay::Invite(format!("https://discord.gg/{code}").into()));
@@ -2013,6 +2050,16 @@ impl AppView {
                 }
             }
             Action::SetFriend { user, friend } => self.command(Command::SetFriend { user, friend }),
+            Action::AddFriend => {
+                let name = self.friend_name.read(cx).value().trim().to_owned();
+                if !name.is_empty() {
+                    self.friend_sent = None;
+                    self.notice = None;
+                    self.friend_name
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.command(Command::AddFriend(name));
+                }
+            }
             Action::SetMuted {
                 guild,
                 channel,
@@ -2714,7 +2761,8 @@ pub(crate) fn dm_name(channel: &Channel) -> String {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.logged_in() {
-            return self.render_login(cx);
+            let login = self.render_login(cx);
+            return self.frame("rustcord".into(), None, login, cx);
         }
         if let Some(text) = self.pending_composer.take()
             && text != self.composer_text(cx)
@@ -2724,9 +2772,10 @@ impl Render for AppView {
         let main: AnyElement = match self.view {
             MainView::Chat => self.render_chat(window, cx),
             MainView::Call => self.render_call(window, cx),
-            MainView::Friends(tab) => self.render_friends(tab, cx),
+            MainView::Friends(tab) => self.render_friends(tab, window, cx),
         };
-        div()
+        let (title, title_icon) = self.window_title();
+        let body = div()
             .id("rustcord")
             .size_full()
             .flex()
@@ -2736,14 +2785,14 @@ impl Render for AppView {
                 this.on_key_released(&event.keystroke.key);
                 cx.notify();
             }))
-            .text_color(theme::text())
-            .bg(theme::bg_chat())
             .on_mouse_move(cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, _| {
                 this.last_mouse = event.position;
             }))
-            .child(self.render_guild_bar(cx))
-            .child(self.render_channel_column(cx))
-            .child(main)
+            .child(self.render_left(cx))
+            .child(
+                // Everything right of the servers is one bordered sheet.
+                div().flex_1().min_w_0().h_full().flex().child(main),
+            )
             .children({
                 let calls = self.render_incoming_calls(&cx.weak_entity());
                 (!calls.is_empty()).then(|| {
@@ -2758,6 +2807,76 @@ impl Render for AppView {
                 })
             })
             .children(self.render_overlay(window, cx))
+            .into_any_element();
+        self.frame(title, title_icon, body, cx)
+    }
+}
+
+impl AppView {
+    /// What the title bar says: where the user is.
+    fn window_title(&self) -> (SharedString, Option<crate::icons::Icon>) {
+        use crate::icons::Icon;
+        match (self.selected_guild, &self.view) {
+            (None, MainView::Friends(_)) => ("Friends".into(), Some(Icon::FriendsFill)),
+            (Some(guild), _) => (
+                self.store
+                    .guild(guild)
+                    .map(|guild| guild.name.clone())
+                    .unwrap_or_default()
+                    .into(),
+                None,
+            ),
+            (None, _) => (
+                self.selected_channel
+                    .and_then(|channel| self.store.channel(channel))
+                    .map(dm_name)
+                    .unwrap_or_default()
+                    .into(),
+                Some(Icon::MessageFill),
+            ),
+        }
+    }
+
+    /// The window: the title bar, which also moves it, above everything else.
+    fn frame(
+        &mut self,
+        title: SharedString,
+        title_icon: Option<crate::icons::Icon>,
+        body: AnyElement,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bar = div()
+            .id("title-bar")
+            .h(px(theme::TITLE_BAR_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_sm()
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(theme::text())
+            .children(title_icon.map(|shape| widgets::icon(shape, 16.0, theme::text_muted())))
+            .child(title)
+            .on_mouse_down(gpui_kit::MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            });
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(theme::text())
+            .bg(theme::bg_darkest());
+        // Discord's own typeface cannot be shipped; the system one is used on
+        // macOS and Inter, which is close to it, elsewhere.
+        #[cfg(not(target_os = "macos"))]
+        let root = root.font_family("Inter");
+        root.child(bar)
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 }

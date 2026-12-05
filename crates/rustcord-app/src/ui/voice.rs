@@ -541,7 +541,7 @@ impl AppView {
                     .rounded_lg()
                     .bg(theme::bg_floating())
                     .border_1()
-                    .border_color(theme::bg_darkest())
+                    .border_color(theme::divider())
                     .shadow_lg()
                     .child(icon(Icon::Phone, 22.0, theme::online()))
                     .child(

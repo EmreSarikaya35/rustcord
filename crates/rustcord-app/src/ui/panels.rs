@@ -1,8 +1,9 @@
 //! The right-hand panels (members, pins, search results) and the friends page.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, div, px, rgb,
+    AnyElement, Context, Div, FontWeight, Hsla, MouseButton, SharedString, Window, div, px, rgb,
 };
 use rustcord_proto::Id;
 use rustcord_proto::model::{ChannelKind, Status};
@@ -17,6 +18,7 @@ use crate::icons::Icon;
 use crate::theme;
 
 /// A person as drawn in the member list and on the friends page.
+#[derive(Clone)]
 struct Person {
     id: Id,
     name: String,
@@ -24,6 +26,8 @@ struct Person {
     avatar: Option<String>,
     status: Status,
     activity: Option<String>,
+    /// What the user is playing, watching or listening to, if anything.
+    doing: Option<String>,
 }
 
 enum MemberLine {
@@ -52,6 +56,13 @@ impl AppView {
                 .and_then(|presence| presence.activities.first())
                 .map(|activity| activity.summary())
                 .filter(|summary| !summary.is_empty()),
+            doing: store.presence(user).and_then(|presence| {
+                presence
+                    .activities
+                    .iter()
+                    .find(|activity| activity.kind != 4)
+                    .map(|activity| activity.summary())
+            }),
         })
     }
 
@@ -233,10 +244,7 @@ impl AppView {
                                     .and_then(|role| self.store.role(guild_id, Id(role)))
                                     .map_or_else(|| "Members".to_owned(), |role| role.name.clone()),
                             };
-                            lines.push(MemberLine::Heading(format!(
-                                "{} — {count}",
-                                name.to_uppercase()
-                            )));
+                            lines.push(MemberLine::Heading(format!("{} — {count}", name)));
                         }
                         MemberRow::Member(user) => {
                             if let Some(person) = self.person(guild, *user) {
@@ -249,7 +257,7 @@ impl AppView {
             None if channel.kind == ChannelKind::GroupDm => {
                 let mut ids: Vec<Id> = channel.recipients.iter().map(|user| user.id).collect();
                 ids.extend(self.store.me().map(|me| me.id));
-                lines.push(MemberLine::Heading(format!("MEMBERS — {}", ids.len())));
+                lines.push(MemberLine::Heading(format!("Members — {}", ids.len())));
                 lines.extend(
                     ids.into_iter()
                         .filter_map(|user| self.person(None, user))
@@ -269,6 +277,8 @@ impl AppView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .border_l_1()
+            .border_color(theme::divider())
             .bg(theme::bg_sidebar());
         if lines.is_empty() {
             list = list.child(
@@ -287,8 +297,8 @@ impl AppView {
                     .flex_shrink_0()
                     .px_2()
                     .pt_5()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
                     .truncate()
                     .child(text),
@@ -337,10 +347,16 @@ impl AppView {
         Some(list.into_any_element())
     }
 
-    pub(super) fn render_friends(&mut self, tab: FriendsTab, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_friends(
+        &mut self,
+        tab: FriendsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let handle = cx.weak_entity();
+        let query = self.friends_search.read(cx).value().trim().to_lowercase();
         // Relationship kinds: 1 friend, 2 blocked, 3 incoming, 4 outgoing request.
-        let mut people: Vec<(u8, Person)> = self
+        let everyone: Vec<(u8, Person)> = self
             .store
             .relationships()
             .iter()
@@ -354,6 +370,7 @@ impl AppView {
                         avatar: cdn::avatar(&self.endpoints.cdn, user, 32),
                         status: Status::Offline,
                         activity: None,
+                        doing: None,
                     })
                 })?;
                 if let Some(nickname) = &relation.nickname {
@@ -361,12 +378,26 @@ impl AppView {
                 }
                 Some((relation.kind, person))
             })
+            .collect();
+        let pending = everyone
+            .iter()
+            .filter(|(kind, _)| matches!(kind, 3 | 4))
+            .count();
+        let active: Vec<Person> = everyone
+            .iter()
+            .filter(|(kind, person)| *kind == 1 && person.doing.is_some())
+            .map(|(_, person)| person.clone())
+            .collect();
+        let mut people: Vec<(u8, Person)> = everyone
+            .into_iter()
             .filter(|(kind, person)| match tab {
                 FriendsTab::Online => *kind == 1 && person.status != Status::Offline,
                 FriendsTab::All => *kind == 1,
                 FriendsTab::Pending => matches!(kind, 3 | 4),
                 FriendsTab::Blocked => *kind == 2,
+                FriendsTab::Add => false,
             })
+            .filter(|(_, person)| query.is_empty() || person.name.to_lowercase().contains(&query))
             .collect();
         people.sort_by_key(|(_, person)| person.name.to_lowercase());
 
@@ -374,11 +405,12 @@ impl AppView {
             let selected = tab == target;
             div()
                 .id(label)
-                .px_2()
-                .h(px(28.0))
+                .px_3()
+                .h(px(32.0))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .rounded_md()
+                .rounded_lg()
                 .cursor_pointer()
                 .font_weight(FontWeight::MEDIUM)
                 .when(selected, |tab| {
@@ -387,47 +419,155 @@ impl AppView {
                 })
                 .when(!selected, |tab| {
                     tab.text_color(theme::text_muted())
-                        .hover(|style| style.bg(theme::bg_hover()))
+                        .hover(|style| style.bg(theme::bg_hover()).text_color(theme::text()))
                 })
                 .child(label)
                 .on_click(act(&handle, Action::ShowFriends(target)))
         };
+        let adding = tab == FriendsTab::Add;
+        let add_button = div()
+            .id("add-friend")
+            .px_3()
+            .h(px(32.0))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded_lg()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .when(adding, |button| {
+                button
+                    .bg(theme::mention_bg())
+                    .text_color(theme::mention_text())
+            })
+            .when(!adding, |button| {
+                button
+                    .bg(theme::accent())
+                    .text_color(gpui_kit::white())
+                    .hover(|style| style.opacity(0.9))
+            })
+            .child("Add Friend")
+            .on_click(act(&handle, Action::ShowFriends(FriendsTab::Add)));
+
+        let header = div()
+            .h(px(theme::HEADER_HEIGHT))
+            .flex_shrink_0()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme::divider())
+            .child(icon(Icon::FriendsFill, 20.0, theme::text_muted()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_bright())
+                    .child("Friends"),
+            )
+            .child(
+                div()
+                    .mx_2()
+                    .size(px(4.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme::text_muted())
+                    .opacity(0.5),
+            )
+            .child(tab_button("Online", FriendsTab::Online))
+            .child(tab_button("All", FriendsTab::All))
+            .when(pending > 0 || tab == FriendsTab::Pending, |row| {
+                row.child(tab_button("Pending", FriendsTab::Pending))
+            })
+            .child(tab_button("Blocked", FriendsTab::Blocked))
+            .child(add_button)
+            .child(div().flex_1())
+            .child(icon_button(
+                "new-group",
+                Icon::MessagePlus,
+                &handle,
+                Action::OpenSwitcher,
+            ));
+
+        let content = if adding {
+            let empty = self.friend_name.read(cx).value().trim().is_empty();
+            self.render_add_friend(empty, &handle)
+        } else {
+            self.render_friend_list(tab, people, !query.is_empty(), &handle)
+        };
+        // The column of what friends are up to gives way on a narrow window.
+        let roomy = f32::from(window.viewport_size().width) >= 1100.0;
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_chat())
+            .child(header)
+            .children(self.notice.clone().map(|notice| {
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .text_color(gpui_kit::white())
+                    .bg(theme::danger())
+                    .child(notice)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(content)
+                    .when(roomy, |row| {
+                        row.child(self.render_active_now(active, &handle))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The search box, the count and the rows of one tab of the friends page.
+    fn render_friend_list(
+        &mut self,
+        tab: FriendsTab,
+        people: Vec<(u8, Person)>,
+        searching: bool,
+        handle: &Handle,
+    ) -> AnyElement {
         let heading = format!(
             "{} — {}",
             match tab {
-                FriendsTab::Online => "ONLINE",
-                FriendsTab::All => "ALL FRIENDS",
-                FriendsTab::Pending => "PENDING",
-                FriendsTab::Blocked => "BLOCKED",
+                FriendsTab::Online => "Online",
+                FriendsTab::All => "All friends",
+                FriendsTab::Pending => "Pending",
+                FriendsTab::Blocked | FriendsTab::Add => "Blocked",
             },
             people.len()
         );
-
         let mut list = div()
             .id("friends")
             .flex_1()
             .min_h_0()
-            .px_6()
+            .pl_4()
+            .pr_2()
             .pb_4()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .h(px(44.0))
-                    .flex_shrink_0()
-                    .pt_5()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
-                    .child(heading),
-            );
+            .overflow_y_scroll();
         if people.is_empty() {
-            list = list.child(placeholder(match tab {
-                FriendsTab::Online => "No friends are online right now.",
-                FriendsTab::All => "You have not added any friends yet.",
-                FriendsTab::Pending => "There are no pending friend requests.",
-                FriendsTab::Blocked => "You have not blocked anyone.",
+            list = list.child(placeholder(if searching {
+                "Nobody here goes by that name."
+            } else {
+                match tab {
+                    FriendsTab::Online => "No friends are online right now.",
+                    FriendsTab::All => "You have not added any friends yet.",
+                    FriendsTab::Pending => "There are no pending friend requests.",
+                    FriendsTab::Blocked | FriendsTab::Add => "You have not blocked anyone.",
+                }
             }));
         }
         for (kind, mut person) in people {
@@ -443,64 +583,88 @@ impl AppView {
                     .to_owned(),
                 );
             }
+            let round = |id: &'static str, shape: Icon, action: Action| {
+                div()
+                    .id(id)
+                    .size(px(36.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(icon(shape, 20.0, theme::text_muted()))
+                    .on_click(act(handle, action))
+            };
+            let friend_menu = move || {
+                vec![
+                    MenuItem::new("Profile", Action::ShowOverlayProfile(user)),
+                    MenuItem::new("Message", Action::OpenDm(user)),
+                    MenuItem::new(
+                        "Remove friend",
+                        Action::SetFriend {
+                            user,
+                            friend: false,
+                        },
+                    )
+                    .danger(),
+                ]
+            };
             let mut row = div()
                 .id(("friend", user.0))
-                .h(px(60.0))
+                .h(px(62.0))
                 .flex_shrink_0()
+                .mx_2()
                 .px_2()
                 .flex()
                 .items_center()
                 .gap_2()
                 .border_t_1()
                 .border_color(theme::divider())
-                .rounded_md()
                 .cursor_pointer()
-                .hover(|style| style.bg(theme::bg_hover()))
-                .child(self.render_person(person, theme::bg_chat(), &handle));
+                .hover(|style| {
+                    style
+                        .bg(theme::bg_hover())
+                        .rounded_lg()
+                        .border_color(gpui_kit::transparent_black())
+                })
+                .child(self.render_friend(person, handle));
             row = match kind {
                 1 => row
-                    .child(icon_button(
-                        "message",
-                        Icon::Message,
-                        &handle,
-                        Action::OpenDm(user),
-                    ))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        menu(&handle, move |_| {
-                            vec![
-                                MenuItem::new("Message", Action::OpenDm(user)),
-                                MenuItem::new(
-                                    "Remove friend",
-                                    Action::SetFriend {
-                                        user,
-                                        friend: false,
-                                    },
-                                )
-                                .danger(),
-                            ]
-                        }),
-                    ),
+                    .child(round("message", Icon::MessageFill, Action::OpenDm(user)))
+                    .child(
+                        div()
+                            .id("more")
+                            .size(px(36.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme::bg_selected()))
+                            .child(icon(Icon::MoreVertical, 20.0, theme::text_muted()))
+                            .on_mouse_down(MouseButton::Left, menu(handle, move |_| friend_menu())),
+                    )
+                    .on_mouse_down(MouseButton::Right, menu(handle, move |_| friend_menu())),
                 3 => row
-                    .child(icon_button(
+                    .child(round(
                         "accept",
                         Icon::Check,
-                        &handle,
                         Action::SetFriend { user, friend: true },
                     ))
-                    .child(icon_button(
+                    .child(round(
                         "ignore",
                         Icon::Close,
-                        &handle,
                         Action::SetFriend {
                             user,
                             friend: false,
                         },
                     )),
-                4 => row.child(icon_button(
+                4 => row.child(round(
                     "cancel",
                     Icon::Close,
-                    &handle,
                     Action::SetFriend {
                         user,
                         friend: false,
@@ -517,42 +681,276 @@ impl AppView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme::bg_chat())
             .child(
                 div()
-                    .h(px(48.0))
+                    .mt_3()
+                    .ml_6()
+                    .mr_4()
+                    .h(px(40.0))
                     .flex_shrink_0()
-                    .px_4()
+                    .pl_1()
+                    .pr_3()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme::bg_darkest())
-                    .child(icon(Icon::Friends, 22.0, theme::text_muted()))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::divider())
+                    .bg(theme::bg_input())
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.friends_search)
+                                .appearance(false)
+                                .bordered(false)
+                                .cleanable(true),
+                        ),
+                    )
+                    .child(icon(Icon::Search, 16.0, theme::text_muted())),
+            )
+            .child(
+                div()
+                    .h(px(52.0))
+                    .flex_shrink_0()
+                    .ml_6()
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .child(heading),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    /// One friend in the friends list: bigger type than the member list.
+    fn render_friend(&mut self, person: Person, handle: &Handle) -> Div {
+        let image = person
+            .avatar
+            .as_deref()
+            .and_then(|url| self.image(url, 64, 64));
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(avatar_with_status(
+                image,
+                &person.name,
+                person.id.0,
+                32.0,
+                person.status,
+                theme::bg_chat(),
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_bright())
+                            .child(person.name),
+                    )
+                    .children(person.activity.map(|activity| {
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .text_color(theme::text_muted())
+                            .child(activity)
+                    })),
+            )
+            .on_mouse_down(MouseButton::Left, {
+                let handle = handle.clone();
+                let user = person.id;
+                move |event, window, cx| {
+                    let _ = handle.update(cx, |this, cx| {
+                        this.last_mouse = event.position;
+                        this.run(Action::OpenDm(user), window, cx);
+                    });
+                }
+            })
+    }
+
+    /// The page that sends a friend request to a username.
+    fn render_add_friend(&mut self, empty: bool, handle: &Handle) -> AnyElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_6()
+            .pt_5()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text_bright())
+                    .child("Add Friend"),
+            )
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child("You can add friends with their Discord username."),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .h(px(52.0))
+                    .flex_shrink_0()
+                    .pl_1()
+                    .pr_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::divider())
+                    .bg(theme::bg_input())
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.friend_name)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("send-request")
+                            .px_3()
+                            .h(px(32.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .rounded_lg()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(theme::accent())
+                            .text_color(gpui_kit::white())
+                            .when(empty, |button| button.opacity(0.5))
+                            .when(!empty, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|style| style.opacity(0.9))
+                                    .on_click(act(handle, Action::AddFriend))
+                            })
+                            .child("Send Friend Request"),
+                    ),
+            )
+            .children(self.friend_sent.clone().map(|name| {
+                div()
+                    .text_sm()
+                    .text_color(theme::online())
+                    .child(format!("Success! Your friend request to {name} was sent."))
+            }))
+            .into_any_element()
+    }
+
+    /// The right column of the friends page: what friends are up to.
+    fn render_active_now(&mut self, active: Vec<Person>, handle: &Handle) -> AnyElement {
+        let mut column = div()
+            .id("active-now")
+            .w(px(theme::ACTIVE_NOW_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_l_1()
+            .border_color(theme::divider())
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .pt_1()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text_bright())
+                    .child("Active Now"),
+            );
+        if active.is_empty() {
+            column = column.child(
+                div()
+                    .pt_3()
+                    .px_2()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text_bright())
-                            .child("Friends"),
+                            .child("It's quiet for now..."),
                     )
-                    .child(div().w(px(1.0)).h(px(24.0)).bg(theme::divider()))
-                    .child(tab_button("Online", FriendsTab::Online))
-                    .child(tab_button("All", FriendsTab::All))
-                    .child(tab_button("Pending", FriendsTab::Pending))
-                    .child(tab_button("Blocked", FriendsTab::Blocked)),
-            )
-            .children(self.notice.clone().map(|notice| {
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_center()
+                            .text_color(theme::text_muted())
+                            .child(
+                                "When a friend starts an activity, like playing a game or \
+                                 hanging out on voice, we'll show it here!",
+                            ),
+                    ),
+            );
+        }
+        for person in active {
+            let user = person.id;
+            let image = person
+                .avatar
+                .as_deref()
+                .and_then(|url| self.image(url, 64, 64));
+            column = column.child(
                 div()
-                    .flex_shrink_0()
-                    .px_4()
-                    .py_1()
-                    .text_sm()
-                    .text_color(theme::bg_darkest())
-                    .bg(theme::danger())
-                    .child(notice)
-            }))
-            .child(list)
-            .into_any_element()
+                    .id(("active", user.0))
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::divider())
+                    .bg(theme::bg_card())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child(avatar_with_status(
+                        image,
+                        &person.name,
+                        user.0,
+                        32.0,
+                        person.status,
+                        theme::bg_card(),
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_bright())
+                                    .child(person.name),
+                            )
+                            .children(person.doing.map(|doing| {
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(theme::text_muted())
+                                    .child(doing)
+                            })),
+                    )
+                    .on_click(act(handle, Action::OpenDm(user))),
+            );
+        }
+        column.into_any_element()
     }
 }
 

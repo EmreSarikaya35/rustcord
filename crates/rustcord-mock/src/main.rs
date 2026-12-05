@@ -131,6 +131,7 @@ async fn main() {
         .route("/users/@me/profile", patch(set_profile))
         .route("/users/{user}/profile", get(profile))
         .route("/users/@me/guilds/{guild}", delete(leave_guild))
+        .route("/users/@me/relationships", post(add_friend))
         .route(
             "/users/@me/relationships/{user}",
             put(no_content).delete(no_content),
@@ -467,6 +468,18 @@ async fn ack(State(app): State<App>, Path((channel, message)): Path<(String, Str
 
 async fn typing() -> StatusCode {
     StatusCode::NO_CONTENT
+}
+
+/// Any name is accepted but "nobody", which Discord would not find.
+async fn add_friend(Json(body): Json<Value>) -> Response {
+    if body["username"] == "nobody" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"code": 80004, "message": "No users with DiscordTag exist"})),
+        )
+            .into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn no_content() -> StatusCode {

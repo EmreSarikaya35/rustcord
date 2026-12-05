@@ -26,8 +26,15 @@ fn main() {
             Theme::change(ThemeMode::Dark, None, cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let options = WindowOptions {
+                // The app draws its own title bar; on macOS the window's
+                // buttons sit on it.
+                titlebar: Some(gpui_kit::TitlebarOptions {
+                    title: Some("rustcord".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui_kit::point(px(13.0), px(10.0))),
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(720.0), px(480.0))),
+                window_min_size: Some(size(px(940.0), px(500.0))),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {

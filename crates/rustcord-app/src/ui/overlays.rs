@@ -550,7 +550,7 @@ pub(super) fn floating() -> Div {
         .rounded_lg()
         .bg(theme::bg_floating())
         .border_1()
-        .border_color(theme::bg_darkest())
+        .border_color(theme::divider())
         .shadow_lg()
         .text_color(theme::text())
 }

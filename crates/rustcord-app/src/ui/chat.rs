@@ -188,7 +188,7 @@ impl AppView {
             .items_center()
             .gap_2()
             .border_b_1()
-            .border_color(theme::bg_darkest())
+            .border_color(theme::divider())
             .child(icon(shape, 22.0, theme::text_muted()))
             .child(
                 div()
@@ -419,7 +419,7 @@ impl AppView {
                 .rounded_lg()
                 .bg(theme::bg_sidebar())
                 .border_1()
-                .border_color(theme::bg_darkest())
+                .border_color(theme::divider())
                 .occlude();
             for (index, label, detail, url) in items {
                 let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
@@ -464,6 +464,8 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .bg(theme::bg_input())
+                    .border_1()
+                    .border_color(theme::divider())
                     .when(has_bar, |box_| box_.rounded_b_lg())
                     .when(!has_bar, |box_| box_.rounded_lg())
                     .children(attachments)
@@ -662,7 +664,7 @@ impl AppView {
                     .rounded_md()
                     .bg(theme::bg_sidebar())
                     .border_1()
-                    .border_color(theme::bg_darkest())
+                    .border_color(theme::divider())
                     .cursor_pointer()
                     .child(icon(Icon::File, 28.0, theme::text_muted()))
                     .child(
@@ -758,7 +760,7 @@ impl AppView {
                     .rounded_md()
                     .bg(theme::bg_sidebar())
                     .border_1()
-                    .border_color(theme::bg_darkest())
+                    .border_color(theme::divider())
                     .invisible()
                     .group_hover("message", |style| style.visible())
                     .child(icon_button(

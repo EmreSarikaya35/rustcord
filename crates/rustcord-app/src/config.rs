@@ -280,6 +280,24 @@ mod tests {
     }
 
     #[test]
+    fn the_four_themes_are_read_by_name_and_dark_is_the_default() {
+        for (name, palette) in [
+            ("light", Palette::Light),
+            ("ash", Palette::Ash),
+            ("dark", Palette::Dark),
+            ("onyx", Palette::Onyx),
+            // What onyx was called in settings files written before.
+            ("midnight", Palette::Onyx),
+        ] {
+            let settings: Settings =
+                serde_json::from_str(&format!(r#"{{"theme": "{name}"}}"#)).unwrap();
+            assert_eq!(settings.theme, palette);
+        }
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.theme, Palette::Dark);
+    }
+
+    #[test]
     fn any_changed_address_counts_as_a_custom_server() {
         assert!(!defaults().is_custom());
         assert!(
