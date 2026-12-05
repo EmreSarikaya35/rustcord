@@ -277,3 +277,30 @@ pub(crate) fn swallow_clicks(panel: Div) -> Div {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
+
+/// Whether fades are played; off when the user asked for less motion.
+static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_motion(on: bool) {
+    MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Lets something appear with a short fade instead of at once. It plays
+/// again whenever `key` changes; nothing is drawn again once it has ended.
+pub(crate) fn fade_in(
+    key: impl Into<ElementId>,
+    element: impl IntoElement + gpui_kit::Styled + 'static,
+) -> AnyElement {
+    use gpui_kit::{Animation, AnimationExt};
+    if !MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            key,
+            Animation::new(std::time::Duration::from_millis(140))
+                .with_easing(gpui_kit::ease_in_out),
+            |element, delta| element.opacity(0.2 + 0.8 * delta),
+        )
+        .into_any_element()
+}

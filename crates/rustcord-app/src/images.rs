@@ -13,6 +13,13 @@ const CACHE_BUDGET: usize = 96 * 1024 * 1024;
 /// Largest file fetched for display, in bytes.
 pub const MAX_DOWNLOAD: usize = 12 * 1024 * 1024;
 
+/// Whether animated pictures keep their frames; the user may turn it off.
+static ANIMATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_animated(on: bool) {
+    ANIMATE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Pixel data one animation may keep, in bytes; frames beyond it are left
 /// out.
 const ANIMATION_BUDGET: usize = 16 * 1024 * 1024;
@@ -76,7 +83,8 @@ fn decode_animation(bytes: &[u8], max_width: u32, max_height: u32) -> Option<Vec
 /// Decodes a picture and scales it down so that it fits in `max_width` by
 /// `max_height` device pixels. Animated pictures keep their frames.
 pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Option<Arc<RenderImage>> {
-    if let Some(frames) = decode_animation(bytes, max_width, max_height) {
+    let animate = ANIMATE.load(std::sync::atomic::Ordering::Relaxed);
+    if animate && let Some(frames) = decode_animation(bytes, max_width, max_height) {
         return Some(Arc::new(RenderImage::new(frames)));
     }
     let image = image::load_from_memory(bytes).ok()?;

@@ -91,6 +91,7 @@ pub enum Command {
     },
     LoadPins(Id),
     LoadMentions,
+    LoadConnections,
     /// The games of a user's board.
     LoadGames(Id, Vec<Id>),
     /// What the GIF picker shows first, in this language.
@@ -351,6 +352,7 @@ pub enum BackendEvent {
         result: Result<Vec<Message>, String>,
     },
     Mentions(Result<Vec<Message>, String>),
+    Connections(Result<Vec<rustcord_proto::rest::Connection>, String>),
     Games {
         user: Id,
         games: Vec<rustcord_proto::rest::Game>,
@@ -1105,6 +1107,9 @@ async fn run(command: Command, context: Arc<Context>) {
             .await
             .ok()
             .map(|games| BackendEvent::Games { user, games }),
+        Command::LoadConnections => Some(BackendEvent::Connections(
+            rest.connections().await.map_err(describe),
+        )),
         Command::LoadMentions => Some(BackendEvent::Mentions(
             rest.get_mentions().await.map_err(describe),
         )),

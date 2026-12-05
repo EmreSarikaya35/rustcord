@@ -94,6 +94,7 @@ async fn main() {
         .route("/gifs/search", get(gifs_search))
         .route("/sticker-packs", get(sticker_packs))
         .route("/games", get(games))
+        .route("/users/@me/connections", get(connections))
         .route("/channels/{channel}/pins/{message}", put(pin).delete(unpin))
         .route(
             "/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
@@ -196,7 +197,8 @@ async fn session(app: App, socket: WebSocket) {
                 match frame["op"].as_u64() {
                     Some(1) => out.push(json!({"op": 11})),
                     Some(2) => {
-                        if d["token"] != TOKEN {
+                        let second = d["token"] == SECOND_TOKEN;
+                        if d["token"] != TOKEN && !second {
                             let _ = sink.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                                 code: 4004,
                                 reason: "Authentication failed.".into(),
@@ -205,7 +207,13 @@ async fn session(app: App, socket: WebSocket) {
                         }
                         identified = true;
                         let world = app.world();
-                        out.push(dispatch(&mut seq, "READY", world.ready()));
+                        let mut ready = world.ready();
+                        if second {
+                            // A second account, so that switching accounts can be tried.
+                            ready["user"] = json!({"id": "9", "username": "kaffin.alt",
+                                "global_name": "Kaffin Alt", "discriminator": "0", "avatar": null});
+                        }
+                        out.push(dispatch(&mut seq, "READY", ready));
                         out.push(dispatch(&mut seq, "READY_SUPPLEMENTAL", world.ready_supplemental()));
                     }
                     Some(6) => {
@@ -313,7 +321,7 @@ fn dispatch(seq: &mut u64, name: &str, d: Value) -> Value {
 fn authorized(headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
-        .is_some_and(|value| value == TOKEN)
+        .is_some_and(|value| value == TOKEN || value == SECOND_TOKEN)
 }
 
 fn unauthorized() -> Response {
@@ -344,8 +352,14 @@ async fn login(Json(body): Json<Value>) -> Response {
         return Json(json!({"mfa": true, "totp": true, "ticket": "mock-ticket", "user_id": ME}))
             .into_response();
     }
+    if login.contains("second") {
+        return Json(json!({"token": SECOND_TOKEN, "user_id": "9"})).into_response();
+    }
     Json(json!({"token": TOKEN, "user_id": ME})).into_response()
 }
+
+/// The token of the second account: log in with an email containing "second".
+const SECOND_TOKEN: &str = "mock-token-2";
 
 async fn login_totp(Json(body): Json<Value>) -> Response {
     if body["ticket"] == "mock-ticket" && body["code"] == "123456" {
@@ -614,6 +628,14 @@ async fn games(State(app): State<App>, request: axum::extract::Request) -> Respo
         .map(str::to_owned)
         .collect();
     Json(app.world().games(&ids)).into_response()
+}
+
+async fn connections() -> Response {
+    Json(json!([
+        {"type": "github", "id": "1", "name": "mrkaffin-dev", "verified": true, "visibility": 1},
+        {"type": "spotify", "id": "2", "name": "MrKaffin", "verified": true, "visibility": 0}
+    ]))
+    .into_response()
 }
 
 async fn mentions(State(app): State<App>) -> Response {

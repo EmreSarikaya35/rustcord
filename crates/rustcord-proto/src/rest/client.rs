@@ -22,6 +22,19 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
 
+/// An account of another service linked to the user's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct Connection {
+    /// The service: `spotify`, `steam`, `github`, …
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub verified: bool,
+    /// 1 when shown on the profile, 0 when hidden.
+    pub visibility: u8,
+}
+
 /// A game of a profile's "Favorite Games" board.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Game {
@@ -805,6 +818,20 @@ impl Client {
             banner,
             accent,
         })
+    }
+
+    /// The accounts of other services linked to the user's own.
+    pub async fn connections(&self) -> Result<Vec<Connection>, RestError> {
+        Ok(self
+            .call(
+                Method::GET,
+                "GET /users/@me/connections",
+                "/users/@me/connections",
+                None,
+            )
+            .await?
+            .json()
+            .await?)
     }
 
     /// Names and covers of games, in the order asked.

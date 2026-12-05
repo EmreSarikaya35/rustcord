@@ -26,14 +26,87 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             Self::Account => t("My Account"),
+            Self::DataPrivacy => t("Data & Privacy"),
+            Self::Messaging => t("Messaging Permissions"),
+            Self::Notifications => t("Notifications"),
+            Self::Nitro => t("Nitro"),
+            Self::Boost => t("Server Boost"),
+            Self::Subscriptions => t("Subscriptions"),
+            Self::Gifts => t("Gift Inventory"),
+            Self::Billing => t("Billing"),
+            Self::Voice => t("Voice & Video"),
             Self::Appearance => t("Appearance"),
             Self::Accessibility => t("Accessibility"),
-            Self::Voice => t("Voice & Video"),
-            Self::Chat => t("Chat"),
-            Self::Notifications => t("Notifications"),
             Self::Keybinds => t("Keybinds"),
-            Self::Advanced => t("Advanced"),
+            Self::Language => t("Language & Time"),
+            Self::ActivityPrivacy => t("Activity Privacy"),
+            Self::Connections => t("Connected Apps"),
+            Self::Advanced => t("Developer"),
         }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Account => Icon::UserCircle,
+            Self::DataPrivacy => Icon::Shield,
+            Self::Messaging => Icon::Message,
+            Self::Notifications => Icon::Bell,
+            Self::Nitro => Icon::Nitro,
+            Self::Boost => Icon::Signal,
+            Self::Subscriptions => Icon::List,
+            Self::Gifts => Icon::Shop,
+            Self::Billing => Icon::IdCard,
+            Self::Voice => Icon::Mic,
+            Self::Appearance => Icon::Edit,
+            Self::Accessibility => Icon::Help,
+            Self::Keybinds => Icon::Settings,
+            Self::Language => Icon::At,
+            Self::ActivityPrivacy => Icon::Lock,
+            Self::Connections => Icon::Link,
+            Self::Advanced => Icon::File,
+        }
+    }
+
+    /// For the settings Discord keeps on its own servers in a form this
+    /// app does not write yet: what they are about and where to change them.
+    fn on_the_web(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::DataPrivacy => (
+                t("How Discord uses your data, and requesting a copy of it."),
+                "https://discord.com/settings/privacy-and-safety",
+            ),
+            Self::Messaging => (
+                t(
+                    "Who may send you direct messages and friend requests, and how unknown senders are filtered.",
+                ),
+                "https://discord.com/settings/privacy-and-safety",
+            ),
+            Self::Nitro => (
+                t("Your Nitro membership and its perks."),
+                "https://discord.com/settings/premium",
+            ),
+            Self::Boost => (
+                t("The server boosts you own and where they are used."),
+                "https://discord.com/settings/guild-boosting",
+            ),
+            Self::Subscriptions => (
+                t("What you are subscribed to and when it renews."),
+                "https://discord.com/settings/subscriptions",
+            ),
+            Self::Gifts => (
+                t("Gifts you bought or received, and redeeming a code."),
+                "https://discord.com/settings/inventory",
+            ),
+            Self::Billing => (
+                t("Payment methods and your past payments."),
+                "https://discord.com/settings/billing",
+            ),
+            Self::ActivityPrivacy => (
+                t("Whether others see the game you play, and which servers may show it."),
+                "https://discord.com/settings/activity-privacy",
+            ),
+            _ => return None,
+        })
     }
 }
 
@@ -265,9 +338,19 @@ impl AppView {
                 .px_2()
                 .flex()
                 .items_center()
+                .gap_2()
                 .rounded_lg()
                 .cursor_pointer()
                 .font_weight(FontWeight::MEDIUM)
+                .child(icon(
+                    target.icon(),
+                    20.0,
+                    if selected {
+                        theme::text_bright()
+                    } else {
+                        theme::text_muted()
+                    },
+                ))
                 .when(selected, |tab| {
                     tab.bg(theme::bg_selected())
                         .text_color(theme::text_bright())
@@ -344,14 +427,44 @@ impl AppView {
             .border_color(theme::divider())
             .child(profile)
             .child(tab(SettingsTab::Account))
+            .child(tab(SettingsTab::DataPrivacy))
+            .child(tab(SettingsTab::Messaging))
+            .child(tab(SettingsTab::Notifications))
+            .child(group(t("Billing Settings")))
+            .child(tab(SettingsTab::Nitro))
+            .child(tab(SettingsTab::Boost))
+            .child(tab(SettingsTab::Subscriptions))
+            .child(tab(SettingsTab::Gifts))
+            .child(tab(SettingsTab::Billing))
             .child(group(t("App Settings")))
+            .child(tab(SettingsTab::Voice))
             .child(tab(SettingsTab::Appearance))
             .child(tab(SettingsTab::Accessibility))
-            .child(tab(SettingsTab::Voice))
-            .child(tab(SettingsTab::Chat))
-            .child(tab(SettingsTab::Notifications))
             .child(tab(SettingsTab::Keybinds))
+            .child(tab(SettingsTab::Language))
+            .child(group(t("Activity Settings")))
+            .child(tab(SettingsTab::ActivityPrivacy))
+            .child(tab(SettingsTab::Connections))
+            .child(group(""))
             .child(tab(SettingsTab::Advanced))
+            .child(
+                div()
+                    .id("settings-log-out")
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_danger())
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child(icon(Icon::Logout, 20.0, theme::text_danger()))
+                    .child(t("Log Out"))
+                    .on_click(act(handle, Action::AskLogOut)),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -368,7 +481,10 @@ impl AppView {
             SettingsTab::Account => self
                 .render_account_settings(handle, window, cx)
                 .into_any_element(),
-            SettingsTab::Appearance => self.render_appearance_settings(handle).into_any_element(),
+            SettingsTab::Appearance => div()
+                .child(self.render_appearance_settings(handle))
+                .child(self.render_chat_settings(handle))
+                .into_any_element(),
             SettingsTab::Accessibility => self
                 .render_accessibility_settings(handle)
                 .into_any_element(),
@@ -376,12 +492,42 @@ impl AppView {
                 .child(self.render_voice_settings(handle))
                 .child(self.render_video_settings(handle))
                 .into_any_element(),
-            SettingsTab::Chat => self.render_chat_settings(handle).into_any_element(),
             SettingsTab::Notifications => {
                 self.render_notification_settings(handle).into_any_element()
             }
             SettingsTab::Keybinds => self.render_keybind_settings(handle).into_any_element(),
+            SettingsTab::Language => self.render_language_settings(handle).into_any_element(),
+            SettingsTab::Connections => self.render_connections(handle).into_any_element(),
             SettingsTab::Advanced => self.render_advanced_settings(handle).into_any_element(),
+            other => {
+                let (about, url) = other.on_the_web().unwrap_or_default();
+                div()
+                    .child(section(other.label()))
+                    .child(
+                        div()
+                            .pb_4()
+                            .text_color(theme::text_subtle())
+                            .child(about),
+                    )
+                    .child(
+                        div()
+                            .pb_4()
+                            .text_sm()
+                            .text_color(theme::text_muted())
+                            .child(t("Discord keeps these settings on its servers. They open on discord.com, where you change them with the same account.")),
+                    )
+                    .child(
+                        div().flex().child(
+                            super::widgets::button(
+                                "settings-on-web",
+                                t("Open in browser"),
+                                theme::accent(),
+                            )
+                            .on_click(act(handle, Action::OpenUrl(url.to_owned()))),
+                        ),
+                    )
+                    .into_any_element()
+            }
         };
         let close = div()
             .id("close-settings")
@@ -447,7 +593,10 @@ impl AppView {
                         .flex_col()
                         .items_center()
                         .overflow_y_scroll()
-                        .child(div().w_full().max_w(px(PAGE_WIDTH)).child(content)),
+                        .child(super::widgets::fade_in(
+                            ("settings-content", page as usize),
+                            div().w_full().max_w(px(PAGE_WIDTH)).child(content),
+                        )),
                 ),
         );
         backdrop(handle, 0.72).p(px(40.0)).child(modal)
@@ -800,20 +949,9 @@ impl AppView {
                     .on_click(act(handle, Action::SetTheme(palette))),
             );
         }
-        let mut languages = div().flex().flex_wrap().gap_2();
-        for choice_ in crate::i18n::LangChoice::ALL {
-            languages = languages.child(choice(
-                handle,
-                choice_.label(),
-                settings.language == choice_,
-                Action::SetLanguage(choice_),
-            ));
-        }
         div()
             .child(section(t("Theme")))
             .child(themes)
-            .child(section(t("Language")))
-            .child(languages)
             .child(section(t("Messages")))
             .child(toggle(
                 handle,
@@ -833,6 +971,23 @@ impl AppView {
                     Action::AdjustFontSize(1),
                 ),
             ))
+    }
+
+    fn render_language_settings(&self, handle: &Handle) -> Div {
+        let settings = &self.settings;
+        let mut languages = div().flex().flex_wrap().gap_2();
+        for choice_ in crate::i18n::LangChoice::ALL {
+            languages = languages.child(choice(
+                handle,
+                choice_.label(),
+                settings.language == choice_,
+                Action::SetLanguage(choice_),
+            ));
+        }
+        div()
+            .child(section(t("Language")))
+            .child(languages)
+            .child(section(t("Time Format")))
             .child(toggle(
                 handle,
                 t("12-hour clock"),
@@ -842,9 +997,96 @@ impl AppView {
             ))
     }
 
+    /// The accounts of other services linked to this one.
+    fn render_connections(&self, handle: &Handle) -> Div {
+        let mut list = div().flex().flex_col().gap_2();
+        match &self.connections {
+            None => list = list.child(div().text_color(theme::text_muted()).child(t("Loading…"))),
+            Some(found) if found.is_empty() => {
+                list = list.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(t("No accounts are connected.")),
+                );
+            }
+            Some(found) => {
+                for connection in found.iter() {
+                    list = list.child(
+                        div()
+                            .h(px(64.0))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme::divider())
+                            .child(icon(Icon::Link, 24.0, theme::text_muted()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::text_bright())
+                                            .child(connection.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme::text_muted())
+                                            .child(connection.kind.clone()),
+                                    ),
+                            )
+                            .child(div().text_sm().text_color(theme::text_subtle()).child(
+                                if connection.visibility == 1 {
+                                    t("Shown on profile")
+                                } else {
+                                    t("Hidden")
+                                },
+                            )),
+                    );
+                }
+            }
+        }
+        div().child(section(t("Connections"))).child(list).child(
+            div().pt_4().flex().child(
+                super::widgets::button(
+                    "connections-web",
+                    t("Manage in browser"),
+                    theme::bg_button(),
+                )
+                .on_click(act(
+                    handle,
+                    Action::OpenUrl("https://discord.com/settings/connections".to_owned()),
+                )),
+            ),
+        )
+    }
+
     fn render_accessibility_settings(&self, handle: &Handle) -> Div {
         let settings = &self.settings;
         div()
+            .child(section(t("Motion")))
+            .child(toggle(
+                handle,
+                t("Reduced motion"),
+                t("Show menus, windows and pages at once instead of fading them in."),
+                settings.reduce_motion,
+                Setting::ReduceMotion,
+            ))
+            .child(section(t("Animated pictures")))
+            .child(toggle(
+                handle,
+                t("Play GIFs automatically"),
+                t("Play animated GIFs, stickers and pictures as they appear. When off, they stay still."),
+                settings.play_gifs,
+                Setting::PlayGifs,
+            ))
             .child(section(t("Colors")))
             .child(toggle(
                 handle,

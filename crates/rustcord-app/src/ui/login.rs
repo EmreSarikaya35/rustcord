@@ -88,6 +88,53 @@ impl AppView {
                     }),
             );
 
+        // Accounts already logged in on this computer: one click away.
+        if !asking_code && !self.settings.accounts.is_empty() {
+            let handle = cx.weak_entity();
+            let mut saved = div().flex().flex_col().gap_1().pb_2();
+            for account in &self.settings.accounts {
+                saved = saved.child(
+                    div()
+                        .id(("saved-account", account.id))
+                        .h(px(44.0))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded_lg()
+                        .bg(theme::bg_input())
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::bg_selected()))
+                        .child(super::widgets::avatar(
+                            None,
+                            &account.name,
+                            account.id,
+                            28.0,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_bright())
+                                .child(account.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::text_muted())
+                                .child(account.username.clone()),
+                        )
+                        .on_click(super::widgets::act(
+                            &handle,
+                            super::Action::SwitchAccount(account.id),
+                        )),
+                );
+            }
+            card = card.child(label(t("SAVED ACCOUNTS"))).child(saved);
+        }
+
         if asking_code {
             card = card
                 .child(label(t("AUTHENTICATION CODE")))

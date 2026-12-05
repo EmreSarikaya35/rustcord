@@ -94,6 +94,17 @@ pub const BUILD_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 /// How long after a try, successful or not, the next one waits at least.
 pub const BUILD_RETRY_SECS: u64 = 6 * 60 * 60;
 
+/// An account the user logged in to, as the account switcher lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedAccount {
+    pub id: u64,
+    pub name: String,
+    pub username: String,
+    /// The hash of the avatar picture.
+    pub avatar: Option<String>,
+}
+
 /// Preferences kept in a small JSON file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,6 +162,13 @@ pub struct Settings {
     pub screen_share_fps: u8,
     /// Offer to copy the ids of things.
     pub developer_mode: bool,
+    /// Show things at once instead of fading them in.
+    pub reduce_motion: bool,
+    /// The accounts that can be switched to. Their tokens are in the
+    /// system keychain, never here.
+    pub accounts: Vec<SavedAccount>,
+    /// Play animated pictures instead of showing their first frame.
+    pub play_gifs: bool,
     pub keybinds: Keybinds,
     /// Whether shortcuts work while another window is in front.
     pub global_keybinds: bool,
@@ -193,6 +211,9 @@ impl Default for Settings {
             screen_share_height: 720,
             screen_share_fps: 15,
             developer_mode: true,
+            reduce_motion: false,
+            accounts: Vec::new(),
+            play_gifs: true,
             keybinds: Keybinds::default(),
             global_keybinds: true,
         }
@@ -276,11 +297,51 @@ pub mod token {
             let _ = entry.delete_credential();
         }
     }
+
+    /// The entry of one of several accounts, by its user id.
+    fn entry_of(account: u64) -> Option<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, &format!("{KEYRING_USER}:{account}")).ok()
+    }
+
+    pub fn load_for(account: u64) -> Option<String> {
+        entry_of(account)?
+            .get_password()
+            .ok()
+            .filter(|token| !token.is_empty())
+    }
+
+    pub fn store_for(account: u64, token: &str) -> bool {
+        entry_of(account).is_some_and(|entry| entry.set_password(token).is_ok())
+    }
+
+    pub fn forget_for(account: u64) {
+        if let Some(entry) = entry_of(account) {
+            let _ = entry.delete_credential();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_accounts_are_kept_without_any_token() {
+        let mut settings = Settings::default();
+        settings.accounts.push(SavedAccount {
+            id: 9,
+            name: "Kaffin Alt".to_owned(),
+            username: "kaffin.alt".to_owned(),
+            avatar: None,
+        });
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(!text.contains("token"));
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.accounts, settings.accounts);
+        // Files written before accounts existed still load.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.accounts.is_empty());
+    }
 
     fn defaults() -> Endpoints {
         Endpoints {

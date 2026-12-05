@@ -57,6 +57,14 @@ impl AppView {
         };
 
         let overlay = self.overlay.as_ref()?;
+        // One fade per kind of overlay: turning a page inside one does not
+        // play it again.
+        let kind = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::mem::discriminant(overlay).hash(&mut hasher);
+            hasher.finish()
+        };
         let element = match overlay {
             Overlay::SelfMenu(sub) => {
                 let sub = *sub;
@@ -302,7 +310,7 @@ impl AppView {
                     ),
                 ),
         };
-        Some(element.into_any_element())
+        Some(super::widgets::fade_in(("overlay", kind), element))
     }
 
     fn render_emoji_picker(
@@ -952,9 +960,9 @@ impl AppView {
                         })
                         .collect(),
                 ),
-                SelfSub::Accounts => (
-                    SELF_MENU_BOTTOM + 12.0,
-                    vec![
+                SelfSub::Accounts => {
+                    let cdn_base = self.endpoints.cdn.clone();
+                    let mut rows = vec![
                         self_row(
                             "self-account-current",
                             avatar_with_status(
@@ -971,7 +979,71 @@ impl AppView {
                             false,
                         )
                         .into_any_element(),
-                        self_rule().into_any_element(),
+                    ];
+                    let others: Vec<crate::config::SavedAccount> = self
+                        .settings
+                        .accounts
+                        .iter()
+                        .filter(|account| account.id != me.id.0)
+                        .cloned()
+                        .collect();
+                    for account in others {
+                        let picture = account
+                            .avatar
+                            .as_deref()
+                            .map(|hash| {
+                                format!("{cdn_base}/avatars/{}/{hash}.webp?size=64", account.id)
+                            })
+                            .and_then(|url| self.image(&url, 48, 48));
+                        // Its own little button takes the account off the list.
+                        let remove = div()
+                            .id(("self-account-remove", account.id))
+                            .size(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .hover(|style| style.bg(theme::bg_selected()))
+                            .child(icon(Icon::Close, 14.0, theme::text_muted()))
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click({
+                                let handle = handle.clone();
+                                let id = account.id;
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let _ = handle.update(cx, |this, cx| {
+                                        this.run(Action::RemoveAccount(id), window, cx);
+                                    });
+                                }
+                            });
+                        rows.push(
+                            self_row(
+                                ("self-account", account.id),
+                                super::widgets::avatar(picture, &account.name, account.id, 24.0)
+                                    .into_any_element(),
+                                account.name.clone(),
+                                Some(remove.into_any_element()),
+                                false,
+                            )
+                            .on_click(act(handle, Action::SwitchAccount(account.id)))
+                            .into_any_element(),
+                        );
+                    }
+                    rows.push(self_rule().into_any_element());
+                    rows.push(
+                        self_row(
+                            "self-add-account",
+                            icon(Icon::UserPlus, 18.0, theme::text_muted()).into_any_element(),
+                            t("Add an account"),
+                            None,
+                            false,
+                        )
+                        .on_click(act(handle, Action::AddAccount))
+                        .into_any_element(),
+                    );
+                    rows.push(
                         self_row(
                             "self-log-out",
                             icon(Icon::Logout, 18.0, theme::danger()).into_any_element(),
@@ -982,8 +1054,9 @@ impl AppView {
                         .text_color(theme::danger())
                         .on_click(act(handle, Action::AskLogOut))
                         .into_any_element(),
-                    ],
-                ),
+                    );
+                    (SELF_MENU_BOTTOM + 12.0, rows)
+                }
             };
             swallow_clicks(
                 floating()

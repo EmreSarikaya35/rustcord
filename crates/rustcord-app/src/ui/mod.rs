@@ -383,6 +383,11 @@ pub(crate) enum Action {
     /// Searches the GIF picker for one of its suggestions.
     GifCategory(SharedString),
     SendGif(SharedString),
+    /// Leaves this account logged in and shows the login screen for another.
+    AddAccount,
+    SwitchAccount(u64),
+    /// Forgets a saved account and its token.
+    RemoveAccount(u64),
     /// Puts a chosen filter or value into the search field.
     SearchFill(String),
     SendSticker(Id),
@@ -461,6 +466,8 @@ pub(crate) enum Setting {
     SpoilersAlways,
     NotificationPreview,
     DeveloperMode,
+    ReduceMotion,
+    PlayGifs,
 }
 
 /// One change to the notification settings of a server.
@@ -498,12 +505,21 @@ impl NotifyChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
     Account,
+    DataPrivacy,
+    Messaging,
+    Notifications,
+    Nitro,
+    Boost,
+    Subscriptions,
+    Gifts,
+    Billing,
+    Voice,
     Appearance,
     Accessibility,
-    Voice,
-    Chat,
-    Notifications,
     Keybinds,
+    Language,
+    ActivityPrivacy,
+    Connections,
     Advanced,
 }
 
@@ -695,6 +711,12 @@ pub struct AppView {
     /// Counts changes of the GIF search, so only the last one is looked up.
     gif_typed: u64,
     sticker_packs: Option<Rc<Vec<rustcord_proto::rest::StickerPack>>>,
+    /// The token of the running session and of the others used since the
+    /// app started; only ever kept in memory and in the system keychain.
+    session_token: Option<String>,
+    account_tokens: HashMap<u64, String>,
+    /// The linked accounts of other services; `None` until they arrive.
+    pub(crate) connections: Option<Rc<Vec<rustcord_proto::rest::Connection>>>,
     /// The messages that mention the user; `None` until they arrive.
     inbox_mentions: Option<Rc<Vec<(Id, Row)>>>,
     profile_note: Option<SharedString>,
@@ -938,6 +960,8 @@ impl AppView {
 
         let endpoints = Endpoints::from_env();
         let mut settings = Settings::load();
+        widgets::set_motion(!settings.reduce_motion);
+        crate::images::set_animated(settings.play_gifs);
         if !endpoints.is_custom() {
             backend::refresh_build_number(&mut settings);
         }
@@ -1015,6 +1039,9 @@ impl AppView {
             profiles_asked: HashSet::new(),
             profile_games: HashMap::new(),
             inbox_mentions: None,
+            session_token: None,
+            account_tokens: HashMap::new(),
+            connections: None,
             search_dismissed: false,
             gif_trending: None,
             gif_results: None,
@@ -1210,6 +1237,7 @@ impl AppView {
                     );
                 }
                 self.backend = Some(backend);
+                self.session_token = Some(token);
                 self.login.qr_task = None;
                 self.gate = MicGate::default();
                 self.sync_gate();
@@ -1260,10 +1288,92 @@ impl AppView {
         }
     }
 
-    fn log_out(&mut self, error: Option<SharedString>, forget: bool, cx: &mut Context<Self>) {
-        if forget && !self.endpoints.is_custom() {
-            config::token::forget();
+    /// Lists the signed-in account in the switcher and keeps its token for
+    /// coming back to it.
+    fn remember_account(&mut self) {
+        let Some(me) = self.store.me() else {
+            return;
+        };
+        let saved = config::SavedAccount {
+            id: me.id.0,
+            name: me.display_name().to_owned(),
+            username: me.username.clone(),
+            avatar: me.avatar.clone(),
+        };
+        if let Some(token) = &self.session_token
+            && self.account_tokens.get(&saved.id) != Some(token)
+        {
+            self.account_tokens.insert(saved.id, token.clone());
+            if !self.endpoints.is_custom() {
+                config::token::store_for(saved.id, token);
+            }
         }
+        match self.settings.accounts.iter_mut().find(|a| a.id == saved.id) {
+            Some(known) if *known == saved => {}
+            Some(known) => {
+                *known = saved;
+                self.settings.save();
+            }
+            None => {
+                self.settings.accounts.push(saved);
+                self.settings.save();
+            }
+        }
+    }
+
+    fn account_token(&self, account: u64) -> Option<String> {
+        self.account_tokens.get(&account).cloned().or_else(|| {
+            (!self.endpoints.is_custom())
+                .then(|| config::token::load_for(account))
+                .flatten()
+        })
+    }
+
+    fn switch_account(&mut self, account: u64, cx: &mut Context<Self>) {
+        if self.store.me().is_some_and(|me| me.id.0 == account) {
+            return;
+        }
+        match self.account_token(account) {
+            Some(token) => {
+                self.log_out(None, false, cx);
+                self.start_session(token, true, cx);
+            }
+            None => {
+                // Its token is gone: it has to log in again.
+                self.forget_account(account);
+                self.log_out(
+                    Some(t("That account has to log in again.").into()),
+                    false,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn forget_account(&mut self, account: u64) {
+        self.account_tokens.remove(&account);
+        if !self.endpoints.is_custom() {
+            config::token::forget_for(account);
+        }
+        self.settings.accounts.retain(|a| a.id != account);
+        self.settings.save();
+    }
+
+    fn log_out(&mut self, error: Option<SharedString>, forget: bool, cx: &mut Context<Self>) {
+        if forget {
+            if !self.endpoints.is_custom() {
+                config::token::forget();
+            }
+            if let Some(me) = self.store.me().map(|me| me.id.0) {
+                self.forget_account(me);
+            }
+        }
+        self.session_token = None;
+        self.profiles.clear();
+        self.profiles_asked.clear();
+        self.own_profile = None;
+        self.connections = None;
+        self.inbox_mentions = None;
         self.backend = None;
         self._events = None;
         self._ticker = None;
@@ -1445,6 +1555,9 @@ impl AppView {
                 // Without them the servers' own stickers still show.
                 self.sticker_packs = Some(Rc::new(result.unwrap_or_default()));
             }
+            BackendEvent::Connections(result) => {
+                self.connections = Some(Rc::new(result.unwrap_or_default()));
+            }
             BackendEvent::Mentions(result) => match result {
                 Ok(messages) => {
                     self.inbox_mentions = Some(Rc::new(self.detached_rows(Id(0), messages)));
@@ -1538,6 +1651,7 @@ impl AppView {
             BackendEvent::Stream { user, state } => self.on_stream(user, state, cx),
             BackendEvent::Capture { kind, on, error } => self.on_capture(kind, on, error, cx),
         }
+        self.remember_account();
         self.sync_video_wanted(cx);
     }
 
@@ -2848,11 +2962,21 @@ impl AppView {
                     Setting::SpoilersAlways => &mut self.settings.spoilers_always,
                     Setting::NotificationPreview => &mut self.settings.notification_preview,
                     Setting::DeveloperMode => &mut self.settings.developer_mode,
+                    Setting::ReduceMotion => &mut self.settings.reduce_motion,
+                    Setting::PlayGifs => &mut self.settings.play_gifs,
                 };
                 *flag = !*flag;
                 self.settings.save();
                 match setting {
                     Setting::GlobalKeybinds => self.apply_keybinds(),
+                    Setting::ReduceMotion => widgets::set_motion(!self.settings.reduce_motion),
+                    Setting::PlayGifs => {
+                        crate::images::set_animated(self.settings.play_gifs);
+                        // Pictures already decoded are fetched again as asked.
+                        for evicted in self.images.clear() {
+                            cx.drop_image(evicted, None);
+                        }
+                    }
                     Setting::Compact
                     | Setting::Clock12
                     | Setting::ShowMedia
@@ -2865,7 +2989,19 @@ impl AppView {
                 }
                 self.epoch += 1;
             }
-            Action::LogOut => self.log_out(None, true, cx),
+            Action::LogOut => {
+                self.log_out(None, true, cx);
+                // Another saved account takes over, if there is one.
+                if let Some(next) = self.settings.accounts.first().map(|a| a.id) {
+                    self.switch_account(next, cx);
+                }
+            }
+            Action::AddAccount => self.log_out(None, false, cx),
+            Action::SwitchAccount(account) => self.switch_account(account, cx),
+            Action::RemoveAccount(account) => {
+                close_overlay = false;
+                self.forget_account(account);
+            }
             Action::ShowOverlayProfile(user) => {
                 close_overlay = false;
                 self.overlay = Some(Overlay::Profile {
@@ -2948,6 +3084,9 @@ impl AppView {
                 self.recording = None;
                 if tab == SettingsTab::Voice {
                     self.command(Command::ListAudioDevices);
+                }
+                if tab == SettingsTab::Connections {
+                    self.command(Command::LoadConnections);
                 }
             }
             Action::SetTheme(palette) => {
@@ -3551,6 +3690,20 @@ impl Render for AppView {
             MainView::Friends(tab) => self.render_friends(tab, window, cx),
             MainView::Store(page) => self.render_store(page, cx),
         };
+        // Going somewhere else fades the new page in.
+        let place = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::mem::discriminant(&self.view).hash(&mut hasher);
+            if self.view == MainView::Chat {
+                self.selected_channel.hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        let main = widgets::fade_in(
+            ("page", place),
+            div().flex_1().min_w_0().h_full().flex().child(main),
+        );
         let (title, title_icon) = self.window_title();
         let body = div()
             .id("rustcord")
