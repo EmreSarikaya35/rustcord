@@ -1,5 +1,8 @@
 //! rustcord: a native chat client.
 
+// No console window next to the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod backend;
 mod capture;
 mod cdn;

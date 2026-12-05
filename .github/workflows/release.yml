@@ -1,0 +1,101 @@
+name: Build apps
+
+# Builds rustcord for macOS, Linux and Windows on every push to main and
+# publishes the three downloads as the "latest" release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-apps
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      # One system failing to build does not hold back the others.
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple silicon)
+            os: macos-15
+            file: rustcord-macos-arm64.zip
+          - name: Linux (x86_64)
+            os: ubuntu-22.04
+            file: rustcord-linux-x86_64.tar.gz
+          - name: Windows (x86_64)
+            os: windows-latest
+            file: rustcord-windows-x86_64.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libxcb1-dev libx11-xcb-dev libfontconfig1-dev libasound2-dev \
+            libegl1-mesa-dev libpipewire-0.3-dev libgbm-dev libdbus-1-dev libxrandr-dev libclang-dev
+      - name: Build
+        run: cargo build --release -p rustcord-app
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/bundle-macos.sh
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/rustcord
+          cp target/release/rustcord LICENSE README.md dist/rustcord/
+          tar -C dist -czf dist/${{ matrix.file }} rustcord
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/rustcord | Out-Null
+          Copy-Item target/release/rustcord.exe, LICENSE, README.md dist/rustcord/
+          Compress-Archive -Path dist/rustcord -DestinationPath dist/${{ matrix.file }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          retention-days: 3
+
+  publish:
+    name: Publish the latest release
+    needs: build
+    # Whatever did build is published.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -lh dist
+          test -n "$(ls dist)"
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/* \
+            --target "$GITHUB_SHA" \
+            --title "rustcord (latest build)" \
+            --notes "Built from ${GITHUB_SHA}.
+
+          - **macOS** (Apple silicon): unzip, then right-click rustcord.app and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine rustcord.app\`.
+          - **Linux** (x86_64): unpack and run \`./rustcord\`. Built on Ubuntu 22.04.
+          - **Windows** (x86_64): unzip and run rustcord.exe. It is not signed, so SmartScreen asks once: More info, Run anyway."
