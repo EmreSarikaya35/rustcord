@@ -87,9 +87,11 @@ impl AppView {
             }
             Overlay::EmojiPicker { position, message } => {
                 let (position, message) = (*position, *message);
+                let query = self.emoji_search.read(cx).value().trim().to_lowercase();
                 self.render_emoji_picker(
                     place(position, EMOJI_PICKER.0, EMOJI_PICKER.1),
                     message,
+                    query,
                     &handle,
                 )
             }
@@ -298,8 +300,14 @@ impl AppView {
         &mut self,
         at: (Pixels, Pixels),
         message: Option<Id>,
+        query: String,
         handle: &Handle,
     ) -> Div {
+        let searching = !query.is_empty();
+        let group = self
+            .emoji_group
+            .filter(|_| !searching)
+            .and_then(|index| emojis::Group::iter().nth(usize::from(index)));
         let cdn_base = self.endpoints.cdn.clone();
         let custom: Vec<(Emoji, Option<String>)> = self
             .selected_guild
@@ -308,10 +316,32 @@ impl AppView {
                 guild
                     .emojis
                     .iter()
+                    .filter(|e| {
+                        e.name
+                            .as_deref()
+                            .is_some_and(|name| name.to_lowercase().contains(&query))
+                    })
                     .map(|e| (e.clone(), cdn::emoji(&cdn_base, e, 40)))
                     .collect()
             })
+            .filter(|_| group.is_none())
             .unwrap_or_default();
+        // What the grid shows below the server's own: a search through every
+        // emoji, one group of them, or the usual ones.
+        let symbols: Vec<&'static str> = if searching {
+            emojis::iter()
+                .filter(|emoji| {
+                    emoji.name().contains(&query)
+                        || emoji.shortcodes().any(|code| code.contains(&query))
+                })
+                .take(90)
+                .map(emojis::Emoji::as_str)
+                .collect()
+        } else if let Some(group) = group {
+            group.emojis().map(emojis::Emoji::as_str).collect()
+        } else {
+            EMOJI.to_vec()
+        };
         let pick = |emoji: Emoji| match message {
             Some(message) => Action::React {
                 message,
@@ -342,6 +372,42 @@ impl AppView {
             .flex_wrap()
             .content_start()
             .overflow_y_scroll();
+        // Down the left: the usual ones first, then Unicode's groups.
+        const GROUPS: [&str; 9] = ["🙂", "👋", "🐻", "🍔", "✈️", "⚽", "💡", "🔣", "🏳️"];
+        let chosen = self.emoji_group.filter(|_| !searching);
+        let rail_button = |index: usize, symbol: &'static str, target: Option<u8>| {
+            div()
+                .id(("emoji-group", index))
+                .size(px(32.0))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(18.0))
+                .when(chosen == target && !searching, |button| {
+                    button.bg(theme::bg_selected())
+                })
+                .hover(|style| style.bg(theme::bg_selected()))
+                .child(symbol)
+                .on_click(act(handle, Action::EmojiGroup(target)))
+        };
+        let rail = div()
+            .w(px(40.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(rail_button(0, "🕘", None))
+            .child(div().w(px(24.0)).h(px(1.0)).bg(theme::divider()))
+            .children(
+                GROUPS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, symbol)| rail_button(index + 1, symbol, Some(index as u8))),
+            );
         let heading = |title: String| {
             div()
                 .w_full()
@@ -384,7 +450,7 @@ impl AppView {
         if has_custom {
             grid = grid.child(heading(t("Emoji").to_owned()));
         }
-        for symbol in EMOJI {
+        for symbol in &symbols {
             let emoji = Emoji {
                 id: None,
                 name: Some((*symbol).to_owned()),
@@ -413,20 +479,20 @@ impl AppView {
             )
             .child(
                 div()
-                    .h(px(36.0))
-                    .px_2()
-                    .flex()
+                    .px_1()
+                    .pb_1()
                     .flex_shrink_0()
-                    .items_center()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text_bright())
-                    .child(if message.is_some() {
-                        t("Add Reaction")
-                    } else {
-                        t("Emoji")
-                    }),
+                    .child(Input::new(&self.emoji_search).cleanable(true)),
             )
-            .child(grid),
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap_1()
+                    .child(rail)
+                    .child(grid),
+            ),
         )
     }
 
@@ -607,7 +673,7 @@ impl AppView {
 }
 
 /// Width and height of the emoji picker: nine emoji across, as in Discord.
-const EMOJI_PICKER: (f32, f32) = (466.0, 444.0);
+const EMOJI_PICKER: (f32, f32) = (498.0, 486.0);
 
 /// Width of the card above the user panel.
 const SELF_MENU_WIDTH: f32 = 300.0;

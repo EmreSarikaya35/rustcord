@@ -340,6 +340,7 @@ pub(crate) enum Action {
     OpenSwitcher,
     OpenSettings,
     StatusMenu,
+    EmojiGroup(Option<u8>),
     /// Back (`false`) or forward (`true`) through the conversations visited.
     Travel(bool),
     AskBlock(Id),
@@ -645,6 +646,9 @@ pub struct AppView {
     search_input: Entity<InputState>,
     /// Narrows the friends list by name.
     friends_search: Entity<InputState>,
+    emoji_search: Entity<InputState>,
+    /// The group of emoji the picker shows; `None` is the server's own and the usual ones.
+    emoji_group: Option<u8>,
     /// The username a friend request goes to.
     friend_name: Entity<InputState>,
     /// The username the last friend request went to.
@@ -704,6 +708,7 @@ impl AppView {
             (&self.login.code, t("6-digit code")),
             (&self.search_input, t("Search")),
             (&self.friends_search, t("Search")),
+            (&self.emoji_search, t("Find the perfect emoji")),
             (&self.friend_name, t("Enter a username")),
             (&self.topic_input, t("Topic")),
             (&self.profile_name, t("Display name")),
@@ -764,6 +769,7 @@ impl AppView {
         });
         let search_input = input(t("Search"), false, window, cx);
         let friends_search = input(t("Search"), false, window, cx);
+        let emoji_search = input(t("Find the perfect emoji"), false, window, cx);
         let friend_name = input(t("Enter a username"), false, window, cx);
         let prompt_input = input(t("Nickname"), false, window, cx);
         let topic_input = input(t("Topic"), false, window, cx);
@@ -793,6 +799,15 @@ impl AppView {
                     InputEvent::PressEnter { shift: false, .. } => this.submit_composer(window, cx),
                     InputEvent::Change => this.on_composer_changed(cx),
                     _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &emoji_search,
+                window,
+                |_, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -940,6 +955,8 @@ impl AppView {
             profile_note: None,
             search_input,
             friends_search,
+            emoji_search,
+            emoji_group: None,
             friend_name,
             friend_sent: None,
             switcher_input,
@@ -2666,11 +2683,20 @@ impl AppView {
                 let open = matches!(self.overlay, Some(Overlay::SelfMenu(Some(now))) if now == sub);
                 self.overlay = Some(Overlay::SelfMenu((!open).then_some(sub)));
             }
+            Action::EmojiGroup(group) => {
+                close_overlay = false;
+                self.emoji_group = group;
+            }
             Action::OpenEmojiPicker(message) => {
                 close_overlay = false;
                 self.overlay = Some(Overlay::EmojiPicker {
                     position: self.last_mouse,
                     message,
+                });
+                self.emoji_group = None;
+                self.emoji_search.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
                 });
             }
             Action::MessageMenu(message) => {
