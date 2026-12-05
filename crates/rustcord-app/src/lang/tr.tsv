@@ -625,7 +625,7 @@ That account has to log in again.	Bu hesabın yeniden giriş yapması gerekiyor.
 SAVED ACCOUNTS	KAYITLI HESAPLAR
 Keeps deleted messages on screen in red and shows what edited messages said before. Only while the app is open; nothing is saved.	Silinen mesajları ekranda kırmızı olarak tutar ve düzenlenen mesajların önceki halini gösterir. Yalnızca uygulama açıkken; hiçbir şey kaydedilmez.
 Lists the channels you have no permission to see, with a lock. You still cannot read their messages.	Görme iznin olmayan kanalları kilitli olarak listeler. Mesajlarını yine de okuyamazsın.
-Sends emoji you could only use with Nitro (animated, or from another server) as a picture link instead.	Yalnızca Nitro ile kullanabileceğin emojileri (hareketli ya da başka sunucudan) resim bağlantısı olarak gönderir.
+Sends emoji you could only use with Nitro (animated, or from another server) as a picture link, and opens 1080p, 1440p, source resolution and 60 FPS for screen sharing.	Yalnızca Nitro ile kullanabileceğin emojileri (hareketli ya da başka sunucudan) resim bağlantısı olarak gönderir; ekran paylaşımında 1080p, 1440p, kaynak çözünürlük ve 60 FPS'i açar.
 The file is too large.	Dosya çok büyük.
 There is no settings folder.	Ayarlar klasörü yok.
 A plugin is a file ending in .rhai.	Eklenti, .rhai ile biten bir dosyadır.
@@ -644,3 +644,7 @@ No plugins installed yet.	Henüz yüklü eklenti yok.
 Stopped: {error}	Durduruldu: {error}
 Install from file	Dosyadan yükle
 How to write a plugin	Eklenti nasıl yazılır
+Resolution	Çözünürlük
+1080p and above and 60 FPS open with the FakeNitro plugin.	1080p ve üstü ile 60 FPS, FakeNitro eklentisiyle açılır.
+Source	Kaynak
+Frame rate	Kare hızı

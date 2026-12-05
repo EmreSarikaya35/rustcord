@@ -36,17 +36,43 @@ impl Kind {
         }
     }
 
-    fn bits_per_second(self) -> u32 {
+    /// How much data a second pictures of this height are sent with.
+    fn bits_per_second(self, height: u32) -> u32 {
         match self {
             Kind::Camera => 1_500_000,
             // More for sharper and for smoother pictures, though less than
             // in proportion: neighboring pictures of a screen are alike.
             Kind::Screen => {
-                let sharp = if self.max_height() > 720 { 1.8 } else { 1.0 };
-                let smooth = if self.rate() > 15 { 1.6 } else { 1.0 };
-                (2_500_000.0 * sharp * smooth) as u32
+                let sharp = match height {
+                    0..=720 => 2_500_000.0,
+                    721..=1080 => 4_500_000.0,
+                    1081..=1440 => 7_000_000.0,
+                    _ => 9_000_000.0,
+                };
+                let smooth = match self.rate() {
+                    0..=15 => 1.0,
+                    16..=30 => 1.6,
+                    _ => 2.2,
+                };
+                (sharp * smooth) as u32
             }
         }
+    }
+}
+
+/// The height that stands for "as large as the screen is".
+pub const SOURCE_HEIGHT: u16 = 2160;
+/// The sharpest and smoothest stream offered without the FakeNitro plugin.
+pub const FREE_HEIGHT: u16 = 720;
+pub const FREE_RATE: u8 = 30;
+
+/// The quality a shared screen really gets: what was chosen, held to the
+/// free limits unless they are lifted.
+pub fn allowed_quality(height: u16, rate: u8, unlocked: bool) -> (u16, u8) {
+    if unlocked {
+        (height, rate)
+    } else {
+        (height.min(FREE_HEIGHT), rate.min(FREE_RATE))
     }
 }
 
@@ -72,11 +98,12 @@ pub fn shape_for(width: u32, height: u32, kind: Kind) -> VideoShape {
     let (width, height) = (width.max(2), height.max(2));
     let scale = f64::from(kind.max_height().min(height)) / f64::from(height);
     let even = |side: f64| ((side.round() as u32) / 2 * 2).max(2);
+    let height = even(f64::from(height) * scale);
     VideoShape {
         width: even(f64::from(width) * scale),
-        height: even(f64::from(height) * scale),
+        height,
         frames_per_second: kind.rate(),
-        bits_per_second: kind.bits_per_second(),
+        bits_per_second: kind.bits_per_second(height),
     }
 }
 
@@ -320,6 +347,17 @@ mod screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_quality_is_held_to_the_free_limits_unless_unlocked() {
+        assert_eq!(allowed_quality(1440, 60, false), (720, 30));
+        assert_eq!(allowed_quality(720, 15, false), (720, 15));
+        assert_eq!(allowed_quality(1440, 60, true), (1440, 60));
+        assert_eq!(
+            allowed_quality(SOURCE_HEIGHT, 60, true),
+            (SOURCE_HEIGHT, 60)
+        );
+    }
 
     #[test]
     fn large_sources_are_scaled_down_and_sides_are_even() {

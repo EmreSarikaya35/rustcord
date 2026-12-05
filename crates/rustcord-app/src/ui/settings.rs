@@ -1355,12 +1355,37 @@ impl AppView {
             (Some(_), false) => t("Your microphone sends whenever you speak.").into(),
             (None, _) => t("Push to talk needs a key: give it one under Keybinds.").into(),
         };
-        let quality = |label: &'static str, height: u16, fps: u8| {
+        let unlocked = settings.plugin(crate::plugins::Builtin::FakeNitro);
+        let (height_now, rate_now) = crate::capture::allowed_quality(
+            settings.screen_share_height,
+            settings.screen_share_fps,
+            unlocked,
+        );
+        // A quality above the free limits leads to the plugin that lifts
+        // them while that is switched off.
+        let quality = |label: SharedString, height: u16, fps: u8, selected: bool| {
+            let open = crate::capture::allowed_quality(height, fps, unlocked) == (height, fps);
             choice(
                 handle,
                 label,
-                settings.screen_share_height == height && settings.screen_share_fps == fps,
-                Action::SetScreenShare { height, fps },
+                selected,
+                if open {
+                    Action::SetScreenShare { height, fps }
+                } else {
+                    Action::SettingsPage(SettingsTab::Plugins)
+                },
+            )
+            .when(!open, |choice| choice.opacity(0.45))
+        };
+        let resolution = |label: &'static str, height: u16| {
+            quality(label.into(), height, rate_now, height_now == height)
+        };
+        let frames = |fps: u8| {
+            quality(
+                format!("{fps} FPS").into(),
+                height_now,
+                fps,
+                rate_now == fps,
             )
         };
         let mut modes = div().flex().flex_shrink_0().gap_2().child(choice(
@@ -1389,16 +1414,31 @@ impl AppView {
             .child(setting_row(t("Input mode"), mode_hint, modes))
             .child(section(t("Screen share")))
             .child(setting_row(
-                t("Stream quality"),
-                t("Sharper and smoother streams need a faster computer and connection."),
+                t("Resolution"),
+                if unlocked {
+                    t("Sharper and smoother streams need a faster computer and connection.")
+                } else {
+                    t("1080p and above and 60 FPS open with the FakeNitro plugin.")
+                },
                 div()
                     .flex()
                     .flex_shrink_0()
                     .gap_2()
-                    .child(quality("720p 15", 720, 15))
-                    .child(quality("720p 30", 720, 30))
-                    .child(quality("1080p 15", 1080, 15))
-                    .child(quality("1080p 30", 1080, 30)),
+                    .child(resolution("720p", 720))
+                    .child(resolution("1080p", 1080))
+                    .child(resolution("1440p", 1440))
+                    .child(resolution(t("Source"), crate::capture::SOURCE_HEIGHT)),
+            ))
+            .child(setting_row(
+                t("Frame rate"),
+                "",
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(frames(15))
+                    .child(frames(30))
+                    .child(frames(60)),
             ))
     }
 

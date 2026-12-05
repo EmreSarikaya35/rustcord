@@ -8,7 +8,7 @@ rustcord has two kinds of plugins. Both are found in **Settings → Plugins**, a
 | --- | --- |
 | MessageLogger | Keeps deleted messages on screen in red and shows what edited messages said before. It works only for messages that were on screen while the app was open; nothing is saved to disk. |
 | ShowHiddenChannels | Lists channels you have no permission to see, with a lock. Clicking one shows its name and topic. You still cannot read its messages. |
-| FakeNitro | Sends custom emoji you could only use with Nitro (animated, or from another server) as a link to the emoji picture. |
+| FakeNitro | Sends custom emoji you could only use with Nitro (animated, or from another server) as a link to the emoji picture. Also opens 1080p, 1440p, source resolution and 60 FPS for screen sharing (Settings → Voice & Video). |
 
 ## Your own plugins
 

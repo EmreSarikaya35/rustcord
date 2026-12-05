@@ -57,7 +57,7 @@ impl Builtin {
                 "Lists the channels you have no permission to see, with a lock. You still cannot read their messages.",
             ),
             Self::FakeNitro => t(
-                "Sends emoji you could only use with Nitro (animated, or from another server) as a picture link instead.",
+                "Sends emoji you could only use with Nitro (animated, or from another server) as a picture link, and opens 1080p, 1440p, source resolution and 60 FPS for screen sharing.",
             ),
         }
     }

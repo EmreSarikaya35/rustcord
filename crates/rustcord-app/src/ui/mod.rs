@@ -509,6 +509,17 @@ impl NotifyChange {
     }
 }
 
+/// Hands the chosen stream quality to the screen capture, held to what is
+/// offered without Nitro unless the FakeNitro plugin lifts that.
+fn apply_screen_quality(settings: &Settings) {
+    let (height, rate) = crate::capture::allowed_quality(
+        settings.screen_share_height,
+        settings.screen_share_fps,
+        settings.plugin(crate::plugins::Builtin::FakeNitro),
+    );
+    crate::capture::set_screen_quality(height, rate);
+}
+
 /// The pages of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
@@ -978,7 +989,7 @@ impl AppView {
             backend::refresh_build_number(&mut settings);
         }
         apply_palette(settings.theme, window, cx);
-        crate::capture::set_screen_quality(settings.screen_share_height, settings.screen_share_fps);
+        apply_screen_quality(&settings);
         let mut store = Store::new();
         store.set_message_log(settings.plugin(crate::plugins::Builtin::MessageLogger));
         let scripts = crate::plugins::Scripts::load(config::plugins_dir(), &settings.plugins);
@@ -3107,6 +3118,8 @@ impl AppView {
                 } else if key == crate::plugins::Builtin::MessageLogger.key() {
                     self.store.set_message_log(on);
                     self.sync_rows(false);
+                } else if key == crate::plugins::Builtin::FakeNitro.key() {
+                    apply_screen_quality(&self.settings);
                 }
                 self.epoch += 1;
             }
@@ -3252,7 +3265,7 @@ impl AppView {
                 self.settings.screen_share_height = height;
                 self.settings.screen_share_fps = fps;
                 self.settings.save();
-                crate::capture::set_screen_quality(height, fps);
+                apply_screen_quality(&self.settings);
             }
             Action::RecordKeybind(action) => {
                 close_overlay = false;
