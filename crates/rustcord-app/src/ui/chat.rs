@@ -585,12 +585,29 @@ impl AppView {
                                         .bordered(false),
                                 ),
                             )
-                            .child(div().pt(px(4.0)).child(icon_button(
-                                "emoji",
-                                Icon::Smile,
-                                handle,
-                                Action::OpenEmojiPicker(None),
-                            ))),
+                            .child(
+                                div()
+                                    .pt(px(4.0))
+                                    .flex()
+                                    .child(icon_button(
+                                        "gif",
+                                        Icon::Gif,
+                                        handle,
+                                        Action::OpenPicker(super::PickerTab::Gifs),
+                                    ))
+                                    .child(icon_button(
+                                        "sticker",
+                                        Icon::Sticker,
+                                        handle,
+                                        Action::OpenPicker(super::PickerTab::Stickers),
+                                    ))
+                                    .child(icon_button(
+                                        "emoji",
+                                        Icon::Smile,
+                                        handle,
+                                        Action::OpenPicker(super::PickerTab::Emoji),
+                                    )),
+                            ),
                     ),
             )
             .into_any_element()

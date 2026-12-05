@@ -12,7 +12,7 @@ use super::widgets::{
     Handle, act, avatar_with_status, backdrop, button, picture, status_color, status_label,
     swallow_clicks,
 };
-use super::{Action, AppView, MenuItem, Overlay, SelfSub};
+use super::{Action, AppView, MenuItem, Overlay, PickerTab, SelfSub};
 use crate::cdn;
 use crate::i18n::t;
 use crate::icons::Icon;
@@ -89,12 +89,17 @@ impl AppView {
                     ),
                 )
             }
-            Overlay::EmojiPicker { position, message } => {
-                let (position, message) = (*position, *message);
+            Overlay::EmojiPicker {
+                position,
+                message,
+                tab,
+            } => {
+                let (position, message, tab) = (*position, *message, *tab);
                 let query = self.emoji_search.read(cx).value().trim().to_lowercase();
                 self.render_emoji_picker(
                     place(position, EMOJI_PICKER.0, EMOJI_PICKER.1),
                     message,
+                    tab,
                     query,
                     &handle,
                 )
@@ -304,6 +309,7 @@ impl AppView {
         &mut self,
         at: (Pixels, Pixels),
         message: Option<Id>,
+        tab: PickerTab,
         query: String,
         handle: &Handle,
     ) -> Div {
@@ -468,6 +474,37 @@ impl AppView {
             index += 1;
         }
 
+        let body = match tab {
+            PickerTab::Emoji => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .gap_1()
+                .child(rail)
+                .child(grid),
+            PickerTab::Gifs => self.render_gifs(&query, handle),
+            PickerTab::Stickers => self.render_stickers(&query, handle),
+        };
+        let page = |id: &'static str, label: &'static str, this: PickerTab| {
+            div()
+                .id(id)
+                .h(px(28.0))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if tab == this {
+                    theme::text_bright()
+                } else {
+                    theme::text_subtle()
+                })
+                .when(tab == this, |page| page.bg(theme::bg_selected()))
+                .hover(|style| style.text_color(theme::text_bright()))
+                .child(t(label))
+                .on_click(act(handle, Action::OpenPicker(this)))
+        };
         backdrop(handle, 0.0).child(
             swallow_clicks(
                 floating()
@@ -481,6 +518,18 @@ impl AppView {
                     .flex_col()
                     .gap_1(),
             )
+            // Reactions are emoji only; the composer may send all three.
+            .children(message.is_none().then(|| {
+                div()
+                    .px_1()
+                    .pb_1()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(page("picker-gifs", "GIFs", PickerTab::Gifs))
+                    .child(page("picker-stickers", "Stickers", PickerTab::Stickers))
+                    .child(page("picker-emoji", "Emoji", PickerTab::Emoji))
+            }))
             .child(
                 div()
                     .px_1()
@@ -488,15 +537,7 @@ impl AppView {
                     .flex_shrink_0()
                     .child(Input::new(&self.emoji_search).cleanable(true)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap_1()
-                    .child(rail)
-                    .child(grid),
-            ),
+            .child(body),
         )
     }
 

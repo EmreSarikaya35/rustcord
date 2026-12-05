@@ -11,6 +11,7 @@ mod memo;
 mod moderation;
 mod overlays;
 mod panels;
+mod picker;
 pub mod rows;
 mod settings;
 mod sidebar;
@@ -186,6 +187,14 @@ pub(crate) enum SelfSub {
     Accounts,
 }
 
+/// A page of the picker that opens from the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerTab {
+    Gifs,
+    Stickers,
+    Emoji,
+}
+
 /// A page of the inbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InboxTab {
@@ -206,6 +215,7 @@ pub(crate) enum Overlay {
         position: Point<Pixels>,
         /// React to this message; `None` inserts into the composer.
         message: Option<Id>,
+        tab: PickerTab,
     },
     ImageViewer {
         url: String,
@@ -368,6 +378,12 @@ pub(crate) enum Action {
     Block(Id),
     SelfSub(SelfSub),
     OpenEmojiPicker(Option<Id>),
+    /// Opens the composer's picker on a page, or turns to it.
+    OpenPicker(PickerTab),
+    /// Searches the GIF picker for one of its suggestions.
+    GifCategory(SharedString),
+    SendGif(SharedString),
+    SendSticker(Id),
     MessageMenu(Id),
     JumpToIn {
         channel: Id,
@@ -663,6 +679,12 @@ pub struct AppView {
     profile_fetched: Option<(String, String)>,
     /// The user's own "about me", banner and banner color, for the card above the user panel.
     own_profile: Option<rustcord_proto::rest::Profile>,
+    gif_trending: Option<Rc<rustcord_proto::rest::GifTrending>>,
+    /// The GIFs found for a search; `None` inside while they load.
+    gif_results: Option<(String, Option<Rc<Vec<rustcord_proto::rest::Gif>>>)>,
+    /// Counts changes of the GIF search, so only the last one is looked up.
+    gif_typed: u64,
+    sticker_packs: Option<Rc<Vec<rustcord_proto::rest::StickerPack>>>,
     /// The messages that mention the user; `None` until they arrive.
     inbox_mentions: Option<Rc<Vec<(Id, Row)>>>,
     profile_note: Option<SharedString>,
@@ -827,8 +849,9 @@ impl AppView {
             cx.subscribe_in(
                 &emoji_search,
                 window,
-                |_, _, event: &InputEvent, _window, cx| {
+                |this, _, event: &InputEvent, _window, cx| {
                     if matches!(event, InputEvent::Change) {
+                        this.on_picker_typed(cx);
                         cx.notify();
                     }
                 },
@@ -976,6 +999,10 @@ impl AppView {
             profile_fetched: None,
             own_profile: None,
             inbox_mentions: None,
+            gif_trending: None,
+            gif_results: None,
+            gif_typed: 0,
+            sticker_packs: None,
             profile_note: None,
             search_input,
             friends_search,
@@ -1376,6 +1403,30 @@ impl AppView {
                         *rows = Rc::new(built.into_iter().map(|(_, row)| row).collect());
                     }
                 }
+            }
+            BackendEvent::GifsTrending(result) => match result {
+                Ok(trending) => self.gif_trending = Some(Rc::new(trending)),
+                Err(error) => {
+                    self.gif_trending = Some(Rc::default());
+                    self.notice = Some(error.into());
+                }
+            },
+            BackendEvent::Gifs { query, result } => {
+                if let Some((wanted, found)) = &mut self.gif_results
+                    && *wanted == query
+                {
+                    match result {
+                        Ok(gifs) => *found = Some(Rc::new(gifs)),
+                        Err(error) => {
+                            *found = Some(Rc::default());
+                            self.notice = Some(error.into());
+                        }
+                    }
+                }
+            }
+            BackendEvent::StickerPacks(result) => {
+                // Without them the servers' own stickers still show.
+                self.sticker_packs = Some(Rc::new(result.unwrap_or_default()));
             }
             BackendEvent::Mentions(result) => match result {
                 Ok(messages) => {
@@ -1942,6 +1993,7 @@ impl AppView {
                 content,
                 reply_to: self.reply_to.take(),
                 attachments: std::mem::take(&mut self.attachments),
+                stickers: Vec::new(),
                 failed: None,
             };
             self.send_pending(&pending);
@@ -1956,6 +2008,121 @@ impl AppView {
         cx.notify();
     }
 
+    /// Sends a message that was picked, not typed: a GIF or a sticker. What
+    /// is being written in the composer stays there.
+    fn send_now(&mut self, content: String, stickers: Vec<Id>, cx: &mut Context<Self>) {
+        let Some(channel) = self.selected_channel else {
+            return;
+        };
+        if !self.store.can_send(channel) {
+            return;
+        }
+        let since = self.last_sent.get(&channel).map(Instant::elapsed);
+        if let Some(left) = manage::slowmode_wait(self.store.slowmode(channel), since) {
+            self.notice = Some(
+                fill(
+                    t("Slow mode is on. You can write again in {span}."),
+                    &[("span", &manage::span(left))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.last_sent.insert(channel, Instant::now());
+        let pending = Pending {
+            nonce: new_nonce(),
+            channel,
+            content,
+            reply_to: self.reply_to.take(),
+            attachments: Vec::new(),
+            stickers,
+            failed: None,
+        };
+        self.send_pending(&pending);
+        self.pending.push(pending);
+        self.sync_rows(false);
+        self.list.scroll_to_end();
+    }
+
+    /// The language Discord is asked in for GIFs and sticker packs.
+    fn discord_locale() -> String {
+        match crate::i18n::lang() {
+            crate::i18n::Lang::Turkish => "tr".to_owned(),
+            crate::i18n::Lang::English => "en-US".to_owned(),
+        }
+    }
+
+    /// Prepares a page of the picker: its hint, an empty search, and what
+    /// it needs from Discord.
+    fn turn_picker(&mut self, tab: PickerTab, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = match tab {
+            PickerTab::Gifs => t("Search Klipy"),
+            PickerTab::Stickers => t("Find the perfect sticker"),
+            PickerTab::Emoji => t("Find the perfect emoji"),
+        };
+        self.emoji_group = None;
+        self.gif_results = None;
+        self.emoji_search.update(cx, |input, cx| {
+            input.set_placeholder(hint, window, cx);
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        match tab {
+            PickerTab::Gifs if self.gif_trending.is_none() => {
+                self.command(Command::LoadGifs(Self::discord_locale()));
+            }
+            PickerTab::Stickers if self.sticker_packs.is_none() => {
+                self.command(Command::LoadStickerPacks(Self::discord_locale()));
+            }
+            _ => {}
+        }
+    }
+
+    /// The picker's search changed. GIFs are looked up once typing pauses.
+    fn on_picker_typed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.overlay,
+            Some(Overlay::EmojiPicker {
+                tab: PickerTab::Gifs,
+                ..
+            })
+        ) {
+            return;
+        }
+        self.gif_typed += 1;
+        let typed = self.gif_typed;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.gif_typed == typed {
+                    this.search_gifs(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn search_gifs(&mut self, cx: &mut Context<Self>) {
+        let query = self.emoji_search.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            self.gif_results = None;
+        } else if self
+            .gif_results
+            .as_ref()
+            .is_none_or(|(now, _)| *now != query)
+        {
+            self.gif_results = Some((query.clone(), None));
+            self.command(Command::SearchGifs {
+                query,
+                locale: Self::discord_locale(),
+            });
+        }
+        cx.notify();
+    }
+
     fn send_pending(&self, pending: &Pending) {
         self.command(Command::Send {
             channel: pending.channel,
@@ -1963,6 +2130,7 @@ impl AppView {
             nonce: pending.nonce.clone(),
             reply_to: pending.reply_to,
             attachments: pending.attachments.clone(),
+            stickers: pending.stickers.clone(),
         });
     }
 
@@ -2760,13 +2928,34 @@ impl AppView {
                 self.overlay = Some(Overlay::EmojiPicker {
                     position: self.last_mouse,
                     message,
+                    tab: PickerTab::Emoji,
                 });
-                self.emoji_group = None;
+                self.turn_picker(PickerTab::Emoji, window, cx);
+            }
+            Action::OpenPicker(tab) => {
+                close_overlay = false;
+                // Turning the page keeps the picker where it stands.
+                let position = match self.overlay {
+                    Some(Overlay::EmojiPicker { position, .. }) => position,
+                    _ => self.last_mouse,
+                };
+                self.overlay = Some(Overlay::EmojiPicker {
+                    position,
+                    message: None,
+                    tab,
+                });
+                self.turn_picker(tab, window, cx);
+            }
+            Action::GifCategory(name) => {
+                close_overlay = false;
                 self.emoji_search.update(cx, |input, cx| {
                     input.set_value("", window, cx);
-                    input.focus(window, cx);
+                    input.insert(name.to_string(), window, cx);
                 });
+                self.search_gifs(cx);
             }
+            Action::SendGif(url) => self.send_now(url.to_string(), Vec::new(), cx),
+            Action::SendSticker(sticker) => self.send_now(String::new(), vec![sticker], cx),
             Action::MessageMenu(message) => {
                 let items = self.message_menu(message);
                 if !items.is_empty() {

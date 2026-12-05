@@ -54,6 +54,21 @@ pub fn sticker(cdn: &str, id: Id) -> String {
     format!("{cdn}/stickers/{id}.png?size=320")
 }
 
+/// A sticker as a picture for the picker. Animated GIF stickers live on the
+/// media host only.
+pub fn sticker_picture(cdn: &str, sticker: &rustcord_proto::model::Sticker) -> String {
+    if sticker.format_type == 4 {
+        let host = if cdn == "https://cdn.discordapp.com" {
+            "https://media.discordapp.net"
+        } else {
+            cdn
+        };
+        format!("{host}/stickers/{}.gif", sticker.id)
+    } else {
+        format!("{cdn}/stickers/{}.png?size=160", sticker.id)
+    }
+}
+
 /// The address of an attachment scaled down by the media proxy to at most
 /// the given size in device pixels.
 pub fn attachment_preview(attachment: &Attachment, width: u32, height: u32) -> String {

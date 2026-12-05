@@ -9,7 +9,7 @@ mod presence;
 mod user;
 
 pub use channel::{Channel, ChannelKind, ThreadMetadata};
-pub use guild::{Emoji, Guild, Member};
+pub use guild::{Emoji, Guild, Member, Sticker};
 pub use message::{
     Attachment, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider, Message,
     MessageKind, MessageReference, Reaction, StickerItem,

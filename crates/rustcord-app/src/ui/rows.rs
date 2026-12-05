@@ -132,6 +132,7 @@ pub struct Pending {
     pub content: String,
     pub reply_to: Option<Id>,
     pub attachments: Vec<std::path::PathBuf>,
+    pub stickers: Vec<Id>,
     pub failed: Option<String>,
 }
 
@@ -917,6 +918,7 @@ mod tests {
                 content: "one".into(),
                 reply_to: None,
                 attachments: vec![],
+                stickers: vec![],
                 failed: None,
             },
             Pending {
@@ -925,6 +927,7 @@ mod tests {
                 content: "two".into(),
                 reply_to: None,
                 attachments: vec![],
+                stickers: vec![],
                 failed: Some("no".into()),
             },
             Pending {
@@ -933,6 +936,7 @@ mod tests {
                 content: "elsewhere".into(),
                 reply_to: None,
                 attachments: vec![],
+                stickers: vec![],
                 failed: None,
             },
         ];

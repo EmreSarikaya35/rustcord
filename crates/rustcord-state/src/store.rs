@@ -54,6 +54,7 @@ pub struct GuildSummary {
     pub owner_id: Option<Id>,
     pub roles: Vec<Role>,
     pub emojis: Vec<Emoji>,
+    pub stickers: Vec<rustcord_proto::model::Sticker>,
     pub member_count: u32,
 }
 
@@ -739,6 +740,12 @@ impl Store {
                     Change::PeopleChanged,
                 ]
             }
+            Event::GuildStickersUpdate { guild_id, stickers } => {
+                if let Some(guild) = self.guilds.iter_mut().find(|g| g.id == *guild_id) {
+                    guild.stickers.clone_from(stickers);
+                }
+                Vec::new()
+            }
             Event::GuildEmojisUpdate { guild_id, emojis } => {
                 if let Some(guild) = self.guilds.iter_mut().find(|g| g.id == *guild_id) {
                     guild.emojis.clone_from(emojis);
@@ -1226,6 +1233,7 @@ impl Store {
             owner_id: guild.owner_id,
             roles: guild.roles.clone(),
             emojis: guild.emojis.clone(),
+            stickers: guild.stickers.clone(),
             member_count: guild.member_count,
         };
         for member in &guild.members {

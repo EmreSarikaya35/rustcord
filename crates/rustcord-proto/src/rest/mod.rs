@@ -5,8 +5,8 @@ mod error;
 mod ratelimit;
 
 pub use client::{
-    AuditEntry, Ban, Client, CreateMessage, Login, Profile, SearchPage, Upload, login, login_totp,
-    remote_auth_login,
+    AuditEntry, Ban, Client, CreateMessage, Gif, GifCategory, GifTrending, Login, Profile,
+    SearchPage, StickerPack, Upload, login, login_totp, remote_auth_login,
 };
 pub use error::RestError;
 

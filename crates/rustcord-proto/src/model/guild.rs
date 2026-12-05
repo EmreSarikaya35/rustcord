@@ -19,6 +19,7 @@ pub struct Guild {
     pub threads: Vec<Channel>,
     pub roles: Vec<Role>,
     pub emojis: Vec<Emoji>,
+    pub stickers: Vec<Sticker>,
     /// Only a few members are sent up front: at least the user themselves.
     pub members: Vec<Member>,
     pub voice_states: Vec<VoiceState>,
@@ -56,6 +57,8 @@ struct RawGuild {
     #[serde(default, deserialize_with = "lenient_vec")]
     emojis: Vec<Emoji>,
     #[serde(default, deserialize_with = "lenient_vec")]
+    stickers: Vec<Sticker>,
+    #[serde(default, deserialize_with = "lenient_vec")]
     members: Vec<Member>,
     #[serde(default, deserialize_with = "lenient_vec")]
     voice_states: Vec<VoiceState>,
@@ -82,6 +85,7 @@ impl<'de> Deserialize<'de> for Guild {
             threads: raw.threads,
             roles: raw.roles,
             emojis: raw.emojis,
+            stickers: raw.stickers,
             members: raw.members,
             voice_states,
             member_count: raw.member_count,
@@ -114,6 +118,30 @@ pub struct Member {
 impl Member {
     pub fn id(&self) -> Option<Id> {
         self.user_id.or(self.user.as_ref().map(|user| user.id))
+    }
+}
+
+/// A sticker of a server or of one of Discord's own packs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Sticker {
+    pub id: Id,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    /// Words the sticker is found by, separated by commas.
+    #[serde(default, deserialize_with = "null_default")]
+    pub tags: String,
+    /// 1 PNG, 2 APNG, 3 Lottie, 4 GIF.
+    #[serde(default, deserialize_with = "null_default")]
+    pub format_type: u8,
+    /// Whether the server may still use it (it may have lost boosts).
+    #[serde(default)]
+    pub available: Option<bool>,
+}
+
+impl Sticker {
+    /// Lottie stickers are animations in a format of their own, not pictures.
+    pub fn is_picture(&self) -> bool {
+        self.format_type != 3 && self.available != Some(false)
     }
 }
 

@@ -58,6 +58,8 @@ pub struct CreateMessage {
     pub nonce: Option<String>,
     pub reply_to: Option<Id>,
     pub attachments: Vec<Upload>,
+    /// Stickers sent with the message, at most three.
+    pub stickers: Vec<Id>,
 }
 
 /// A file to attach to a message.
@@ -111,6 +113,58 @@ pub struct AuditEntry {
     /// The target, when it is a user the log knows.
     pub target_user: Option<User>,
     pub reason: Option<String>,
+}
+
+/// An animated picture offered by the GIF picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct Gif {
+    pub title: String,
+    /// The page of the picture; sending it as a message shows the picture.
+    pub url: String,
+    /// The animation itself, in the format that was asked for.
+    pub src: String,
+    /// A still-capable picture of it.
+    pub gif_src: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Gif {
+    /// The address to draw in the picker.
+    pub fn picture(&self) -> &str {
+        if self.gif_src.is_empty() {
+            &self.src
+        } else {
+            &self.gif_src
+        }
+    }
+}
+
+/// A search the GIF picker suggests, with a picture for its tile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct GifCategory {
+    pub name: String,
+    pub src: String,
+}
+
+/// What the GIF picker shows before anything is typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct GifTrending {
+    pub categories: Vec<GifCategory>,
+    pub gifs: Vec<Gif>,
+}
+
+/// One of Discord's own sticker packs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct StickerPack {
+    pub id: Id,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub stickers: Vec<crate::model::Sticker>,
 }
 
 /// One page of search results.
@@ -350,6 +404,53 @@ impl Client {
         let route = format!("GET /channels/{channel}/pins");
         let path = format!("/channels/{channel}/pins");
         Self::messages_from(self.call(Method::GET, &route, &path, None).await?).await
+    }
+
+    /// The suggested searches and popular pictures of the GIF picker.
+    pub async fn gifs_trending(&self, locale: &str) -> Result<GifTrending, RestError> {
+        let path = format!("/gifs/trending?locale={}&media_format=webm", encode(locale));
+        Ok(self
+            .call(Method::GET, "GET /gifs/trending", &path, None)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Animated pictures matching a search.
+    pub async fn gifs_search(&self, query: &str, locale: &str) -> Result<Vec<Gif>, RestError> {
+        let path = format!(
+            "/gifs/search?q={}&media_format=webm&locale={}",
+            encode(query),
+            encode(locale)
+        );
+        let mut body: Value = self
+            .call(Method::GET, "GET /gifs/search", &path, None)
+            .await?
+            .json()
+            .await?;
+        // A bare list, or one wrapped like the trending page.
+        let list = if body.is_array() {
+            body
+        } else {
+            body["gifs"].take()
+        };
+        Ok(serde_json::from_value(list).unwrap_or_default())
+    }
+
+    /// Discord's own sticker packs.
+    pub async fn sticker_packs(&self, locale: &str) -> Result<Vec<StickerPack>, RestError> {
+        #[derive(serde::Deserialize)]
+        struct Packs {
+            #[serde(default)]
+            sticker_packs: Vec<StickerPack>,
+        }
+        let path = format!("/sticker-packs?locale={}", encode(locale));
+        let packs: Packs = self
+            .call(Method::GET, "GET /sticker-packs", &path, None)
+            .await?
+            .json()
+            .await?;
+        Ok(packs.sticker_packs)
     }
 
     /// The newest messages that mention the user, in every server.
@@ -915,11 +1016,14 @@ impl Client {
             nonce: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             message_reference: Option<Value>,
+            #[serde(skip_serializing_if = "<[Id]>::is_empty")]
+            sticker_ids: &'a [Id],
         }
         let body = Body {
             content: &message.content,
             nonce: message.nonce.as_deref(),
             message_reference: message.reply_to.map(|id| json!({"message_id": id})),
+            sticker_ids: &message.stickers,
         };
         let route = format!("POST /channels/{channel}/messages");
         let path = format!("/channels/{channel}/messages");

@@ -62,6 +62,7 @@ pub enum Command {
         nonce: String,
         reply_to: Option<Id>,
         attachments: Vec<PathBuf>,
+        stickers: Vec<Id>,
     },
     Edit {
         channel: Id,
@@ -90,6 +91,13 @@ pub enum Command {
     },
     LoadPins(Id),
     LoadMentions,
+    /// What the GIF picker shows first, in this language.
+    LoadGifs(String),
+    SearchGifs {
+        query: String,
+        locale: String,
+    },
+    LoadStickerPacks(String),
     Search {
         guild: Option<Id>,
         channel: Option<Id>,
@@ -338,6 +346,12 @@ pub enum BackendEvent {
         result: Result<Vec<Message>, String>,
     },
     Mentions(Result<Vec<Message>, String>),
+    GifsTrending(Result<rustcord_proto::rest::GifTrending, String>),
+    Gifs {
+        query: String,
+        result: Result<Vec<rustcord_proto::rest::Gif>, String>,
+    },
+    StickerPacks(Result<Vec<rustcord_proto::rest::StickerPack>, String>),
     SearchResults {
         query: String,
         result: Result<SearchPage, String>,
@@ -1008,6 +1022,7 @@ async fn run(command: Command, context: Arc<Context>) {
             nonce,
             reply_to,
             attachments,
+            stickers,
         } => {
             let error = match read_uploads(attachments).await {
                 Ok(attachments) => {
@@ -1016,6 +1031,7 @@ async fn run(command: Command, context: Arc<Context>) {
                         nonce: Some(nonce.clone()),
                         reply_to,
                         attachments,
+                        stickers,
                     };
                     // The message itself arrives over the gateway.
                     rest.send_message(channel, &message)
@@ -1065,6 +1081,16 @@ async fn run(command: Command, context: Arc<Context>) {
             channel,
             result: rest.get_pins(channel).await.map_err(describe),
         }),
+        Command::LoadGifs(locale) => Some(BackendEvent::GifsTrending(
+            rest.gifs_trending(&locale).await.map_err(describe),
+        )),
+        Command::SearchGifs { query, locale } => Some(BackendEvent::Gifs {
+            result: rest.gifs_search(&query, &locale).await.map_err(describe),
+            query,
+        }),
+        Command::LoadStickerPacks(locale) => Some(BackendEvent::StickerPacks(
+            rest.sticker_packs(&locale).await.map_err(describe),
+        )),
         Command::LoadMentions => Some(BackendEvent::Mentions(
             rest.get_mentions().await.map_err(describe),
         )),

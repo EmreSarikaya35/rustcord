@@ -100,6 +100,7 @@ async fn send_message_with_reply() {
                 nonce: Some("n1".into()),
                 reply_to: Some(Id(10)),
                 attachments: Vec::new(),
+                stickers: Vec::new(),
             },
         )
         .await
@@ -125,6 +126,7 @@ async fn send_message_plain_omits_optional_keys() {
                 nonce: None,
                 reply_to: None,
                 attachments: Vec::new(),
+                stickers: Vec::new(),
             },
         )
         .await
@@ -188,6 +190,7 @@ async fn retries_after_429() {
                 nonce: None,
                 reply_to: None,
                 attachments: Vec::new(),
+                stickers: Vec::new(),
             },
         )
         .await
@@ -217,6 +220,7 @@ async fn gives_up_after_three_retries() {
                 nonce: None,
                 reply_to: None,
                 attachments: Vec::new(),
+                stickers: Vec::new(),
             },
         )
         .await
@@ -368,6 +372,7 @@ async fn captcha_response_maps_to_error() {
                 nonce: None,
                 reply_to: None,
                 attachments: Vec::new(),
+                stickers: Vec::new(),
             },
         )
         .await
@@ -605,4 +610,62 @@ async fn bans_audit_log_and_channel_permissions() {
         .unwrap();
     client.delete_overwrite(Id(20), Id(9)).await.unwrap();
     client.unban(Id(5), Id(7)).await.unwrap();
+}
+
+#[test]
+fn guild_stickers_are_read() {
+    let guild: rustcord_proto::model::Guild = serde_json::from_value(json!({
+        "id": "100", "properties": {"name": "G"},
+        "stickers": [
+            {"id": "7101", "name": "Wave", "tags": "wave", "type": 2, "format_type": 1, "guild_id": "100", "available": true},
+            {"id": "7104", "name": "Lottie", "tags": "x", "type": 2, "format_type": 3, "available": true}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(guild.stickers.len(), 2);
+    assert!(guild.stickers[0].is_picture());
+    assert!(!guild.stickers[1].is_picture());
+}
+
+#[tokio::test]
+async fn send_message_with_a_sticker() {
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/channels/20/messages"))
+        .and(body_json(json!({"content": "", "sticker_ids": ["7"]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message(11)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client
+        .send_message(
+            Id(20),
+            &CreateMessage {
+                content: String::new(),
+                nonce: None,
+                reply_to: None,
+                attachments: Vec::new(),
+                stickers: vec![Id(7)],
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn gif_search_reads_a_bare_list() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/gifs/search"))
+        .and(wiremock::matchers::query_param("q", "cat nap"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "a", "title": "A", "url": "https://klipy.com/gifs/a", "src": "https://x/a.webm",
+             "gif_src": "https://x/a.webp", "width": 640, "height": 428, "preview": null}
+        ])))
+        .mount(&server)
+        .await;
+    let found = client.gifs_search("cat nap", "tr").await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].picture(), "https://x/a.webp");
+    assert_eq!(found[0].url, "https://klipy.com/gifs/a");
 }

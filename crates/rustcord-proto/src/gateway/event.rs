@@ -93,6 +93,10 @@ pub enum Event {
         guild_id: Id,
         emojis: Vec<Emoji>,
     },
+    GuildStickersUpdate {
+        guild_id: Id,
+        stickers: Vec<crate::model::Sticker>,
+    },
     GuildMemberUpdate {
         guild_id: Id,
         member: Box<Member>,
@@ -609,6 +613,10 @@ impl Event {
             "GUILD_ROLE_DELETE" => Event::GuildRoleDelete {
                 guild_id: id(&d, "guild_id")?,
                 role_id: id(&d, "role_id")?,
+            },
+            "GUILD_STICKERS_UPDATE" => Event::GuildStickersUpdate {
+                guild_id: id(&d, "guild_id")?,
+                stickers: take_vec(&mut d, "stickers"),
             },
             "GUILD_EMOJIS_UPDATE" => Event::GuildEmojisUpdate {
                 guild_id: id(&d, "guild_id")?,

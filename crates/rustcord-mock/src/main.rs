@@ -90,6 +90,9 @@ async fn main() {
         .route("/channels/{channel}/typing", post(typing))
         .route("/channels/{channel}/pins", get(pins))
         .route("/users/@me/mentions", get(mentions))
+        .route("/gifs/trending", get(gifs_trending))
+        .route("/gifs/search", get(gifs_search))
+        .route("/sticker-packs", get(sticker_packs))
         .route("/channels/{channel}/pins/{message}", put(pin).delete(unpin))
         .route(
             "/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
@@ -584,6 +587,19 @@ async fn no_content() -> StatusCode {
 
 async fn pins(State(app): State<App>, Path(channel): Path<String>) -> Response {
     Json(app.world().pins(&channel)).into_response()
+}
+
+async fn gifs_trending(State(app): State<App>) -> Response {
+    Json(app.world().gifs_trending()).into_response()
+}
+
+async fn gifs_search(State(app): State<App>, Query(params): Params) -> Response {
+    let query = params.get("q").map(String::as_str).unwrap_or("");
+    Json(app.world().gifs_search(query)).into_response()
+}
+
+async fn sticker_packs(State(app): State<App>) -> Response {
+    Json(app.world().sticker_packs()).into_response()
 }
 
 async fn mentions(State(app): State<App>) -> Response {

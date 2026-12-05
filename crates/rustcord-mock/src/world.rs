@@ -569,10 +569,16 @@ impl World {
                     "properties": self.guild_event(),
                     "roles": self.roles,
                     "emojis": [{"id": "7001", "name": "ferris", "animated": false}, {"id": "7002", "name": "partyferris", "animated": true}],
+                    "stickers": [
+                        {"id": "7101", "name": "Ferris wave", "tags": "wave,hello", "type": 2, "format_type": 1, "guild_id": "100", "available": true},
+                        {"id": "7102", "name": "Borrow checker", "tags": "angry,compile", "type": 2, "format_type": 1, "guild_id": "100", "available": true},
+                        {"id": "7103", "name": "It compiles", "tags": "party,yes", "type": 2, "format_type": 4, "guild_id": "100", "available": true},
+                        {"id": "7104", "name": "Lottie crab", "tags": "crab", "type": 2, "format_type": 3, "guild_id": "100", "available": true}
+                    ],
                     "channels": self.channels_100(),
                     "threads": [{"id": "130", "type": 11, "name": "Async traits megathread", "parent_id": "101",
                         "thread_metadata": {"archived": false, "locked": false}, "last_message_id": null}],
-                    "stickers": [], "stage_instances": [], "guild_scheduled_events": []
+                    "stage_instances": [], "guild_scheduled_events": []
                 },
                 {
                     "id": "200", "member_count": 48213, "large": true, "data_mode": "full", "joined_at": "2025-01-01T00:00:00+00:00",
@@ -755,6 +761,12 @@ impl World {
         if content.contains(&format!("<@{ME}>")) {
             message["mentions"] = json!([user(ME)]);
         }
+        if let Some(stickers) = body["sticker_ids"].as_array() {
+            message["sticker_items"] = stickers
+                .iter()
+                .map(|id| json!({"id": id, "name": "Sticker", "format_type": 1}))
+                .collect();
+        }
         if let Some(reference) = body["message_reference"]["message_id"].as_str() {
             message["type"] = json!(19);
             message["message_reference"] = json!({"message_id": reference, "channel_id": channel});
@@ -830,6 +842,66 @@ impl World {
             .flatten()
             .filter(|m| m["pinned"] == true);
         Value::Array(pinned.rev().cloned().collect())
+    }
+
+    fn gif(&self, slug: &str, index: u32) -> Value {
+        let base = &self.base;
+        let height = 280 + (index * 97) % 300;
+        json!({
+            "id": format!("{slug}-{index}"), "title": format!("{slug} {index}"),
+            "url": format!("https://klipy.com/gifs/{slug}-{index}"),
+            "src": format!("{base}/cdn/gifs/{slug}-{index}.webm"),
+            "gif_src": format!("{base}/cdn/gifs/{slug}-{index}.webp?size=256"),
+            "width": 480, "height": height,
+            "preview": format!("{base}/cdn/gifs/{slug}-{index}.webm")
+        })
+    }
+
+    /// What the GIF picker shows before a search.
+    pub fn gifs_trending(&self) -> Value {
+        let base = &self.base;
+        let names = [
+            "hello",
+            "lol",
+            "love",
+            "happy birthday",
+            "thank you",
+            "excited",
+            "yes",
+            "no",
+            "sorry",
+            "happy",
+            "sad",
+            "good morning",
+        ];
+        let categories: Vec<Value> = names
+            .iter()
+            .map(|name| {
+                let file = name.replace(' ', "-");
+                json!({"name": name, "src": format!("{base}/cdn/gifs/tile-{file}.webp?size=256")})
+            })
+            .collect();
+        json!({"categories": categories, "gifs": [self.gif("trending", 0)]})
+    }
+
+    /// GIFs for a search; "nothing" finds none.
+    pub fn gifs_search(&self, query: &str) -> Value {
+        if query == "nothing" {
+            return json!([]);
+        }
+        let slug = query.replace(' ', "-");
+        Value::Array((0..14).map(|index| self.gif(&slug, index)).collect())
+    }
+
+    pub fn sticker_packs(&self) -> Value {
+        json!({"sticker_packs": [{
+            "id": "7200", "name": "Wumpus Beyond", "description": "", "sku_id": "7200",
+            "stickers": [
+                {"id": "7201", "name": "Wave", "tags": "hello,hi", "type": 1, "format_type": 3, "pack_id": "7200"},
+                {"id": "7202", "name": "Thumbs up", "tags": "yes,ok", "type": 1, "format_type": 2, "pack_id": "7200"},
+                {"id": "7203", "name": "Sad", "tags": "cry", "type": 1, "format_type": 2, "pack_id": "7200"}
+            ]
+        }]})
     }
 
     /// The messages that mention the signed-in user, newest first.
