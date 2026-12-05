@@ -46,8 +46,11 @@ impl AppView {
             let x = f32::from(position.x)
                 .min(f32::from(viewport.width) - width - 8.0)
                 .max(8.0);
-            let y = f32::from(position.y)
-                .min(f32::from(viewport.height) - height - 8.0)
+            // Overlays are laid out below the title strip; the pointer is
+            // measured from the top of the window.
+            let strip = theme::TITLE_BAR_HEIGHT;
+            let y = (f32::from(position.y) - strip)
+                .min(f32::from(viewport.height) - strip - height - 8.0)
                 .max(8.0);
             (px(x), px(y))
         };
@@ -83,7 +86,11 @@ impl AppView {
             }
             Overlay::EmojiPicker { position, message } => {
                 let (position, message) = (*position, *message);
-                self.render_emoji_picker(place(position, 344.0, 380.0), message, &handle)
+                self.render_emoji_picker(
+                    place(position, EMOJI_PICKER.0, EMOJI_PICKER.1),
+                    message,
+                    &handle,
+                )
             }
             Overlay::ImageViewer { url, width, height } => {
                 let (url, width, height) = (url.clone(), *width, *height);
@@ -123,7 +130,7 @@ impl AppView {
             }
             Overlay::Profile { user, position } => {
                 let (user, position) = (*user, *position);
-                self.render_profile(user, place(position, 300.0, 360.0), &handle)?
+                self.render_profile(user, place(position, 300.0, 420.0), &handle)?
             }
             Overlay::Switcher => {
                 let results = self.switcher_results(cx);
@@ -286,7 +293,7 @@ impl AppView {
                 guild
                     .emojis
                     .iter()
-                    .map(|e| (e.clone(), cdn::emoji(&cdn_base, e, 24)))
+                    .map(|e| (e.clone(), cdn::emoji(&cdn_base, e, 40)))
                     .collect()
             })
             .unwrap_or_default();
@@ -302,13 +309,13 @@ impl AppView {
         let cell = |index: usize| {
             div()
                 .id(("emoji", index))
-                .size(px(36.0))
+                .size(px(48.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_md()
                 .cursor_pointer()
-                .text_size(px(22.0))
+                .text_size(px(32.0))
                 .hover(|style| style.bg(theme::bg_selected()))
         };
 
@@ -320,14 +327,34 @@ impl AppView {
             .flex_wrap()
             .content_start()
             .overflow_y_scroll();
+        let heading = |title: String| {
+            div()
+                .w_full()
+                .h(px(32.0))
+                .px_1()
+                .flex()
+                .items_center()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_muted())
+                .child(title)
+        };
+        let server = self
+            .selected_guild
+            .and_then(|guild| self.store.guild(guild))
+            .map(|guild| guild.name.clone());
+        if let Some(name) = server.filter(|_| !custom.is_empty()) {
+            grid = grid.child(heading(name));
+        }
+        let has_custom = !custom.is_empty();
         let mut index = 0;
         for (emoji, url) in custom {
-            let image = url.as_deref().and_then(|url| self.image(url, 48, 48));
+            let image = url.as_deref().and_then(|url| self.image(url, 80, 80));
             let label = emoji.name.clone().unwrap_or_default();
             grid = grid.child(
                 cell(index)
                     .child(match image {
-                        Some(image) => picture(Some(image), 24.0, 24.0).into_any_element(),
+                        Some(image) => picture(Some(image), 40.0, 40.0).into_any_element(),
                         None => div()
                             .text_size(px(9.0))
                             .text_color(theme::text_muted())
@@ -338,6 +365,9 @@ impl AppView {
                     .on_click(act(handle, pick(emoji))),
             );
             index += 1;
+        }
+        if has_custom {
+            grid = grid.child(heading(t("Emoji").to_owned()));
         }
         for symbol in EMOJI {
             let emoji = Emoji {
@@ -359,22 +389,26 @@ impl AppView {
                     .absolute()
                     .left(at.0)
                     .top(at.1)
-                    .w(px(344.0))
-                    .h(px(380.0))
-                    .p_3()
+                    .w(px(EMOJI_PICKER.0))
+                    .h(px(EMOJI_PICKER.1))
+                    .p_2()
                     .flex()
                     .flex_col()
-                    .gap_2(),
+                    .gap_1(),
             )
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
+                    .h(px(36.0))
+                    .px_2()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_bright())
                     .child(if message.is_some() {
-                        t("ADD REACTION")
+                        t("Add Reaction")
                     } else {
-                        t("EMOJI")
+                        t("Emoji")
                     }),
             )
             .child(grid),
@@ -436,7 +470,12 @@ impl AppView {
                 .flex_col()
                 .overflow_hidden(),
         )
-        .child(div().h(px(60.0)).bg(theme::avatar_color(user.0)))
+        .child(
+            div()
+                .h(px(105.0))
+                .flex_shrink_0()
+                .bg(theme::avatar_color(user.0)),
+        )
         .child(div().px_4().mt(px(-40.0)).child(avatar_with_status(
             image,
             &name,
@@ -551,6 +590,9 @@ impl AppView {
         Some(backdrop(handle, 0.0).child(card))
     }
 }
+
+/// Width and height of the emoji picker: nine emoji across, as in Discord.
+const EMOJI_PICKER: (f32, f32) = (466.0, 444.0);
 
 /// Width of the card above the user panel.
 const SELF_MENU_WIDTH: f32 = 300.0;
