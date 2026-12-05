@@ -724,3 +724,22 @@ async fn profile_reads_badges_and_shared_servers() {
     assert_eq!(profile.badges[0].icon, "h1");
     assert_eq!(profile.mutual_guilds, vec![Id(5), Id(6)]);
 }
+
+#[tokio::test]
+async fn games_come_back_in_the_order_asked() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/games"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "2", "name": "B", "icon_hash": "i2", "media": {"cover": null, "cover_url": null}},
+            {"id": "1", "name": "A", "icon_hash": "i1",
+             "media": {"cover": {"type": "url", "value": "https://x/c.jpg"}}}
+        ])))
+        .mount(&server)
+        .await;
+    let games = client.games(&[Id(1), Id(2)]).await.unwrap();
+    assert_eq!(games[0].name, "A");
+    assert_eq!(games[0].cover.as_deref(), Some("https://x/c.jpg"));
+    assert_eq!(games[1].cover, None);
+    assert_eq!(games[1].icon.as_deref(), Some("i2"));
+}

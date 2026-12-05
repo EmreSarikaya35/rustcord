@@ -91,6 +91,8 @@ pub enum Command {
     },
     LoadPins(Id),
     LoadMentions,
+    /// The games of a user's board.
+    LoadGames(Id, Vec<Id>),
     /// What the GIF picker shows first, in this language.
     LoadGifs(String),
     SearchGifs {
@@ -349,6 +351,10 @@ pub enum BackendEvent {
         result: Result<Vec<Message>, String>,
     },
     Mentions(Result<Vec<Message>, String>),
+    Games {
+        user: Id,
+        games: Vec<rustcord_proto::rest::Game>,
+    },
     GifsTrending(Result<rustcord_proto::rest::GifTrending, String>),
     Gifs {
         query: String,
@@ -1094,6 +1100,11 @@ async fn run(command: Command, context: Arc<Context>) {
         Command::LoadStickerPacks(locale) => Some(BackendEvent::StickerPacks(
             rest.sticker_packs(&locale).await.map_err(describe),
         )),
+        Command::LoadGames(user, ids) => rest
+            .games(&ids)
+            .await
+            .ok()
+            .map(|games| BackendEvent::Games { user, games }),
         Command::LoadMentions => Some(BackendEvent::Mentions(
             rest.get_mentions().await.map_err(describe),
         )),

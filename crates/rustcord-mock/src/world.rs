@@ -1135,8 +1135,28 @@ impl World {
                 "accent_color": 0x0035_6bc4 + number * 0x0010_2030 % 0x00ff_ffff, "banner": null},
             "badges": badges,
             "mutual_guilds": [{"id": "100", "nick": null}, {"id": "200", "nick": null}],
+            "widgets": [{"id": "9900", "updated_at": "2026-11-22T16:47:18+00:00", "data": {"type": "played_games",
+                "games": (0..5 + number % 3).map(|n| json!({"game_id": (9901 + n).to_string(), "comment": null, "tags": []})).collect::<Vec<_>>()}}],
             "mutual_friends": [], "connected_accounts": [], "premium_type": 0
         })
+    }
+
+    /// Details of games; the third has no cover, only an icon.
+    pub fn games(&self, ids: &[String]) -> Value {
+        let base = &self.base;
+        Value::Array(
+            ids.iter()
+                .map(|id| {
+                    let cover = if id == "9903" {
+                        Value::Null
+                    } else {
+                        json!({"type": "url", "value": format!("{base}/cdn/games/{id}.jpg?size=256")})
+                    };
+                    json!({"id": id, "name": format!("Game {id}"), "icon_hash": format!("icon{id}"),
+                        "media": {"cover": cover}})
+                })
+                .collect(),
+        )
     }
 
     pub fn set_profile(&mut self, patch: &Value) -> Value {

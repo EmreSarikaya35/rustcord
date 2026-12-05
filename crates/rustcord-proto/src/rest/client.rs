@@ -22,6 +22,17 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
 
+/// A game of a profile's "Favorite Games" board.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Game {
+    pub id: Id,
+    pub name: String,
+    /// The address of its cover, used as given.
+    pub cover: Option<String>,
+    /// The hash of the application icon, shown when there is no cover.
+    pub icon: Option<String>,
+}
+
 /// An emblem on a profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
@@ -41,6 +52,8 @@ pub struct Profile {
     pub badges: Vec<Badge>,
     /// The servers the user shares with whoever asked.
     pub mutual_guilds: Vec<Id>,
+    /// The games of the "Favorite Games" board, in its order.
+    pub games: Vec<Id>,
     pub bio: String,
     pub pronouns: String,
     /// The hash of the banner picture.
@@ -774,15 +787,55 @@ impl Client {
             .as_u64()
             .or(body["user"]["accent_color"].as_u64())
             .and_then(|color| u32::try_from(color).ok());
+        let games = body["widgets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|widget| widget["data"]["type"] == "played_games")
+            .flat_map(|widget| widget["data"]["games"].as_array().into_iter().flatten())
+            .filter_map(|game| game["game_id"].as_str()?.parse().ok().map(Id))
+            .collect();
         Ok(Profile {
             user,
             badges,
             mutual_guilds,
+            games,
             bio: text("bio"),
             pronouns: text("pronouns"),
             banner,
             accent,
         })
+    }
+
+    /// Names and covers of games, in the order asked.
+    pub async fn games(&self, ids: &[Id]) -> Result<Vec<Game>, RestError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query: Vec<String> = ids.iter().map(|id| format!("game_ids={id}")).collect();
+        let path = format!("/games?{}", query.join("&"));
+        let body: Value = self
+            .call(Method::GET, "GET /games", &path, None)
+            .await?
+            .json()
+            .await?;
+        let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let mut found: Vec<Game> = body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|game| {
+                Some(Game {
+                    id: Id(game["id"].as_str()?.parse().ok()?),
+                    name: game["name"].as_str().unwrap_or_default().to_owned(),
+                    cover: text(&game["media"]["cover"]["value"])
+                        .or_else(|| text(&game["media"]["cover_url"])),
+                    icon: text(&game["icon_hash"]),
+                })
+            })
+            .collect();
+        found.sort_by_key(|game| ids.iter().position(|id| *id == game.id));
+        Ok(found)
     }
 
     /// Sets the user's own "about me" text and pronouns.

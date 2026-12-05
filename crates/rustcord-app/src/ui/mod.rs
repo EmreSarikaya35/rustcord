@@ -684,6 +684,8 @@ pub struct AppView {
     /// Profiles of people whose card was opened, and who was asked for.
     profiles: HashMap<Id, Rc<rustcord_proto::rest::Profile>>,
     profiles_asked: HashSet<Id>,
+    /// The games of people's boards, once looked up.
+    pub(crate) profile_games: HashMap<Id, Rc<Vec<rustcord_proto::rest::Game>>>,
     /// Set once a search ran, until the field changes: its box of
     /// filters stays away meanwhile.
     search_dismissed: bool,
@@ -1011,6 +1013,7 @@ impl AppView {
             own_profile: None,
             profiles: HashMap::new(),
             profiles_asked: HashSet::new(),
+            profile_games: HashMap::new(),
             inbox_mentions: None,
             search_dismissed: false,
             gif_trending: None,
@@ -1493,7 +1496,13 @@ impl AppView {
                     cx.drop_image(evicted, None);
                 }
             }
+            BackendEvent::Games { user, games } => {
+                self.profile_games.insert(user, Rc::new(games));
+            }
             BackendEvent::Profile(profile) => {
+                if !profile.games.is_empty() {
+                    self.command(Command::LoadGames(profile.user, profile.games.clone()));
+                }
                 self.profiles.insert(profile.user, Rc::new(profile.clone()));
                 if self.store.me().is_some_and(|me| me.id == profile.user) {
                     self.profile_fetched = Some((profile.bio.clone(), profile.pronouns.clone()));

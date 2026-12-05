@@ -93,6 +93,7 @@ async fn main() {
         .route("/gifs/trending", get(gifs_trending))
         .route("/gifs/search", get(gifs_search))
         .route("/sticker-packs", get(sticker_packs))
+        .route("/games", get(games))
         .route("/channels/{channel}/pins/{message}", put(pin).delete(unpin))
         .route(
             "/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
@@ -600,6 +601,19 @@ async fn gifs_search(State(app): State<App>, Query(params): Params) -> Response 
 
 async fn sticker_packs(State(app): State<App>) -> Response {
     Json(app.world().sticker_packs()).into_response()
+}
+
+async fn games(State(app): State<App>, request: axum::extract::Request) -> Response {
+    // The parameter is repeated, once per game.
+    let ids: Vec<String> = request
+        .uri()
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("game_ids="))
+        .map(str::to_owned)
+        .collect();
+    Json(app.world().games(&ids)).into_response()
 }
 
 async fn mentions(State(app): State<App>) -> Response {

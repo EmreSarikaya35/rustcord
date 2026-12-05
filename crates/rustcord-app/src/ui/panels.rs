@@ -269,6 +269,75 @@ impl AppView {
             .child(div().text_sm().child(text))
     }
 
+    /// The "Favorite Games" board of a profile: covers, four across.
+    fn render_games(&mut self, user: Id) -> Option<gpui_kit::Div> {
+        let games = self.profile_games.get(&user).cloned()?;
+        if games.is_empty() {
+            return None;
+        }
+        let cdn_base = self.endpoints.cdn.clone();
+        let mut grid = div().flex().flex_wrap().gap_2();
+        for game in games.iter() {
+            let url = game.cover.clone().or_else(|| {
+                game.icon.as_ref().map(|hash| {
+                    format!(
+                        "{cdn_base}/app-icons/{}/{hash}.webp?size=256&keep_aspect_ratio=true",
+                        game.id
+                    )
+                })
+            });
+            let image = url.and_then(|url| self.image(&url, 132, 176));
+            grid = grid.child(match image {
+                Some(image) => div()
+                    .w(px(60.0))
+                    .h(px(80.0))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .child(
+                        gpui_kit::img(gpui_kit::ImageSource::Render(image))
+                            .w(px(60.0))
+                            .h(px(80.0))
+                            .object_fit(gpui_kit::ObjectFit::Cover),
+                    ),
+                // No cover yet, or none at all: the name on a tile.
+                None => div()
+                    .w(px(60.0))
+                    .h(px(80.0))
+                    .p_1()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .bg(theme::bg_chat())
+                    .text_size(px(10.0))
+                    .text_color(theme::text_muted())
+                    .overflow_hidden()
+                    .child(game.name.clone()),
+            });
+        }
+        Some(
+            div()
+                .mt_3()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::divider())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::text_bright())
+                        .child(t("Favorite Games")),
+                )
+                .child(grid),
+        )
+    }
+
     /// The servers shared with a user, each a row that opens it.
     fn render_mutual_guilds(
         &mut self,
@@ -370,6 +439,7 @@ impl AppView {
         let mutual = profile
             .as_ref()
             .and_then(|profile| self.render_mutual_guilds(profile, handle));
+        let games = self.render_games(id);
         div()
             .w(px(340.0))
             .h_full()
@@ -424,6 +494,7 @@ impl AppView {
                                 "Member Since:",
                                 super::rows::date_of(id.timestamp_ms()),
                             ))
+                            .children(games)
                             .children(mutual),
                     )
                     .child(div().flex_1())
