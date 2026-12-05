@@ -31,7 +31,7 @@ const GUTTER: f32 = 56.0;
 impl AppView {
     pub(super) fn render_chat(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let handle = cx.weak_entity();
@@ -185,6 +185,7 @@ impl AppView {
                     .relative()
                     .child(conversation)
                     .children(panel)
+                    .children(self.render_search_hints(&handle, window, cx))
                     .children(pins.map(|pins| {
                         div()
                             .absolute()
@@ -201,6 +202,83 @@ impl AppView {
                     })),
             )
             .into_any_element()
+    }
+
+    /// The box under the search field: the filters, then values for the
+    /// one being typed.
+    fn render_search_hints(
+        &self,
+        handle: &Handle,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<AnyElement> {
+        let hints = self.search_hints(window, cx);
+        if hints.is_empty() {
+            return None;
+        }
+        let mut list = div()
+            .absolute()
+            .top(px(4.0))
+            .right(px(8.0))
+            .w(px(320.0))
+            .p_2()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(theme::bg_menu())
+            .border_1()
+            .border_color(theme::divider())
+            .shadow_lg()
+            .occlude()
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .child(t("Filters")),
+            );
+        for (index, (title, note, insert)) in hints.into_iter().enumerate() {
+            let handle = handle.clone();
+            list = list.child(
+                div()
+                    .id(("search-hint", index))
+                    .min_h(px(32.0))
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::bg_selected()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_bright())
+                            .child(title),
+                    )
+                    .children(
+                        (!note.is_empty())
+                            .then(|| div().text_xs().text_color(theme::text_muted()).child(note)),
+                    )
+                    // On press, before the field loses the keyboard and the
+                    // box goes away.
+                    .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        let insert = insert.clone();
+                        let _ = handle.update(cx, |this, cx| {
+                            this.run(Action::SearchFill(insert), window, cx);
+                        });
+                    }),
+            );
+        }
+        Some(list.into_any_element())
     }
 
     fn render_header(&mut self, channel_id: Id, handle: &Handle) -> AnyElement {

@@ -660,8 +660,7 @@ async fn search_channel(
     Path(channel): Path<String>,
     Query(params): Params,
 ) -> Response {
-    let query = params.get("content").cloned().unwrap_or_default();
-    Json(app.world().search(None, Some(&channel), &query)).into_response()
+    Json(app.world().search(None, Some(&channel), &params)).into_response()
 }
 
 async fn search_guild(
@@ -669,9 +668,12 @@ async fn search_guild(
     Path(guild): Path<String>,
     Query(params): Params,
 ) -> Response {
-    let query = params.get("content").cloned().unwrap_or_default();
-    let channel = params.get("channel_id").map(String::as_str);
-    Json(app.world().search(Some(&guild), channel, &query)).into_response()
+    let channel = params.get("channel_id").cloned();
+    Json(
+        app.world()
+            .search(Some(&guild), channel.as_deref(), &params),
+    )
+    .into_response()
 }
 
 async fn create_dm(State(app): State<App>, Json(body): Json<Value>) -> Response {

@@ -383,6 +383,8 @@ pub(crate) enum Action {
     /// Searches the GIF picker for one of its suggestions.
     GifCategory(SharedString),
     SendGif(SharedString),
+    /// Puts a chosen filter or value into the search field.
+    SearchFill(String),
     SendSticker(Id),
     MessageMenu(Id),
     JumpToIn {
@@ -679,6 +681,9 @@ pub struct AppView {
     profile_fetched: Option<(String, String)>,
     /// The user's own "about me", banner and banner color, for the card above the user panel.
     own_profile: Option<rustcord_proto::rest::Profile>,
+    /// Set once a search ran, until the field changes: its box of
+    /// filters stays away meanwhile.
+    search_dismissed: bool,
     gif_trending: Option<Rc<rustcord_proto::rest::GifTrending>>,
     /// The GIFs found for a search; `None` inside while they load.
     gif_results: Option<(String, Option<Rc<Vec<rustcord_proto::rest::Gif>>>)>,
@@ -877,10 +882,13 @@ impl AppView {
             cx.subscribe_in(
                 &search_input,
                 window,
-                |this, _, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.run_search(cx);
+                |this, _, event: &InputEvent, _window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.run_search(cx),
+                    InputEvent::Change => {
+                        this.search_dismissed = false;
+                        cx.notify();
                     }
+                    _ => cx.notify(),
                 },
             ),
             cx.subscribe_in(
@@ -999,6 +1007,7 @@ impl AppView {
             profile_fetched: None,
             own_profile: None,
             inbox_mentions: None,
+            search_dismissed: false,
             gif_trending: None,
             gif_results: None,
             gif_typed: 0,
@@ -2306,6 +2315,70 @@ impl AppView {
 
     // ----- Search and the quick switcher -----
 
+    /// The id inside a mention such as `<@12>` or `<#34>`.
+    fn mention_id(raw: &str) -> Option<Id> {
+        raw.trim_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .ok()
+            .map(Id)
+    }
+
+    /// The person a typed name stands for: an exact username first, then
+    /// the closest match among the people of this conversation.
+    fn user_named(&self, name: &str) -> Option<Id> {
+        let found = self.suggest(&format!("@{name}"));
+        found
+            .iter()
+            .filter(|s| s.raw.starts_with("<@") && !s.raw.starts_with("<@&"))
+            .find(|s| s.detail.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                found
+                    .iter()
+                    .find(|s| s.raw.starts_with("<@") && !s.raw.starts_with("<@&"))
+            })
+            .and_then(|s| Self::mention_id(&s.raw))
+    }
+
+    fn channel_named(&self, name: &str) -> Option<Id> {
+        let name = name.trim_start_matches('#');
+        let found = self.suggest(&format!("#{name}"));
+        found
+            .iter()
+            .find(|s| s.label[1..].eq_ignore_ascii_case(name))
+            .or(found.first())
+            .and_then(|s| Self::mention_id(&s.raw))
+    }
+
+    /// Turns the text of the search box into what Discord is asked. A
+    /// filter whose value names nobody stays in the words, as typed.
+    fn search_filters(&self, text: &str) -> rustcord_proto::rest::SearchFilters {
+        use crate::search::Filter;
+        let parsed = crate::search::parse(text);
+        let mut filters = rustcord_proto::rest::SearchFilters {
+            content: parsed.content,
+            ..Default::default()
+        };
+        for (filter, value, written) in parsed.filters {
+            let understood = match filter {
+                Filter::From => self.user_named(&value).map(|id| filters.authors.push(id)),
+                Filter::Mentions => self.user_named(&value).map(|id| filters.mentions.push(id)),
+                Filter::In => self
+                    .channel_named(&value)
+                    .map(|id| filters.channels.push(id)),
+                Filter::Has => {
+                    crate::search::has_value(&value).map(|has| filters.has.push(has.to_owned()))
+                }
+            };
+            if understood.is_none() {
+                if !filters.content.is_empty() {
+                    filters.content.push(' ');
+                }
+                filters.content.push_str(&written);
+            }
+        }
+        filters
+    }
+
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).value().trim().to_owned();
         if query.is_empty() {
@@ -2317,6 +2390,7 @@ impl AppView {
             total: 0,
             rows: Rc::new(Vec::new()),
         });
+        self.search_dismissed = true;
         self.command(Command::Search {
             guild: self.selected_guild,
             // Servers are searched whole; private channels on their own.
@@ -2325,9 +2399,90 @@ impl AppView {
             } else {
                 channel
             },
+            filters: self.search_filters(&query),
             query,
         });
         cx.notify();
+    }
+
+    /// What the box under the search field offers: each row is what it
+    /// shows, a quiet note beside it, and the text the field gets when the
+    /// row is chosen.
+    pub(crate) fn search_hints(
+        &self,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Vec<(SharedString, SharedString, String)> {
+        use crate::search::{Filter, Stage};
+        use gpui_kit::Focusable;
+        let focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !focused || self.search_dismissed {
+            return Vec::new();
+        }
+        let text = self.search_input.read(cx).value().to_string();
+        match crate::search::stage(&text) {
+            Stage::Nothing => Vec::new(),
+            Stage::Filters => {
+                let mut rows = vec![
+                    (t("From a specific user"), t("from: user"), "from: "),
+                    (
+                        t("Includes a specific type of data"),
+                        t("has: link, embed or file"),
+                        "has: ",
+                    ),
+                    (
+                        t("Mentions a specific user"),
+                        t("mentions: user"),
+                        "mentions: ",
+                    ),
+                ];
+                if self.selected_guild.is_some() {
+                    rows.insert(
+                        1,
+                        (t("Sent in a specific channel"), t("in: channel"), "in: "),
+                    );
+                }
+                rows.into_iter()
+                    .map(|(title, note, insert)| (title.into(), note.into(), insert.to_owned()))
+                    .collect()
+            }
+            Stage::Values { filter, partial } => {
+                let complete = |value: &str| crate::search::complete(&text, value);
+                match filter {
+                    Filter::Has => crate::search::HAS
+                        .iter()
+                        .filter(|(value, names)| {
+                            value.starts_with(&partial)
+                                || names.iter().any(|name| name.starts_with(&partial))
+                        })
+                        .map(|(value, _)| {
+                            ((*value).into(), SharedString::default(), complete(value))
+                        })
+                        .collect(),
+                    Filter::From | Filter::Mentions => self
+                        .suggest(&format!("@{partial}"))
+                        .into_iter()
+                        .filter(|s| !s.raw.starts_with("<@&"))
+                        .map(|s| {
+                            let insert = complete(&s.detail);
+                            (s.label[1..].to_owned().into(), s.detail, insert)
+                        })
+                        .collect(),
+                    Filter::In => self
+                        .suggest(&format!("#{partial}"))
+                        .into_iter()
+                        .map(|s| {
+                            let insert = complete(&s.label[1..]);
+                            (s.label.into(), SharedString::default(), insert)
+                        })
+                        .collect(),
+                }
+            }
+        }
     }
 
     /// Channels and DMs matching the quick switcher's text, best first.
@@ -2953,6 +3108,15 @@ impl AppView {
                     input.insert(name.to_string(), window, cx);
                 });
                 self.search_gifs(cx);
+            }
+            Action::SearchFill(text) => {
+                close_overlay = false;
+                self.search_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.insert(text, window, cx);
+                    input.focus(window, cx);
+                });
+                self.search_dismissed = false;
             }
             Action::SendGif(url) => self.send_now(url.to_string(), Vec::new(), cx),
             Action::SendSticker(sticker) => self.send_now(String::new(), vec![sticker], cx),

@@ -669,3 +669,32 @@ async fn gif_search_reads_a_bare_list() {
     assert_eq!(found[0].picture(), "https://x/a.webp");
     assert_eq!(found[0].url, "https://klipy.com/gifs/a");
 }
+
+#[tokio::test]
+async fn search_sends_filters_as_parameters() {
+    use wiremock::matchers::query_param;
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/guilds/5/messages/search"))
+        .and(query_param("content", "borrow checker"))
+        .and(query_param("author_id", "7"))
+        .and(query_param("mentions", "8"))
+        .and(query_param("channel_id", "9"))
+        .and(query_param("has", "link"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_results": 1, "messages": [[message(11)]]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let filters = rustcord_proto::rest::SearchFilters {
+        content: "borrow checker".into(),
+        authors: vec![Id(7)],
+        mentions: vec![Id(8)],
+        channels: vec![Id(9)],
+        has: vec!["link".into()],
+    };
+    let page = client.search(Some(Id(5)), None, &filters, 0).await.unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.messages.len(), 1);
+}

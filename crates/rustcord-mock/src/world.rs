@@ -957,8 +957,22 @@ impl World {
         }
     }
 
-    pub fn search(&self, guild: Option<&str>, channel: Option<&str>, query: &str) -> Value {
-        let needle = query.to_lowercase();
+    /// Finds messages by words and by the filters Discord's search takes:
+    /// `author_id`, `mentions` and `has`.
+    pub fn search(
+        &self,
+        guild: Option<&str>,
+        channel: Option<&str>,
+        params: &std::collections::HashMap<String, String>,
+    ) -> Value {
+        let needle = params
+            .get("content")
+            .map(|content| content.to_lowercase())
+            .unwrap_or_default();
+        let author = params.get("author_id");
+        let mentions = params.get("mentions");
+        let has = params.get("has").map(String::as_str);
+        let filtered = author.is_some() || mentions.is_some() || has.is_some();
         let mut hits: Vec<Value> = Vec::new();
         for (id, messages) in &self.messages {
             let in_scope = match (guild, channel) {
@@ -970,10 +984,23 @@ impl World {
                 continue;
             }
             for message in messages {
-                let matches = message["content"]
-                    .as_str()
-                    .is_some_and(|c| c.to_lowercase().contains(&needle));
-                if matches && !needle.is_empty() {
+                let content = message["content"].as_str().unwrap_or("");
+                let filled = |key: &str| message[key].as_array().is_some_and(|a| !a.is_empty());
+                let matches = content.to_lowercase().contains(&needle)
+                    && author.is_none_or(|id| message["author"]["id"] == id.as_str())
+                    && mentions.is_none_or(|id| {
+                        message["mentions"]
+                            .as_array()
+                            .is_some_and(|users| users.iter().any(|u| u["id"] == id.as_str()))
+                    })
+                    && match has {
+                        Some("link") => content.contains("http"),
+                        Some("embed") => filled("embeds"),
+                        Some("file" | "image") => filled("attachments"),
+                        Some(_) => false,
+                        None => true,
+                    };
+                if matches && (!needle.is_empty() || filtered) {
                     let mut hit = message.clone();
                     hit["hit"] = json!(true);
                     hits.push(json!([hit]));

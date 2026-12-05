@@ -167,6 +167,20 @@ pub struct StickerPack {
     pub stickers: Vec<crate::model::Sticker>,
 }
 
+/// What a search asks for: words and the filters around them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    pub content: String,
+    /// Written by any of these people.
+    pub authors: Vec<Id>,
+    /// Mentioning any of these people.
+    pub mentions: Vec<Id>,
+    /// In these channels of the server.
+    pub channels: Vec<Id>,
+    /// Carrying these kinds of content: `link`, `embed`, `file`, …
+    pub has: Vec<String>,
+}
+
 /// One page of search results.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchPage {
@@ -531,7 +545,7 @@ impl Client {
         &self,
         guild: Option<Id>,
         channel: Option<Id>,
-        query: &str,
+        filters: &SearchFilters,
         offset: u32,
     ) -> Result<SearchPage, RestError> {
         let base = match (guild, channel) {
@@ -539,10 +553,21 @@ impl Client {
             (None, Some(channel)) => format!("/channels/{channel}/messages/search"),
             (None, None) => return Ok(SearchPage::default()),
         };
-        let mut path = format!("{base}?content={}&offset={offset}", encode(query));
-        if let (Some(_), Some(channel)) = (guild, channel) {
-            path.push_str(&format!("&channel_id={channel}"));
+        let mut parts = Vec::new();
+        if !filters.content.is_empty() {
+            parts.push(format!("content={}", encode(&filters.content)));
         }
+        parts.extend(filters.authors.iter().map(|id| format!("author_id={id}")));
+        parts.extend(filters.mentions.iter().map(|id| format!("mentions={id}")));
+        parts.extend(filters.has.iter().map(|has| format!("has={}", encode(has))));
+        if guild.is_some() {
+            parts.extend(filters.channels.iter().map(|id| format!("channel_id={id}")));
+            if let Some(channel) = channel.filter(|_| filters.channels.is_empty()) {
+                parts.push(format!("channel_id={channel}"));
+            }
+        }
+        parts.push(format!("offset={offset}"));
+        let path = format!("{base}?{}", parts.join("&"));
         let route = format!("GET {base}");
         let mut body: Value = self
             .call(Method::GET, &route, &path, None)

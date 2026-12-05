@@ -101,7 +101,9 @@ pub enum Command {
     Search {
         guild: Option<Id>,
         channel: Option<Id>,
+        /// The text of the search box, to match the answer with.
         query: String,
+        filters: rest::SearchFilters,
     },
     OpenDm(Id),
     SetMuted {
@@ -1098,9 +1100,10 @@ async fn run(command: Command, context: Arc<Context>) {
             guild,
             channel,
             query,
+            filters,
         } => Some(BackendEvent::SearchResults {
             result: rest
-                .search(guild, channel, &query, 0)
+                .search(guild, channel, &filters, 0)
                 .await
                 .map_err(describe),
             query,

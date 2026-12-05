@@ -15,6 +15,7 @@ mod keystate;
 mod log;
 mod notify;
 mod rich;
+mod search;
 mod theme;
 mod ui;
 mod voice;
