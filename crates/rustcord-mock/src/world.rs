@@ -69,7 +69,7 @@ pub struct World {
 
 fn user(id: &str) -> Value {
     if id == ME {
-        return json!({"id": ME, "username": "meyus", "global_name": "Meyus", "avatar": "me", "discriminator": "0"});
+        return json!({"id": ME, "username": "mrkaffin", "global_name": "MrKaffin", "avatar": "me", "discriminator": "0"});
     }
     let name = NAMES
         .iter()
@@ -150,7 +150,7 @@ impl World {
             ],
             settings: HashMap::new(),
             nick: None,
-            display_name: Some("Meyus".to_owned()),
+            display_name: Some("MrKaffin".to_owned()),
             profile: ("Writes Rust at night.".to_owned(), String::new()),
             channel_edits: HashMap::new(),
             added_channels: Vec::new(),

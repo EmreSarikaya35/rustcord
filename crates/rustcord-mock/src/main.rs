@@ -517,7 +517,7 @@ async fn remote_auth_session(app: App, mut socket: WebSocket) {
                 let step = phone.map_or(0, |(_, step)| step);
                 let frame = if step == 0 {
                     phone = Some((tokio::time::Instant::now() + std::time::Duration::from_secs(6), 1));
-                    let Some(user) = seal(&key, b"1:0:0:Meyus") else { return };
+                    let Some(user) = seal(&key, b"1:0:0:MrKaffin") else { return };
                     json!({"op": "pending_ticket", "encrypted_user_payload": user})
                 } else {
                     phone = None;
@@ -839,7 +839,7 @@ async fn create_guild(State(app): State<App>, Json(body): Json<Value>) -> Respon
             {"id": "304", "type": 2, "name": "General", "position": 0, "parent_id": "303"}
         ],
         "threads": [],
-        "members": [{"user": {"id": ME, "username": "meyus", "global_name": "Meyus"}, "roles": []}]
+        "members": [{"user": {"id": ME, "username": "mrkaffin", "global_name": "MrKaffin"}, "roles": []}]
     });
     app.emit("GUILD_CREATE", guild.clone());
     (StatusCode::CREATED, Json(guild)).into_response()

@@ -328,7 +328,7 @@ mod tests {
                     vec![
                         json!({"op": "pending_remote_init", "fingerprint": fingerprint}),
                         json!({"op": "pending_ticket",
-                            "encrypted_user_payload": seal(&key, b"7:0:0:meyus")}),
+                            "encrypted_user_payload": seal(&key, b"7:0:0:mrkaffin")}),
                         if outcome == "cancel" {
                             json!({"op": "cancel"})
                         } else {
@@ -387,7 +387,7 @@ mod tests {
             panic!("no code: {updates:?}")
         };
         assert!(code.starts_with("https://discord.com/ra/"));
-        assert!(matches!(&updates[1], Update::Scanned(user) if user.username == "meyus"));
+        assert!(matches!(&updates[1], Update::Scanned(user) if user.username == "mrkaffin"));
         // The fake API's answer is not sealed to our key, so opening it
         // fails: the ticket reached the API and nothing unsealed was trusted.
         assert!(matches!(&updates[2], Update::Failed(_)), "{updates:?}");
