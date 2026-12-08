@@ -1,7 +1,7 @@
 name: Build apps
 
 # Builds rustcord for macOS, Linux and Windows on every push to main and
-# publishes the three downloads as the "latest" release.
+# publishes the downloads as the "latest" release.
 on:
   push:
     branches: [main]
@@ -81,10 +81,25 @@ jobs:
           New-Item -ItemType Directory -Force dist/rustcord | Out-Null
           Copy-Item target/release/rustcord.exe, LICENSE, README.md dist/rustcord/
           Compress-Archive -Path dist/rustcord -DestinationPath dist/${{ matrix.file }}
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          & $iscc "/DAppVersion=$version" scripts/windows-setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}
           path: dist/${{ matrix.file }}
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: rustcord-windows-setup.exe
+          path: dist/rustcord-windows-setup.exe
           retention-days: 3
 
   publish:
@@ -115,4 +130,4 @@ jobs:
 
           - **macOS** (Apple silicon and Intel, one universal app): open the disk image and drag rustcord into Applications. Right-click it there and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/rustcord.app\`.
           - **Linux** (x86_64): unpack and run \`./rustcord\`. Built on Ubuntu 22.04.
-          - **Windows** (x86_64): unzip and run rustcord.exe. It is not signed, so SmartScreen asks once: More info, Run anyway."
+          - **Windows** (x86_64): run rustcord-windows-setup.exe. It installs for your user only (no administrator needed) and adds a Start menu entry and an uninstaller. It is not signed, so SmartScreen asks once: More info, Run anyway. The zip is the same app without an installer."
