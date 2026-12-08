@@ -1,16 +1,23 @@
 #!/bin/sh
 # Wraps the release binary in rustcord.app and zips it.
-# Usage: scripts/bundle-macos.sh [path to the binary] ; writes to dist/
+# Usage: scripts/bundle-macos.sh [path to a binary]... ; writes to dist/
+# Given one binary per processor (Apple silicon, Intel), they are joined into
+# one universal binary, so the same app runs on both.
 set -eu
 
-binary="${1:-target/release/rustcord}"
+[ "$#" -gt 0 ] || set -- target/release/rustcord
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 build="${GITHUB_RUN_NUMBER:-1}"
 app="dist/rustcord.app"
 
 rm -rf dist
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/rustcord"
+if [ "$#" -gt 1 ]; then
+  lipo -create "$@" -output "$app/Contents/MacOS/rustcord"
+else
+  cp "$1" "$app/Contents/MacOS/rustcord"
+fi
+lipo -info "$app/Contents/MacOS/rustcord"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -41,5 +48,11 @@ PLIST
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-ditto -c -k --sequesterRsrc --keepParent "$app" dist/rustcord-macos-arm64.zip
+# Named after what is inside: "universal" only when both processors are.
+case "$(lipo -archs "$app/Contents/MacOS/rustcord")" in
+  *x86_64*arm64* | *arm64*x86_64*) kind=universal ;;
+  *x86_64*) kind=x86_64 ;;
+  *) kind=arm64 ;;
+esac
+ditto -c -k --sequesterRsrc --keepParent "$app" "dist/rustcord-macos-$kind.zip"
 ls -lh dist

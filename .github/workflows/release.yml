@@ -27,9 +27,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (Apple silicon)
+          - name: macOS (universal)
             os: macos-15
-            file: rustcord-macos-arm64.zip
+            file: rustcord-macos-universal.zip
+            # One app for both Apple silicon and Intel Macs.
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Linux (x86_64)
             os: ubuntu-24.04
             file: rustcord-linux-x86_64.tar.gz
@@ -39,6 +41,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
       - name: System libraries (Linux)
         if: runner.os == 'Linux'
@@ -48,10 +52,21 @@ jobs:
             libxcb1-dev libx11-xcb-dev libfontconfig1-dev libasound2-dev \
             libegl1-mesa-dev libpipewire-0.3-dev libgbm-dev libdbus-1-dev libxrandr-dev libclang-dev
       - name: Build
+        if: runner.os != 'macOS'
         run: cargo build --release -p rustcord-app
+      - name: Build (macOS, both processors)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          cargo build --release -p rustcord-app --target aarch64-apple-darwin
+          cargo build --release -p rustcord-app --target x86_64-apple-darwin
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: scripts/bundle-macos.sh
+        run: |
+          scripts/bundle-macos.sh \
+            target/aarch64-apple-darwin/release/rustcord \
+            target/x86_64-apple-darwin/release/rustcord
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -97,6 +112,6 @@ jobs:
             --title "rustcord (latest build)" \
             --notes "Built from ${GITHUB_SHA}.
 
-          - **macOS** (Apple silicon): unzip, then right-click rustcord.app and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine rustcord.app\`.
+          - **macOS** (Apple silicon and Intel, one universal app): unzip, then right-click rustcord.app and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine rustcord.app\`.
           - **Linux** (x86_64): unpack and run \`./rustcord\`. Built on Ubuntu 22.04.
           - **Windows** (x86_64): unzip and run rustcord.exe. It is not signed, so SmartScreen asks once: More info, Run anyway."
