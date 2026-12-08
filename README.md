@@ -99,6 +99,9 @@ libclang for camera and screen capture (not needed with
 - Typing indicators, member list, pinned messages, search, jump to message
 - Quick switcher (`Ctrl`/`Cmd`+`K`), profile cards, status, mute, mark as read
 - Desktop notifications for mentions and direct messages
+- Sounds for muting, deafening, joining and leaving a call, people coming
+  and going, and ringing calls; made by the app itself, and they can be
+  turned off
 - Voice channels and private calls: Opus audio, voice activity detection,
   mute and deafen, speaking indicators, choice of microphone and speakers,
   end-to-end encryption (DAVE), recovery from dropped connections

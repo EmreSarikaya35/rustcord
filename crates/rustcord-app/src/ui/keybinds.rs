@@ -101,11 +101,13 @@ impl AppView {
                 if let Some(channel) = self.ringing_call() {
                     self.dismissed_calls.insert(channel);
                     self.call(channel);
+                    self.sync_ring();
                 }
             }
             KeyAction::DeclineCall => {
                 if let Some(channel) = self.ringing_call() {
                     self.dismissed_calls.insert(channel);
+                    self.sync_ring();
                 }
             }
         }
@@ -184,7 +186,7 @@ impl AppView {
     }
 
     /// The call that is ringing for the user, if any.
-    fn ringing_call(&self) -> Option<rustcord_proto::Id> {
+    pub(super) fn ringing_call(&self) -> Option<rustcord_proto::Id> {
         let me = self.store.me()?.id;
         self.store
             .calls()

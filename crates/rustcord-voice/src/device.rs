@@ -236,7 +236,7 @@ pub struct AudioIo {
     _stop: std_mpsc::Sender<()>,
 }
 
-fn pick(
+pub(crate) fn pick(
     wanted: Option<&str>,
     all: Option<Vec<cpal::Device>>,
     default: Option<cpal::Device>,

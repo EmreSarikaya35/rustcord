@@ -8,6 +8,8 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, RenderImage, SharedString, div, px};
 use rustcord_proto::Id;
+use rustcord_proto::gateway::Event;
+use rustcord_voice::sounds::{self, Cue};
 use rustcord_voice::{AudioStatus, EndReason, VoiceEvent};
 
 use super::widgets::{Handle, act, button, icon, icon_button};
@@ -73,6 +75,7 @@ impl AppView {
     pub(super) fn on_voice_event(&mut self, event: VoiceEvent, cx: &mut Context<Self>) {
         if let VoiceEvent::Ended(reason) = event {
             if let Some(voice) = self.voice.take() {
+                self.cue(Cue::Disconnected);
                 for (_, picture) in voice.pictures {
                     cx.drop_image(picture, None);
                 }
@@ -103,6 +106,14 @@ impl AppView {
         }
         if let VoiceEvent::Audio(status) = &event {
             self.on_audio_status(status);
+        }
+        if matches!(event, VoiceEvent::Connected)
+            && self
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.phase == Phase::Connecting)
+        {
+            self.cue(Cue::Connected);
         }
         let Some(voice) = &mut self.voice else {
             return;
@@ -339,15 +350,91 @@ impl AppView {
             // Unmuting while deafened turns both off, as people expect.
             self.settings.self_deaf = false;
             self.settings.self_mute = false;
+            self.cue(Cue::Undeafen);
         } else {
             self.settings.self_mute = !self.settings.self_mute;
+            self.cue(if self.settings.self_mute {
+                Cue::Mute
+            } else {
+                Cue::Unmute
+            });
         }
         self.send_voice_flags();
     }
 
     pub(super) fn toggle_deafen(&mut self) {
         self.settings.self_deaf = !self.settings.self_deaf;
+        self.cue(if self.settings.self_deaf {
+            Cue::Deafen
+        } else {
+            Cue::Undeafen
+        });
         self.send_voice_flags();
+    }
+
+    /// Plays a sound of the interface, unless the user turned them off.
+    pub(super) fn cue(&self, cue: Cue) {
+        if self.settings.sounds {
+            sounds::play(cue, self.settings.output_device.clone());
+        }
+    }
+
+    /// The sound for someone coming into or leaving the call the user is
+    /// in. Looks at the event before the store takes it in, while the store
+    /// still knows where the person was.
+    pub(super) fn voice_change_sound(&self, event: &Event) {
+        let Event::VoiceStateUpdate { state, .. } = event else {
+            return;
+        };
+        let Some(voice) = self
+            .voice
+            .as_ref()
+            .filter(|voice| voice.phase == Phase::Connected)
+        else {
+            return;
+        };
+        if self.store.me().is_none_or(|me| me.id == state.user_id) {
+            return;
+        }
+        let here = Some(voice.target.channel);
+        let was = self
+            .store
+            .voice_state(state.guild_id, state.user_id)
+            .and_then(|state| state.channel_id);
+        match (was == here, state.channel_id == here) {
+            (false, true) => self.cue(Cue::UserJoined),
+            (true, false) => self.cue(Cue::UserLeft),
+            _ => {}
+        }
+    }
+
+    /// The ringing the calls ask for right now: someone calls the user, or
+    /// the user waits for someone to answer.
+    fn wanted_ring(&self) -> Option<Cue> {
+        if !self.settings.sounds {
+            return None;
+        }
+        let me = self.store.me()?.id;
+        let waiting = self.voice.as_ref().is_some_and(|voice| {
+            voice.target.guild.is_none()
+                && self
+                    .store
+                    .call(voice.target.channel)
+                    .is_some_and(|call| call.ringing.iter().any(|user| *user != me))
+        });
+        if waiting {
+            return Some(Cue::OutgoingRing);
+        }
+        self.ringing_call().map(|_| Cue::IncomingRing)
+    }
+
+    /// Starts or stops the ringing sound so it matches the calls.
+    pub(super) fn sync_ring(&mut self) {
+        let wanted = self.wanted_ring();
+        if wanted != self.ring {
+            self.ring = wanted;
+            sounds::ring(wanted, self.settings.output_device.clone());
+        }
     }
 
     fn send_voice_flags(&mut self) {

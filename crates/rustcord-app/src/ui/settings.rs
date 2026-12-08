@@ -1337,6 +1337,13 @@ impl AppView {
                 settings.notification_sound,
                 Setting::NotificationSound,
             ))
+            .child(toggle(
+                handle,
+                t("Sounds"),
+                t("Play a sound when you mute, deafen, join or leave a call, and while a call rings."),
+                settings.sounds,
+                Setting::Sounds,
+            ))
     }
 
     /// What the voice page says about push to talk and shared screens.

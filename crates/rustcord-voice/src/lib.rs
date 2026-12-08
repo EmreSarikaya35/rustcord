@@ -3,7 +3,8 @@
 //!
 //! The pieces that only transform bytes (`payload`, `rtp`, `discovery`,
 //! `e2ee`, `codec`, `mixer`) have no I/O and are tested on their own.
-//! `conn` wires them to the network, `device` to the sound card.
+//! `conn` wires them to the network, `device` to the sound card. `sounds`
+//! makes and plays the short sounds of the interface.
 
 pub mod codec;
 pub mod conn;
@@ -14,6 +15,7 @@ pub mod mixer;
 pub mod payload;
 pub mod rtp;
 pub mod secret;
+pub mod sounds;
 pub mod video;
 
 pub use conn::{

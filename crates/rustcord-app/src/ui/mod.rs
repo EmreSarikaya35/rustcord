@@ -38,6 +38,7 @@ use rustcord_proto::gateway::{Event, FatalReason, GuildSubscription, Outgoing};
 use rustcord_proto::model::{Channel, ChannelKind, Emoji, Message, Status};
 use rustcord_proto::rest::SearchPage;
 use rustcord_state::{Change, Store};
+use rustcord_voice::sounds::Cue;
 
 use crate::backend::{self, Backend, BackendEvent, Command, LoginOutcome, VideoSource};
 use crate::config::{self, Endpoints, Settings};
@@ -469,6 +470,7 @@ pub(crate) enum Action {
 pub(crate) enum Setting {
     DesktopNotifications,
     NotificationSound,
+    Sounds,
     SendTyping,
     Compact,
     GlobalKeybinds,
@@ -692,6 +694,8 @@ pub struct AppView {
     voice: Option<voice::VoiceUi>,
     /// Incoming calls the user chose to ignore.
     dismissed_calls: HashSet<Id>,
+    /// The ringing sound that is playing.
+    ring: Option<Cue>,
     /// The sound devices, once the settings asked for them.
     audio_devices: Option<rustcord_voice::Devices>,
     /// Whether the settings show the audio page.
@@ -1047,6 +1051,7 @@ impl AppView {
             drafts: HashMap::new(),
             voice: None,
             dismissed_calls: HashSet::new(),
+            ring: None,
             audio_devices: None,
             settings_tab: SettingsTab::Account,
             hotkeys,
@@ -1691,6 +1696,7 @@ impl AppView {
             BackendEvent::Stream { user, state } => self.on_stream(user, state, cx),
             BackendEvent::Capture { kind, on, error } => self.on_capture(kind, on, error, cx),
         }
+        self.sync_ring();
         self.remember_account();
         self.sync_video_wanted(cx);
     }
@@ -1788,6 +1794,7 @@ impl AppView {
             }
             return;
         }
+        self.voice_change_sound(event);
         let changes = self.store.apply(event);
 
         if matches!(event, Event::Ready(_)) {
@@ -3068,6 +3075,7 @@ impl AppView {
                 let flag = match setting {
                     Setting::DesktopNotifications => &mut self.settings.desktop_notifications,
                     Setting::NotificationSound => &mut self.settings.notification_sound,
+                    Setting::Sounds => &mut self.settings.sounds,
                     Setting::SendTyping => &mut self.settings.send_typing,
                     Setting::Compact => &mut self.settings.compact,
                     Setting::GlobalKeybinds => &mut self.settings.global_keybinds,
@@ -3314,10 +3322,12 @@ impl AppView {
             Action::Call(channel) => {
                 self.dismissed_calls.insert(channel);
                 self.call(channel);
+                self.sync_ring();
             }
             Action::DismissCall(channel) => {
                 close_overlay = false;
                 self.dismissed_calls.insert(channel);
+                self.sync_ring();
             }
             Action::LeaveVoice => self.command(Command::LeaveVoice),
             Action::OpenCall => {

@@ -112,6 +112,9 @@ pub struct Settings {
     pub show_member_list: bool,
     pub desktop_notifications: bool,
     pub notification_sound: bool,
+    /// Play a sound when muting, deafening, joining or leaving a call, and
+    /// while a call rings.
+    pub sounds: bool,
     pub send_typing: bool,
     /// Draw messages closer together, without avatars.
     pub compact: bool,
@@ -182,6 +185,7 @@ impl Default for Settings {
             show_member_list: true,
             desktop_notifications: true,
             notification_sound: true,
+            sounds: true,
             send_typing: true,
             compact: false,
             locale: "en-US".to_owned(),
