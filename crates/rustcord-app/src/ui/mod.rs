@@ -744,7 +744,7 @@ pub struct AppView {
     gif_typed: u64,
     sticker_packs: Option<Rc<Vec<rustcord_proto::rest::StickerPack>>>,
     /// The token of the running session and of the others used since the
-    /// app started; only ever kept in memory and in the system keychain.
+    /// app started; only ever kept in memory and in the token store.
     session_token: Option<String>,
     account_tokens: HashMap<u64, String>,
     /// The linked accounts of other services; `None` until they arrive.
@@ -1264,13 +1264,13 @@ impl AppView {
         .detach();
     }
 
-    /// Connects with a token. `remember` stores it in the system keychain.
+    /// Connects with a token. `remember` stores it for the next start.
     fn start_session(&mut self, token: String, remember: bool, cx: &mut Context<Self>) {
         match backend::start(token.clone(), &self.endpoints, &self.settings) {
             Ok((backend, mut events)) => {
                 if remember && !self.endpoints.is_custom() && !config::token::store(&token) {
                     self.notice = Some(
-                        t("The system keychain is not available, so you will have to log in again next time.")
+                        t("The token could not be saved, so you will have to log in again next time.")
                             .into(),
                     );
                 }

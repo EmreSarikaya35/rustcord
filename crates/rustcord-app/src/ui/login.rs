@@ -149,11 +149,12 @@ impl AppView {
                         .child(Input::new(&form.password));
                 }
                 LoginMode::Token => {
-                    card = card.child(label(t("ACCOUNT TOKEN"))).child(Input::new(&form.token)).child(
-                        div().text_xs().text_color(theme::text_muted()).child(
-                            t("The token is kept in the system keychain and is only ever sent to Discord."),
-                        ),
-                    );
+                    card = card
+                        .child(label(t("ACCOUNT TOKEN")))
+                        .child(Input::new(&form.token))
+                        .child(div().text_xs().text_color(theme::text_muted()).child(t(
+                            "The token is kept on this computer and is only ever sent to Discord.",
+                        )));
                 }
             }
         }

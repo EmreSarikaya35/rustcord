@@ -165,7 +165,7 @@ pub struct Settings {
     /// Show things at once instead of fading them in.
     pub reduce_motion: bool,
     /// The accounts that can be switched to. Their tokens are in the
-    /// system keychain, never here.
+    /// token store, never here.
     pub accounts: Vec<SavedAccount>,
     /// The plugins that are switched on, by their settings key.
     pub plugins: std::collections::BTreeSet<String>,
@@ -282,54 +282,152 @@ impl Settings {
     }
 }
 
-/// The account token, kept in the operating system's credential store
-/// (Keychain on macOS, Credential Manager on Windows, Secret Service on
-/// Linux). It is never written to a plain file.
+/// The account tokens. On Windows and Linux they are kept in the operating
+/// system's credential store (Credential Manager, Secret Service). On macOS
+/// they are kept in a file only the user can read: the app is not signed
+/// with a Developer ID, so the Keychain would ask for the password again on
+/// every launch.
 pub mod token {
     use super::{KEYRING_SERVICE, KEYRING_USER};
 
-    fn entry() -> Option<keyring::Entry> {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
-    }
-
     pub fn load() -> Option<String> {
-        entry()?
-            .get_password()
-            .ok()
-            .filter(|token| !token.is_empty())
+        load_key(KEYRING_USER)
     }
 
     /// Returns whether the token was stored. When it was not, the user has
     /// to log in again next time.
     pub fn store(token: &str) -> bool {
-        entry().is_some_and(|entry| entry.set_password(token).is_ok())
+        store_key(KEYRING_USER, token)
     }
 
     pub fn forget() {
-        if let Some(entry) = entry() {
-            let _ = entry.delete_credential();
-        }
-    }
-
-    /// The entry of one of several accounts, by its user id.
-    fn entry_of(account: u64) -> Option<keyring::Entry> {
-        keyring::Entry::new(KEYRING_SERVICE, &format!("{KEYRING_USER}:{account}")).ok()
+        forget_key(KEYRING_USER);
     }
 
     pub fn load_for(account: u64) -> Option<String> {
-        entry_of(account)?
-            .get_password()
-            .ok()
-            .filter(|token| !token.is_empty())
+        load_key(&key_of(account))
     }
 
     pub fn store_for(account: u64, token: &str) -> bool {
-        entry_of(account).is_some_and(|entry| entry.set_password(token).is_ok())
+        store_key(&key_of(account), token)
     }
 
     pub fn forget_for(account: u64) {
-        if let Some(entry) = entry_of(account) {
-            let _ = entry.delete_credential();
+        forget_key(&key_of(account));
+    }
+
+    /// The name of one of several accounts' tokens, by its user id.
+    fn key_of(account: u64) -> String {
+        format!("{KEYRING_USER}:{account}")
+    }
+
+    fn load_key(key: &str) -> Option<String> {
+        if !cfg!(target_os = "macos") {
+            return keychain::load(key);
+        }
+        let path = file::path()?;
+        if let Some(known) = file::get(&path, key) {
+            return Some(known).filter(|token| !token.is_empty());
+        }
+        // A token saved by a version that used the Keychain: moved over the
+        // first time, which is the last time macOS asks about it.
+        let old = keychain::load(key);
+        if file::set(&path, key, old.as_deref().unwrap_or_default()) && old.is_some() {
+            keychain::forget(key);
+        }
+        old
+    }
+
+    fn store_key(key: &str, token: &str) -> bool {
+        if !cfg!(target_os = "macos") {
+            return keychain::store(key, token);
+        }
+        file::path().is_some_and(|path| file::set(&path, key, token))
+    }
+
+    fn forget_key(key: &str) {
+        if !cfg!(target_os = "macos") {
+            return keychain::forget(key);
+        }
+        // Kept as an empty entry, so the Keychain is not asked again.
+        if let Some(path) = file::path() {
+            file::set(&path, key, "");
+        }
+    }
+
+    mod keychain {
+        use super::KEYRING_SERVICE;
+
+        fn entry(key: &str) -> Option<keyring::Entry> {
+            keyring::Entry::new(KEYRING_SERVICE, key).ok()
+        }
+
+        pub fn load(key: &str) -> Option<String> {
+            entry(key)?
+                .get_password()
+                .ok()
+                .filter(|token| !token.is_empty())
+        }
+
+        pub fn store(key: &str, token: &str) -> bool {
+            entry(key).is_some_and(|entry| entry.set_password(token).is_ok())
+        }
+
+        pub fn forget(key: &str) {
+            if let Some(entry) = entry(key) {
+                let _ = entry.delete_credential();
+            }
+        }
+    }
+
+    /// Tokens by name in one JSON file that only the user may read. An empty
+    /// token means there is none, and that this has been looked into.
+    pub(super) mod file {
+        use std::collections::BTreeMap;
+        use std::io::Write;
+        use std::path::{Path, PathBuf};
+
+        pub fn path() -> Option<PathBuf> {
+            Some(dirs::config_dir()?.join("rustcord").join("tokens.json"))
+        }
+
+        fn read(path: &Path) -> BTreeMap<String, String> {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        }
+
+        pub fn get(path: &Path, key: &str) -> Option<String> {
+            read(path).remove(key)
+        }
+
+        /// Returns whether the file was written.
+        pub fn set(path: &Path, key: &str, token: &str) -> bool {
+            let mut tokens = read(path);
+            tokens.insert(key.to_owned(), token.to_owned());
+            let Ok(json) = serde_json::to_vec(&tokens) else {
+                return false;
+            };
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // Written beside the file and moved over it, so a crash cannot
+            // leave half a file, and never readable by anyone else.
+            let draft = path.with_extension("json.new");
+            let _ = std::fs::remove_file(&draft);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let written = options
+                .open(&draft)
+                .and_then(|mut file| file.write_all(&json).and_then(|()| file.sync_all()))
+                .and_then(|()| std::fs::rename(&draft, path));
+            if written.is_err() {
+                let _ = std::fs::remove_file(&draft);
+            }
+            written.is_ok()
         }
     }
 }
@@ -354,6 +452,34 @@ mod tests {
         // Files written before accounts existed still load.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.accounts.is_empty());
+    }
+
+    #[test]
+    fn token_file_keeps_tokens_by_name_for_the_user_only() {
+        let dir = std::env::temp_dir().join(format!("rustcord-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("tokens.json");
+        // Nothing is known about a token that was never looked into.
+        assert_eq!(token::file::get(&path, "token"), None);
+        assert!(token::file::set(&path, "token", "first"));
+        assert!(token::file::set(&path, "token:9", "second"));
+        assert!(token::file::set(&path, "token", "changed"));
+        assert_eq!(token::file::get(&path, "token").as_deref(), Some("changed"));
+        assert_eq!(
+            token::file::get(&path, "token:9").as_deref(),
+            Some("second")
+        );
+        // A forgotten token stays known, as an empty one.
+        assert!(token::file::set(&path, "token:9", ""));
+        assert_eq!(token::file::get(&path, "token:9").as_deref(), Some(""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(!dir.join("tokens.json.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn defaults() -> Endpoints {

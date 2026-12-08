@@ -89,7 +89,7 @@ AUTHENTICATION CODE	DOĞRULAMA KODU
 EMAIL OR PHONE NUMBER	E-POSTA VEYA TELEFON NUMARASI
 PASSWORD	ŞİFRE
 ACCOUNT TOKEN	HESAP TOKENI
-The token is kept in the system keychain and is only ever sent to Discord.	Token sistem anahtar zincirinde saklanır ve yalnızca Discord'a gönderilir.
+The token is kept on this computer and is only ever sent to Discord.	Token bu bilgisayarda saklanır ve yalnızca Discord'a gönderilir.
 Logging in…	Giriş yapılıyor…
 Confirm	Onayla
 Log In	Giriş Yap
@@ -247,7 +247,7 @@ Send a message	Mesaj gönder
 Enter your account token.	Hesap tokenını gir.
 Enter your email and password.	E-postanı ve şifreni gir.
 The login was interrupted.	Giriş yarıda kesildi.
-The system keychain is not available, so you will have to log in again next time.	Sistem anahtar zinciri kullanılamıyor; bir dahaki sefere yeniden giriş yapman gerekecek.
+The token could not be saved, so you will have to log in again next time.	Token kaydedilemedi; bir dahaki sefere yeniden giriş yapman gerekecek.
 Your login is no longer valid. Log in again.	Girişin artık geçerli değil. Yeniden giriş yap.
 The connection was refused.	Bağlantı reddedildi.
 Saved.	Kaydedildi.

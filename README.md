@@ -83,7 +83,9 @@ libclang for camera and screen capture (not needed with
 ## What works
 
 - Logging in with email and password (including authenticator codes) or with
-  an account token; the token is kept in the system keychain
+  an account token; the token is kept in the system
+  credential store (on macOS in a file only you can read, so the Keychain does
+  not ask on every launch)
 - Servers with icons, unread markers and mention counts
 - Channel lists that respect permissions, with categories, threads and the
   people in each voice channel
