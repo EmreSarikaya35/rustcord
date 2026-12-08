@@ -29,7 +29,7 @@ jobs:
         include:
           - name: macOS (universal)
             os: macos-15
-            file: rustcord-macos-universal.zip
+            file: rustcord-macos-universal.dmg
             # One app for both Apple silicon and Intel Macs.
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Linux (x86_64)
@@ -64,6 +64,7 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
+          pipx install dmgbuild
           scripts/bundle-macos.sh \
             target/aarch64-apple-darwin/release/rustcord \
             target/x86_64-apple-darwin/release/rustcord
@@ -112,6 +113,6 @@ jobs:
             --title "rustcord (latest build)" \
             --notes "Built from ${GITHUB_SHA}.
 
-          - **macOS** (Apple silicon and Intel, one universal app): unzip, then right-click rustcord.app and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine rustcord.app\`.
+          - **macOS** (Apple silicon and Intel, one universal app): open the disk image and drag rustcord into Applications. Right-click it there and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/rustcord.app\`.
           - **Linux** (x86_64): unpack and run \`./rustcord\`. Built on Ubuntu 22.04.
           - **Windows** (x86_64): unzip and run rustcord.exe. It is not signed, so SmartScreen asks once: More info, Run anyway."

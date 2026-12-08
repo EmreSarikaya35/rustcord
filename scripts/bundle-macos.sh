@@ -1,5 +1,7 @@
 #!/bin/sh
-# Wraps the release binary in rustcord.app and zips it.
+# Wraps the release binary in rustcord.app and puts it in a disk image whose
+# window shows the app next to the Applications folder. Needs dmgbuild
+# (pipx install dmgbuild).
 # Usage: scripts/bundle-macos.sh [path to a binary]... ; writes to dist/
 # Given one binary per processor (Apple silicon, Intel), they are joined into
 # one universal binary, so the same app runs on both.
@@ -20,6 +22,15 @@ fi
 lipo -info "$app/Contents/MacOS/rustcord"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 
+# The app icon, in every size macOS asks for.
+iconset="$(mktemp -d)/rustcord.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" assets/macos/icon-1024.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size * 2))" "$((size * 2))" assets/macos/icon-1024.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/rustcord.icns"
+
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,6 +39,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>rustcord</string>
   <key>CFBundleDisplayName</key><string>rustcord</string>
   <key>CFBundleExecutable</key><string>rustcord</string>
+  <key>CFBundleIconFile</key><string>rustcord</string>
   <key>CFBundleIdentifier</key><string>io.github.emresarikaya35.rustcord</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
@@ -54,5 +66,6 @@ case "$(lipo -archs "$app/Contents/MacOS/rustcord")" in
   *x86_64*) kind=x86_64 ;;
   *) kind=arm64 ;;
 esac
-ditto -c -k --sequesterRsrc --keepParent "$app" "dist/rustcord-macos-$kind.zip"
+dmgbuild -s scripts/dmg-settings.py -D app="$app" rustcord "dist/rustcord-macos-$kind.dmg"
+rm -rf "$app"
 ls -lh dist
