@@ -61,6 +61,17 @@ impl Builtin {
             ),
         }
     }
+
+    /// What switching it on means for the account, if anything.
+    pub fn risk(self) -> Option<&'static str> {
+        match self {
+            // Both only change what this app shows.
+            Self::MessageLogger | Self::ShowHiddenChannels => None,
+            Self::FakeNitro => Some(t(
+                "Raises the risk for your account: it uses things Discord sells with Nitro, and Discord can see that.",
+            )),
+        }
+    }
 }
 
 /// The key a script is saved under in the settings.

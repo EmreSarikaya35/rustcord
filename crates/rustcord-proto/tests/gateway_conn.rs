@@ -26,6 +26,9 @@ fn config(url: &str) -> GatewayConfig {
         backoff: Backoff {
             initial: Duration::from_millis(10),
             max: Duration::from_millis(40),
+            stable_after: Duration::ZERO,
+            fresh_spacing: Duration::ZERO,
+            invalid_wait: Duration::ZERO,
         },
         handshake_timeout: Duration::from_millis(300),
     }
@@ -107,6 +110,7 @@ fn backoff_grows_and_caps() {
     let backoff = Backoff {
         initial: Duration::from_secs(1),
         max: Duration::from_secs(60),
+        ..Backoff::default()
     };
     let delays: Vec<u64> = (1..=9)
         .map(|n| backoff_delay(&backoff, n).as_secs())
@@ -297,4 +301,54 @@ async fn a_server_that_never_greets_is_given_up_on_and_tried_again() {
     let _silent = accept(&listener).await;
     // The client must not wait on it forever.
     let _second = accept(&listener).await;
+}
+
+#[tokio::test]
+async fn a_session_dropped_at_once_keeps_the_waits_growing() {
+    let (listener, url) = listen().await;
+    let mut config = config(&url);
+    config.backoff.stable_after = Duration::from_secs(60);
+    let (mut rx, _handle) = connect(config);
+    expect_status(&mut rx, ConnStatus::Connecting).await;
+
+    for attempt in 1..=3 {
+        let mut socket = accept(&listener).await;
+        hello(&mut socket, 60_000).await;
+        // The first connection logs in; the later ones resume.
+        recv_op(&mut socket, if attempt == 1 { 2 } else { 6 }).await;
+        if attempt == 1 {
+            ready(&mut socket, &url).await;
+        } else {
+            let resumed = json!({"op": 0, "s": attempt, "t": "RESUMED", "d": {}});
+            send(&mut socket, resumed).await;
+        }
+        expect_status(&mut rx, ConnStatus::Connected).await;
+        drop(socket);
+        expect_status(&mut rx, ConnStatus::Reconnecting { attempt }).await;
+    }
+}
+
+#[tokio::test]
+async fn fresh_logins_are_spaced_out() {
+    let (listener, url) = listen().await;
+    let mut config = config(&url);
+    config.backoff.fresh_spacing = Duration::from_millis(600);
+    let (mut rx, _handle) = connect(config);
+    expect_status(&mut rx, ConnStatus::Connecting).await;
+
+    let mut socket = accept(&listener).await;
+    let first = std::time::Instant::now();
+    hello(&mut socket, 60_000).await;
+    recv_op(&mut socket, 2).await;
+    // The session is refused and cannot be resumed.
+    send(&mut socket, json!({"op": 9, "d": false})).await;
+
+    let mut socket = accept(&listener).await;
+    hello(&mut socket, 60_000).await;
+    recv_op(&mut socket, 2).await;
+    assert!(
+        first.elapsed() >= Duration::from_millis(550),
+        "logged in again after only {:?}",
+        first.elapsed()
+    );
 }

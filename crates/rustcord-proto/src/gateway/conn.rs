@@ -46,16 +46,36 @@ pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Backoff {
     pub initial: Duration,
     pub max: Duration,
+    /// How long a session has to hold before the delays start over. A
+    /// connection that is accepted and dropped again right away would
+    /// otherwise be retried every second without end.
+    pub stable_after: Duration,
+    /// The least time between two fresh logins (as opposed to resumed
+    /// sessions). Discord accepts one every five seconds and only a
+    /// limited number a day.
+    pub fresh_spacing: Duration,
+    /// The longest extra wait before a fresh login that follows a session
+    /// Discord declared invalid; the wait is picked at random up to this.
+    pub invalid_wait: Duration,
 }
 
 impl Default for Backoff {
     fn default() -> Self {
         Self {
             initial: Duration::from_secs(1),
-            max: Duration::from_secs(60),
+            max: Duration::from_secs(120),
+            stable_after: Duration::from_secs(30),
+            fresh_spacing: Duration::from_secs(6),
+            invalid_wait: Duration::from_secs(4),
         }
     }
 }
+
+/// Frames the client may send on its own account within [`COMMAND_WINDOW`].
+/// Discord closes a connection that sends more than 120 a minute; the rest
+/// is left for heartbeats.
+const COMMAND_LIMIT: usize = 100;
+const COMMAND_WINDOW: Duration = Duration::from_secs(60);
 
 /// The delay before reconnection attempt number `attempt`, counted from 1.
 pub fn backoff_delay(backoff: &Backoff, attempt: u32) -> Duration {
@@ -136,6 +156,9 @@ pub fn connect(config: GatewayConfig) -> (mpsc::Receiver<GatewayUpdate>, Gateway
     let driver = Driver {
         commands: command_receiver,
         established: false,
+        established_at: None,
+        last_fresh: None,
+        sent: std::collections::VecDeque::new(),
         session: Session::new(config.identify.clone()).with_jitter(random_fraction()),
         config,
         updates,
@@ -164,7 +187,12 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Why a connection ended.
 enum Outcome {
-    Reconnect { url: Option<String> },
+    /// `resume` says whether the session can be picked up again; `None`
+    /// when nothing about it changed.
+    Reconnect {
+        url: Option<String>,
+        resume: Option<bool>,
+    },
     Stop,
 }
 
@@ -175,13 +203,21 @@ struct Driver {
     commands: mpsc::UnboundedReceiver<Outgoing>,
     /// Whether the current connection has an identified or resumed session.
     established: bool,
-    /// Consecutive failed attempts since the session was last established.
+    /// Consecutive failed attempts since a session last held.
     attempt: u32,
+    /// When the current or latest connection got its session.
+    established_at: Option<Instant>,
+    /// When the latest connection that had to log in afresh was started.
+    last_fresh: Option<Instant>,
+    /// When the latest frames asked for by the client were sent.
+    sent: std::collections::VecDeque<Instant>,
 }
 
 impl Driver {
     async fn run(mut self) {
         let mut url = self.config.url.clone();
+        // Whether the next connection picks an old session up again.
+        let mut resume = false;
         loop {
             let status = match self.attempt {
                 0 => ConnStatus::Connecting,
@@ -190,20 +226,57 @@ impl Driver {
             if !self.send(GatewayUpdate::Status(status)).await {
                 return;
             }
-            let delay = backoff_delay(&self.config.backoff, self.attempt);
-            tokio::time::sleep(delay + delay.mul_f64(0.25 * random_fraction())).await;
+            let backoff = self.config.backoff;
+            let delay = backoff_delay(&backoff, self.attempt);
+            let mut delay = delay + delay.mul_f64(0.25 * random_fraction());
+            if !resume {
+                if self.attempt > 0 {
+                    // Discord asks for a short random wait before logging
+                    // in again after it gave a session up.
+                    delay += backoff.invalid_wait.mul_f64(random_fraction());
+                }
+                if let Some(last) = self.last_fresh {
+                    let spaced =
+                        (last + backoff.fresh_spacing).saturating_duration_since(Instant::now());
+                    delay = delay.max(spaced);
+                }
+            }
+            tokio::time::sleep(delay).await;
 
             let connecting = connect_async(gateway_url(&url));
             let outcome = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-                Ok(Ok((socket, _response))) => self.run_connection(socket).await,
+                Ok(Ok((socket, _response))) => {
+                    if !resume {
+                        self.last_fresh = Some(Instant::now());
+                    }
+                    self.run_connection(socket).await
+                }
                 // Could not connect at all; the session itself is untouched.
-                _ => Outcome::Reconnect { url: None },
+                _ => Outcome::Reconnect {
+                    url: None,
+                    resume: None,
+                },
             };
             match outcome {
                 Outcome::Stop => return,
-                Outcome::Reconnect { url: next } => {
+                Outcome::Reconnect {
+                    url: next,
+                    resume: next_resume,
+                } => {
                     url = next.unwrap_or_else(|| self.config.url.clone());
-                    self.attempt = self.attempt.saturating_add(1);
+                    resume = next_resume.unwrap_or(resume);
+                    // Only a session that held for a while counts as a
+                    // recovery; one that was dropped again at once keeps
+                    // the waits growing.
+                    let held = self
+                        .established_at
+                        .take()
+                        .is_some_and(|at| at.elapsed() >= backoff.stable_after);
+                    self.attempt = if held {
+                        1
+                    } else {
+                        self.attempt.saturating_add(1)
+                    };
                 }
             }
         }
@@ -223,6 +296,18 @@ impl Driver {
                     None => future::pending().await,
                 }
             };
+            let now = Instant::now();
+            while self
+                .sent
+                .front()
+                .is_some_and(|at| now.duration_since(*at) >= COMMAND_WINDOW)
+            {
+                self.sent.pop_front();
+            }
+            // When the next frame of the client's own may go out, if not now.
+            let held_until = (self.sent.len() >= COMMAND_LIMIT)
+                .then(|| self.sent.front().map(|at| *at + COMMAND_WINDOW))
+                .flatten();
             let actions = tokio::select! {
                 message = socket.next() => match message {
                     Some(Ok(Message::Text(text))) => match Incoming::parse(&text) {
@@ -241,23 +326,36 @@ impl Driver {
                     self.session.on_tick(Instant::now())
                 }
                 () = &mut handshake, if !self.established => self.session.on_closed(None),
-                Some(frame) = self.commands.recv(), if self.established => {
+                Some(frame) = self.commands.recv(), if self.established && held_until.is_none() => {
+                    self.sent.push_back(Instant::now());
                     vec![Action::Send(frame)]
                 }
+                () = async {
+                    match held_until {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => future::pending().await,
+                    }
+                } => Vec::new(),
             };
 
             for action in actions {
                 match action {
                     Action::Send(frame) => {
                         if socket.send(Message::text(frame.to_json())).await.is_err() {
-                            let _ = self.session.on_closed(None);
-                            return Outcome::Reconnect { url: None };
+                            let resume =
+                                self.session.on_closed(None).iter().find_map(
+                                    |action| match action {
+                                        Action::Reconnect { resume, .. } => Some(*resume),
+                                        _ => None,
+                                    },
+                                );
+                            return Outcome::Reconnect { url: None, resume };
                         }
                     }
                     Action::Emit(event) => {
                         if matches!(event, Event::Ready(_) | Event::Resumed) {
-                            self.attempt = 0;
                             self.established = true;
+                            self.established_at = Some(Instant::now());
                             if !self
                                 .send(GatewayUpdate::Status(ConnStatus::Connected))
                                 .await
@@ -270,9 +368,12 @@ impl Driver {
                         }
                     }
                     Action::WakeAt(at) => wake = Some(at),
-                    Action::Reconnect { url, .. } => {
+                    Action::Reconnect { url, resume } => {
                         let _ = socket.close(None).await;
-                        return Outcome::Reconnect { url };
+                        return Outcome::Reconnect {
+                            url,
+                            resume: Some(resume),
+                        };
                     }
                     Action::Fatal(reason) => {
                         self.send(GatewayUpdate::Status(ConnStatus::Failed(reason)))

@@ -87,6 +87,7 @@ async fn main() {
             patch(edit_message).delete(delete_message),
         )
         .route("/channels/{channel}/messages/{message}/ack", post(ack))
+        .route("/read-states/ack-bulk", post(ack_bulk))
         .route("/channels/{channel}/typing", post(typing))
         .route("/channels/{channel}/pins", get(pins))
         .route("/users/@me/mentions", get(mentions))
@@ -488,6 +489,20 @@ async fn ack(State(app): State<App>, Path((channel, message)): Path<(String, Str
         json!({"channel_id": channel, "message_id": message, "version": 1}),
     );
     Json(json!({"token": null})).into_response()
+}
+
+async fn ack_bulk(State(app): State<App>, Json(body): Json<Value>) -> StatusCode {
+    for state in body["read_states"].as_array().into_iter().flatten() {
+        app.emit(
+            "MESSAGE_ACK",
+            json!({
+                "channel_id": state["channel_id"],
+                "message_id": state["message_id"],
+                "version": 1,
+            }),
+        );
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn typing() -> StatusCode {

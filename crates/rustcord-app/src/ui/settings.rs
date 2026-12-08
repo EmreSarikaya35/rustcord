@@ -1141,13 +1141,17 @@ impl AppView {
             div().text_sm().text_color(theme::text_muted()).child(t(
                 "Plugins change how rustcord behaves. All of them start switched off.",
             )),
+        ).child(
+            div().mt_1().text_sm().text_color(theme::text_muted()).child(t(
+                "No plugin can send messages or do anything else on Discord by itself. Plugins that only change what you see do not add risk for your account; the ones that do say so.",
+            )),
         );
         for plugin in Builtin::ALL {
             page = page.child(plugin_row(
                 plugin.name().into(),
                 plugin.about().into(),
                 None,
-                None,
+                plugin.risk().map(Into::into),
                 self.settings.plugin(plugin),
                 plugin.key().to_owned(),
                 None,

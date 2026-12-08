@@ -689,3 +689,9 @@ Updates	Güncellemeler
 Version	Sürüm
 Check for updates automatically	Güncellemeleri kendiliğinden denetle
 Ask when a new version is out. Nothing is installed without your yes.	Yeni sürüm çıkınca sorar. Sen onaylamadan hiçbir şey kurulmaz.
+You are doing that very quickly. Wait a few minutes: many of these in a row can get an account flagged.	Bunu çok hızlı yapıyorsun. Birkaç dakika bekle: art arda çok fazlası hesabın işaretlenmesine yol açabilir.
+The QR code has expired.	QR kodun süresi doldu.
+Too many failed tries. Wait {seconds} seconds before trying again.	Çok fazla hatalı deneme. Tekrar denemeden önce {seconds} saniye bekle.
+Raises the risk for your account: it uses things Discord sells with Nitro, and Discord can see that.	Hesabın için riski artırır: Discord'un Nitro ile sattığı şeyleri kullanır ve Discord bunu görebilir.
+No plugin can send messages or do anything else on Discord by itself. Plugins that only change what you see do not add risk for your account; the ones that do say so.	Hiçbir eklenti kendi başına mesaj gönderemez ya da Discord'da başka bir işlem yapamaz. Yalnızca gördüklerini değiştiren eklentiler hesabın için ek risk getirmez; getirenlerde bu yazar.
+rustcord is not an official Discord app. Discord's terms do not allow other apps, and an account that uses one can be suspended. Try it with a spare account first.	rustcord resmi bir Discord uygulaması değildir. Discord'un koşulları başka uygulamalara izin vermez ve kullanan hesap askıya alınabilir. Önce yedek bir hesapla dene.

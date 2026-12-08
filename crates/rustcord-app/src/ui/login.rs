@@ -87,6 +87,17 @@ impl AppView {
                         t("Log in with your Discord account.")
                     }),
             );
+        if !asking_code {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .pb_2()
+                    .child(t(
+                        "rustcord is not an official Discord app. Discord's terms do not allow other apps, and an account that uses one can be suspended. Try it with a spare account first.",
+                    )),
+            );
+        }
 
         // Accounts already logged in on this computer: one click away.
         if !asking_code && !self.settings.accounts.is_empty() {

@@ -10,7 +10,7 @@ use crate::Id;
 use crate::client::ClientProperties;
 use crate::model::{Channel, Emoji, Message, User};
 use crate::rest::RestError;
-use crate::rest::ratelimit::{Limiter, seconds};
+use crate::rest::ratelimit::{Blocked, Limiter, number, seconds};
 
 /// How many times a rate-limited request is retried before giving up.
 const MAX_RETRIES: u32 = 3;
@@ -18,6 +18,17 @@ const MAX_RETRIES: u32 = 3;
 /// Longest rate limit the client waits out itself. Anything longer is
 /// reported to the caller instead of silently hanging.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+
+/// Added to every wait the API asks for, so that a retry never arrives a
+/// moment too early.
+const RETRY_MARGIN: Duration = Duration::from_millis(250);
+
+/// How long everything stops after a 429 that says nothing about when to
+/// come back. Those come from Discord's edge, not from the API.
+const EDGE_BLOCK_WAIT: Duration = Duration::from_secs(120);
+
+/// Most channels one bulk read receipt may name.
+pub const MAX_BULK_ACK: usize = 100;
 
 /// Most messages the API returns per page.
 const MAX_PAGE_SIZE: u8 = 100;
@@ -1233,6 +1244,34 @@ impl Client {
         Ok(())
     }
 
+    /// Marks several channels as read in one request, each up to its
+    /// message. At most [`MAX_BULK_ACK`] pairs are sent; the rest is left out.
+    pub async fn ack_bulk(&self, read: &[(Id, Id)]) -> Result<(), RestError> {
+        let states: Vec<Value> = read
+            .iter()
+            .take(MAX_BULK_ACK)
+            .map(|(channel, message)| {
+                json!({
+                    "channel_id": channel.to_string(),
+                    "message_id": message.to_string(),
+                    "read_state_type": 0,
+                })
+            })
+            .collect();
+        if states.is_empty() {
+            return Ok(());
+        }
+        let body = json!({"read_states": states});
+        self.call(
+            Method::POST,
+            "POST /read-states/ack-bulk",
+            "/read-states/ack-bulk",
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.base_url))
@@ -1250,7 +1289,10 @@ impl Client {
             self.limiter
                 .wait(route, MAX_RETRY_WAIT)
                 .await
-                .map_err(|retry_after| RestError::RateLimited { retry_after })?;
+                .map_err(|blocked| match blocked {
+                    Blocked::For(retry_after) => RestError::RateLimited { retry_after },
+                    Blocked::Unauthorized => RestError::Unauthorized,
+                })?;
             let response = build().send().await?;
             self.limiter.observe(route, response.headers());
 
@@ -1258,19 +1300,56 @@ impl Client {
             if status.is_success() {
                 return Ok(response);
             }
+            let headers = response.headers().clone();
             let body: Value = response.json().await.unwrap_or(Value::Null);
+            // A limit shared with everyone else on a resource is not held
+            // against this client.
+            let shared = headers
+                .get("x-ratelimit-scope")
+                .is_some_and(|scope| scope == "shared");
+            if matches!(
+                status,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            ) && !shared
+            {
+                self.limiter.refused();
+            }
             return Err(match status {
                 StatusCode::TOO_MANY_REQUESTS => {
-                    let retry_after = seconds(body["retry_after"].as_f64().unwrap_or(1.0));
-                    let global = body["global"].as_bool().unwrap_or(false);
-                    self.limiter.block(route, global, retry_after);
+                    let Some(told) = body["retry_after"]
+                        .as_f64()
+                        .or_else(|| number(&headers, "retry-after"))
+                    else {
+                        // Not an answer of the API at all: the address
+                        // itself is being turned away. Everything stops for
+                        // a while and nothing is tried again by itself.
+                        self.limiter.block(route, true, EDGE_BLOCK_WAIT);
+                        return Err(RestError::RateLimited {
+                            retry_after: EDGE_BLOCK_WAIT,
+                        });
+                    };
+                    let retry_after = seconds(told);
+                    let global = body["global"].as_bool().unwrap_or(false)
+                        || headers.contains_key("x-ratelimit-global");
+                    // Without a body from the API the answer came from the
+                    // edge, which counts for every route.
+                    let global = global || body.get("retry_after").is_none();
+                    self.limiter
+                        .block(route, global, retry_after + RETRY_MARGIN);
                     if attempt < MAX_RETRIES && retry_after <= MAX_RETRY_WAIT {
                         attempt += 1;
                         continue;
                     }
                     RestError::RateLimited { retry_after }
                 }
-                StatusCode::UNAUTHORIZED => RestError::Unauthorized,
+                StatusCode::UNAUTHORIZED => {
+                    // Code 0 is the token itself; other codes ask for
+                    // something more, such as a second factor.
+                    if body["code"].as_u64().unwrap_or(0) == 0 {
+                        self.limiter.unauthorized();
+                    }
+                    RestError::Unauthorized
+                }
                 StatusCode::FORBIDDEN => RestError::Forbidden,
                 StatusCode::NOT_FOUND => RestError::NotFound,
                 _ if body.get("captcha_key").is_some() => RestError::CaptchaRequired,

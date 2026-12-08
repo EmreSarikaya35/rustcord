@@ -36,6 +36,75 @@ pub const PAGE_SIZE: u8 = 50;
 /// Pictures downloaded at the same time.
 const IMAGE_CONCURRENCY: usize = 8;
 
+/// How long read receipts are gathered before they are sent. A busy channel
+/// so costs one request now and then instead of one per message, and
+/// marking a whole server read costs one instead of one per channel.
+const ACK_DELAY: Duration = Duration::from_millis(1200);
+
+/// Friend requests allowed within [`FRIEND_REQUEST_WINDOW`]. Many in a row
+/// are what Discord's spam detection looks for first.
+const FRIEND_REQUEST_LIMIT: usize = 5;
+const FRIEND_REQUEST_WINDOW: Duration = Duration::from_secs(300);
+
+/// Conversations opened with new people within [`NEW_DM_WINDOW`].
+const NEW_DM_LIMIT: usize = 10;
+const NEW_DM_WINDOW: Duration = Duration::from_secs(600);
+
+/// Remembers when something was done, to refuse it when done too often.
+#[derive(Debug, Default)]
+struct Pace(Mutex<std::collections::VecDeque<std::time::Instant>>);
+
+impl Pace {
+    /// Counts one more unless `limit` were already counted within `window`.
+    fn allow(&self, limit: usize, window: Duration) -> bool {
+        let now = std::time::Instant::now();
+        let mut times = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while times
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= window)
+        {
+            times.pop_front();
+        }
+        if times.len() >= limit {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+}
+
+fn too_fast() -> BackendEvent {
+    BackendEvent::ActionFailed(
+        t("You are doing that very quickly. Wait a few minutes: many of these in a row can get an account flagged.")
+            .into(),
+    )
+}
+
+/// Sends the gathered read receipts: one request for one channel, one for
+/// every hundred otherwise.
+fn flush_acks(acks: &mut HashMap<Id, Id>, context: &Arc<Context>) {
+    let acks: Vec<(Id, Id)> = acks.drain().collect();
+    if acks.is_empty() {
+        return;
+    }
+    let context = context.clone();
+    tokio::spawn(async move {
+        // Best effort: a failed read receipt is not worth surfacing.
+        if let [(channel, message)] = acks[..] {
+            let _ = context.rest.ack_message(channel, message).await;
+            return;
+        }
+        for chunk in acks.chunks(rest::MAX_BULK_ACK) {
+            if context.rest.ack_bulk(chunk).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 /// Largest file that can be attached, in bytes.
 pub const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 
@@ -570,7 +639,12 @@ pub fn start(
             rest,
             events,
             image_slots: Semaphore::new(IMAGE_CONCURRENCY),
+            friend_requests: Pace::default(),
+            new_dms: Pace::default(),
         });
+        // Read receipts wait here for a moment, newest message per channel.
+        let mut acks: HashMap<Id, Id> = HashMap::new();
+        let mut ack_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
         let (mut gateway, handle) = connect(config);
         let mut gateway_open = true;
         let (voice_events, mut voice_event_rx) = unbounded_channel::<(u64, VoiceEvent)>();
@@ -669,7 +743,27 @@ pub fn start(
                         _ => Vec::new(),
                     }
                 }
+                () = async {
+                    match &mut ack_timer {
+                        Some(timer) => timer.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    ack_timer = None;
+                    flush_acks(&mut acks, &context);
+                    Vec::new()
+                }
                 command = command_rx.recv() => match command {
+                    Some(Command::Ack { channel, message }) => {
+                        let newest = acks.entry(channel).or_insert(message);
+                        if message.0 > newest.0 {
+                            *newest = message;
+                        }
+                        if ack_timer.is_none() {
+                            ack_timer = Some(Box::pin(tokio::time::sleep(ACK_DELAY)));
+                        }
+                        Vec::new()
+                    }
                     Some(Command::WantVideo(wanted)) => {
                         voice.want_video = wanted;
                         if let Some(call) = &voice.call {
@@ -995,6 +1089,8 @@ struct Context {
     rest: Client,
     events: UnboundedSender<BackendEvent>,
     image_slots: Semaphore,
+    friend_requests: Pace,
+    new_dms: Pace,
 }
 
 async fn run(command: Command, context: Arc<Context>) {
@@ -1064,11 +1160,6 @@ async fn run(command: Command, context: Arc<Context>) {
                 .map(drop),
         ),
         Command::Delete { channel, message } => failed(rest.delete_message(channel, message).await),
-        Command::Ack { channel, message } => {
-            // Best effort: a failed read receipt is not worth surfacing.
-            let _ = rest.ack_message(channel, message).await;
-            None
-        }
         Command::Typing(channel) => {
             let _ = rest.trigger_typing(channel).await;
             None
@@ -1125,6 +1216,9 @@ async fn run(command: Command, context: Arc<Context>) {
                 .map_err(describe),
             query,
         }),
+        Command::OpenDm(_) if !context.new_dms.allow(NEW_DM_LIMIT, NEW_DM_WINDOW) => {
+            Some(too_fast())
+        }
         Command::OpenDm(user) => Some(BackendEvent::DmOpened(
             rest.create_dm(user).await.map(Box::new).map_err(describe),
         )),
@@ -1230,6 +1324,13 @@ async fn run(command: Command, context: Arc<Context>) {
         }
         Command::SetFriend { user, friend } => failed(rest.set_relationship(user, friend).await),
         Command::Block(user) => failed(rest.block(user).await),
+        Command::AddFriend(_)
+            if !context
+                .friend_requests
+                .allow(FRIEND_REQUEST_LIMIT, FRIEND_REQUEST_WINDOW) =>
+        {
+            Some(too_fast())
+        }
         Command::AddFriend(name) => Some(match rest.add_friend(&name).await {
             Ok(()) => BackendEvent::FriendRequested(name),
             Err(RestError::Http(400 | 404)) => BackendEvent::ActionFailed(
@@ -1267,6 +1368,7 @@ async fn run(command: Command, context: Arc<Context>) {
         }
         // Handled by the main loop, which owns the connections.
         Command::Gateway(_)
+        | Command::Ack { .. }
         | Command::JoinVoice(_)
         | Command::LeaveVoice
         | Command::VoiceWaitOver

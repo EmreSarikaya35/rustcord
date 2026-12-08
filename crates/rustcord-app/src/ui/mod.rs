@@ -58,6 +58,16 @@ const LOAD_OLDER_THRESHOLD: usize = 5;
 /// How often a typing notice is sent while the user keeps typing.
 const TYPING_INTERVAL: Duration = Duration::from_secs(8);
 
+/// Codes the login screen shows by itself after the first ran out.
+const MAX_QR_RENEWALS: u32 = 5;
+
+/// How long the login form stays shut after this many failed tries in a
+/// row: 5 seconds, doubling up to five minutes.
+fn login_lock(failures: u32) -> Duration {
+    let doubled = 5u64.saturating_mul(1 << failures.saturating_sub(1).min(10));
+    Duration::from_secs(doubled.min(300))
+}
+
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
 /// What the area right of the channel list shows.
@@ -180,6 +190,12 @@ pub(crate) struct LoginForm {
     pub(crate) qr: QrState,
     /// Abandons the QR code login when dropped or replaced.
     qr_task: Option<QrTask>,
+    /// Codes shown one after the other without the user asking.
+    qr_renewals: u32,
+    /// Password or code logins that failed in a row.
+    failures: u32,
+    /// No password or code is sent before this.
+    locked_until: Option<Instant>,
 }
 
 /// Something drawn above everything else until dismissed.
@@ -879,6 +895,9 @@ impl AppView {
             error: None,
             qr: QrState::Loading,
             qr_task: None,
+            qr_renewals: 0,
+            failures: 0,
+            locked_until: None,
         };
         let composer = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
@@ -1146,6 +1165,23 @@ impl AppView {
 
     /// Shows a fresh QR code to log in with and follows what the phone does.
     pub(crate) fn start_qr_login(&mut self, cx: &mut Context<Self>) {
+        self.login.qr_renewals = 0;
+        self.show_qr_code(cx);
+    }
+
+    /// Shows the next code after one ran out, a few times only: a login
+    /// screen left open must not keep asking Discord for codes all day.
+    fn renew_qr_code(&mut self, cx: &mut Context<Self>) {
+        if self.login.qr_renewals >= MAX_QR_RENEWALS {
+            self.login.qr_task = None;
+            self.login.qr = QrState::Failed(t("The QR code has expired.").into());
+            return;
+        }
+        self.login.qr_renewals += 1;
+        self.show_qr_code(cx);
+    }
+
+    fn show_qr_code(&mut self, cx: &mut Context<Self>) {
         use rustcord_proto::remote_auth::Update;
         let (mut updates, abort) = backend::qr_login(&self.endpoints, &self.settings);
         self.login.qr = QrState::Loading;
@@ -1168,7 +1204,7 @@ impl AppView {
                             this.start_session(token, true, cx);
                         }
                         // A code is good for one try: show the next one.
-                        Update::Cancelled | Update::Expired => this.start_qr_login(cx),
+                        Update::Cancelled | Update::Expired => this.renew_qr_code(cx),
                         Update::CaptchaRequired => {
                             this.login.qr = QrState::Failed(
                                 t("Discord asked for a captcha. Try again in a little while.")
@@ -1198,6 +1234,26 @@ impl AppView {
 
     fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.login.busy {
+            return;
+        }
+        // Wrong passwords in a row are what gets a login blocked or an
+        // account locked, so each one makes the next wait longer.
+        let wait = self
+            .login
+            .locked_until
+            .map(|until| until.saturating_duration_since(Instant::now()))
+            .filter(|left| !left.is_zero());
+        if let Some(left) = wait
+            && (self.login.ticket.is_some() || self.login.mode == LoginMode::Password)
+        {
+            self.login.error = Some(
+                fill(
+                    t("Too many failed tries. Wait {seconds} seconds before trying again."),
+                    &[("seconds", &(left.as_secs() + 1))],
+                )
+                .into(),
+            );
+            cx.notify();
             return;
         }
         let value = |input: &Entity<InputState>, cx: &Context<Self>| {
@@ -1258,6 +1314,8 @@ impl AppView {
                 this.login.busy = false;
                 match outcome {
                     LoginOutcome::Token(token) => {
+                        this.login.failures = 0;
+                        this.login.locked_until = None;
                         this.login.ticket = None;
                         for input in [&this.login.password, &this.login.code] {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -1270,7 +1328,12 @@ impl AppView {
                             .code
                             .update(cx, |input, cx| input.focus(window, cx));
                     }
-                    LoginOutcome::Failed(error) => this.login.error = Some(error.into()),
+                    LoginOutcome::Failed(error) => {
+                        this.login.failures += 1;
+                        this.login.locked_until =
+                            Some(Instant::now() + login_lock(this.login.failures));
+                        this.login.error = Some(error.into());
+                    }
                 }
                 cx.notify();
             });

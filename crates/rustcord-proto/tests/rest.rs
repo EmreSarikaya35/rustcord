@@ -336,10 +336,6 @@ async fn error_statuses_map_to_errors() {
             .await;
     }
     assert!(matches!(
-        client.get_messages(Id(401), None, 50).await,
-        Err(RestError::Unauthorized)
-    ));
-    assert!(matches!(
         client.get_messages(Id(403), None, 50).await,
         Err(RestError::Forbidden)
     ));
@@ -351,6 +347,135 @@ async fn error_statuses_map_to_errors() {
         client.get_messages(Id(500), None, 50).await,
         Err(RestError::Http(500))
     ));
+    assert!(matches!(
+        client.get_messages(Id(401), None, 50).await,
+        Err(RestError::Unauthorized)
+    ));
+}
+
+#[tokio::test]
+async fn nothing_is_sent_after_the_token_was_refused() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"message": "401: Unauthorized", "code": 0})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    for channel in [20, 21, 22] {
+        assert!(matches!(
+            client.get_messages(Id(channel), None, 50).await,
+            Err(RestError::Unauthorized)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_429_without_a_wait_stops_everything_and_is_not_retried() {
+    let (server, client) = setup().await;
+    // What Discord's edge answers when it turns an address away.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("error code: 1015"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let start = Instant::now();
+    assert!(matches!(
+        client.get_messages(Id(20), None, 50).await,
+        Err(RestError::RateLimited { .. })
+    ));
+    assert!(matches!(
+        client.get_messages(Id(21), None, 50).await,
+        Err(RestError::RateLimited { .. })
+    ));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn the_retry_after_header_is_honored_without_a_body() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .and(path("/channels/20/messages"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let start = Instant::now();
+    client.get_messages(Id(20), None, 50).await.unwrap();
+    assert!(
+        start.elapsed() >= Duration::from_secs(1),
+        "waited {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_burst_of_requests_is_spread_out() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(20)
+        .mount(&server)
+        .await;
+    let start = Instant::now();
+    let calls = (0..20).map(|n| client.get_messages(Id(100 + n), None, 50));
+    for result in futures_util::future::join_all(calls).await {
+        result.unwrap();
+    }
+    // Eight a second: twenty take two more seconds than the first eight.
+    assert!(
+        start.elapsed() >= Duration::from_millis(1900),
+        "took only {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn many_refusals_stop_the_client_before_the_edge_does() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_json(json!({"message": "x", "code": 50013})),
+        )
+        .expect(100)
+        .mount(&server)
+        .await;
+    for n in 0..100 {
+        assert!(matches!(
+            client.get_messages(Id(1000 + n), None, 50).await,
+            Err(RestError::Forbidden)
+        ));
+    }
+    assert!(matches!(
+        client.get_messages(Id(5), None, 50).await,
+        Err(RestError::RateLimited { .. })
+    ));
+}
+
+#[tokio::test]
+async fn marks_many_channels_read_in_one_request() {
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/read-states/ack-bulk"))
+        .and(body_json(json!({"read_states": [
+            {"channel_id": "20", "message_id": "11", "read_state_type": 0},
+            {"channel_id": "21", "message_id": "12", "read_state_type": 0},
+        ]})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client
+        .ack_bulk(&[(Id(20), Id(11)), (Id(21), Id(12))])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

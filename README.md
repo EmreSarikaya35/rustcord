@@ -20,6 +20,32 @@ rustcord logs in with a regular user account. Third-party clients are against
 Discord's Terms of Service and using one can get your account suspended or
 terminated. Use it at your own risk.
 
+No client of this kind can make that risk go away. What rustcord does is
+keep away from the things that get accounts noticed:
+
+- **It only does what you do.** Nothing is sent, joined, added or read on
+  its own. There is no auto-reply, no bulk action and no background polling.
+- **It waits when Discord says wait.** Rate limits are honoured, bursts of
+  requests are spread out, a failed request is retried a few times at most,
+  and after repeated refusals the app stops asking instead of trying harder.
+- **It reconnects politely.** A dropped connection is resumed where possible,
+  with growing pauses between tries.
+- **It does not get around captchas.** When Discord asks for one, the action
+  is refused and you are pointed to the official app.
+- **Risky habits are slowed down.** Friend requests, new conversations and
+  failed login tries are limited, since many of those in a row are what
+  Discord's spam detection looks for.
+- **Plugins cannot act for you.** A plugin cannot send messages or call
+  Discord. The one built-in plugin that adds risk (FakeNitro) says so.
+
+What you can do yourself:
+
+- Try rustcord with a spare account before your main one.
+- Log in with the QR code rather than with your password.
+- Leave FakeNitro off if the account matters to you.
+- Do not use the same account for mass invites, mass messages or self-bots
+  anywhere else.
+
 rustcord is not affiliated with, endorsed by or associated with Discord Inc.
 
 ## Roadmap
