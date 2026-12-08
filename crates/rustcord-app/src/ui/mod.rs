@@ -16,6 +16,7 @@ pub mod rows;
 mod settings;
 mod share;
 mod sidebar;
+mod update;
 mod voice;
 mod widgets;
 
@@ -367,6 +368,9 @@ pub(crate) enum Action {
     PickSuggestion(usize),
     CancelCompose,
     ToggleSetting(Setting),
+    CheckForUpdates,
+    InstallUpdate,
+    DismissUpdate,
     LogOut,
     ShowOverlayProfile(Id),
     ViewImage {
@@ -483,6 +487,7 @@ pub(crate) enum Setting {
     SpoilersAlways,
     NotificationPreview,
     DeveloperMode,
+    CheckForUpdates,
     ReduceMotion,
     PlayGifs,
 }
@@ -638,6 +643,8 @@ pub struct AppView {
     status: Option<ConnStatus>,
     /// The latest problem worth telling the user about.
     notice: Option<SharedString>,
+    /// Whether a newer build is out, and how installing it is going.
+    updater: update::Updater,
     /// Why the last plugin could not be installed.
     plugin_error: Option<SharedString>,
     scripts: crate::plugins::Scripts,
@@ -1016,6 +1023,7 @@ impl AppView {
             share: None,
             status: None,
             notice: None,
+            updater: update::Updater::new(),
             plugin_error: None,
             selected_guild: None,
             selected_channel: None,
@@ -1106,6 +1114,7 @@ impl AppView {
         };
 
         view.apply_keybinds();
+        view.watch_for_updates(cx);
 
         // A token in the environment is for development against the mock
         // server; otherwise use the one remembered from the last login.
@@ -3088,6 +3097,7 @@ impl AppView {
                     Setting::SpoilersAlways => &mut self.settings.spoilers_always,
                     Setting::NotificationPreview => &mut self.settings.notification_preview,
                     Setting::DeveloperMode => &mut self.settings.developer_mode,
+                    Setting::CheckForUpdates => &mut self.settings.check_for_updates,
                     Setting::ReduceMotion => &mut self.settings.reduce_motion,
                     Setting::PlayGifs => &mut self.settings.play_gifs,
                 };
@@ -3486,6 +3496,20 @@ impl AppView {
                 let raw = format!("<{prefix}:{name}:{}>", emoji.id.unwrap_or(Id(0)));
                 self.replacements.push((label.clone(), raw));
                 self.insert_into_composer(&format!("{label} "), window, cx);
+            }
+            Action::CheckForUpdates => {
+                close_overlay = false;
+                if crate::update::supported() {
+                    self.check_for_updates(true, cx);
+                }
+            }
+            Action::InstallUpdate => {
+                close_overlay = false;
+                self.install_update(cx);
+            }
+            Action::DismissUpdate => {
+                close_overlay = false;
+                self.dismiss_update(cx);
             }
             Action::AskLogOut => {
                 close_overlay = false;
@@ -4043,7 +4067,14 @@ impl AppView {
             None => root,
         };
         root.child(bar)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(body)
+                    .children(self.render_update_prompt(&handle)),
+            )
             .into_any_element()
     }
 }

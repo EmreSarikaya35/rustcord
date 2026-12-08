@@ -661,3 +661,31 @@ Applications	Uygulamalar
 Screens	Ekranlar
 Sounds	Sesler
 Play a sound when you mute, deafen, join or leave a call, and while a call rings.	Kendini susturduğunda, sağırlaştırdığında, bir aramaya katıldığında veya ayrıldığında ve arama çalarken ses çal.
+The download stopped.	İndirme durdu.
+The download did not arrive whole. Try again.	İndirilen dosya eksik geldi. Tekrar dene.
+rustcord is not running from an app.	rustcord bir uygulama paketinden çalışmıyor.
+rustcord could not be replaced in {folder}: {error}	{folder} içindeki rustcord değiştirilemedi: {error}
+Move rustcord into the Applications folder and open it from there, then update.	rustcord'u Uygulamalar klasörüne taşı, oradan aç ve sonra güncelle.
+Could not look for a newer version.	Yeni sürüm olup olmadığına bakılamadı.
+The update is installed. Close rustcord and open it again.	Güncelleme kuruldu. rustcord'u kapatıp yeniden aç.
+A new version of rustcord is here	rustcord'un yeni sürümü çıktı
+Build {new} is out. You have build {old}.	{new} numaralı sürüm çıktı. Sende {old} numaralı sürüm var.
+rustcord closes, updates and opens again by itself.	rustcord kapanır, güncellenir ve kendiliğinden yeniden açılır.
+Later	Sonra
+Update now	Şimdi güncelle
+Downloading the update	Güncelleme indiriliyor
+{done} of {total} MB	{done} / {total} MB
+Installing the update	Güncelleme kuruluyor
+rustcord opens again in a moment.	rustcord birazdan yeniden açılacak.
+The update did not work	Güncelleme yapılamadı
+Open the downloads page	İndirme sayfasını aç
+Build {build} ({commit})	Sürüm {build} ({commit})
+Build {build}	Sürüm {build}
+A build made by hand; it does not update itself.	Elle derlenmiş bir sürüm; kendini güncellemez.
+Looking for a newer version…	Yeni sürüme bakılıyor…
+This is the newest version.	En yeni sürüm bu.
+Check for updates	Güncellemeleri denetle
+Updates	Güncellemeler
+Version	Sürüm
+Check for updates automatically	Güncellemeleri kendiliğinden denetle
+Ask when a new version is out. Nothing is installed without your yes.	Yeni sürüm çıkınca sorar. Sen onaylamadan hiçbir şey kurulmaz.

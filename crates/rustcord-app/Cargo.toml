@@ -40,6 +40,9 @@ nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 xcap = { version = "0.9.11", optional = true }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 emojis = "0.9.1"
+# The updater fetches the newest build and checks it arrived whole.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 rhai = { version = "1.27.0", default-features = false, features = ["std", "sync"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

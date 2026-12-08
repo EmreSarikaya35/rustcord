@@ -19,6 +19,7 @@ mod rich;
 mod search;
 mod theme;
 mod ui;
+mod update;
 mod voice;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};

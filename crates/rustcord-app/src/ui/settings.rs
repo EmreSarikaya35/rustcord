@@ -1457,13 +1457,16 @@ impl AppView {
     }
 
     fn render_advanced_settings(&self, handle: &Handle) -> Div {
-        div().child(section(t("Developer"))).child(toggle(
-            handle,
-            t("Developer mode"),
-            t("Offer to copy the ids of servers, channels, people and messages in their menus."),
-            self.settings.developer_mode,
-            Setting::DeveloperMode,
-        ))
+        div()
+            .child(self.render_update_settings(handle))
+            .child(section(t("Developer")))
+            .child(toggle(
+                handle,
+                t("Developer mode"),
+                t("Offer to copy the ids of servers, channels, people and messages in their menus."),
+                self.settings.developer_mode,
+                Setting::DeveloperMode,
+            ))
     }
 }
 

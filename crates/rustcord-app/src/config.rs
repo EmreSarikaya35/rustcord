@@ -177,6 +177,8 @@ pub struct Settings {
     pub keybinds: Keybinds,
     /// Whether shortcuts work while another window is in front.
     pub global_keybinds: bool,
+    /// Look for a newer build while the app runs.
+    pub check_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -223,6 +225,7 @@ impl Default for Settings {
             play_gifs: true,
             keybinds: Keybinds::default(),
             global_keybinds: true,
+            check_for_updates: true,
         }
     }
 }

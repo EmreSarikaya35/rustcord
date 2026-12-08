@@ -14,6 +14,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every build knows its number; a running app compares it with the
+  # number in the release's version.json to offer an update.
+  RUSTCORD_BUILD: ${{ github.run_number }}
+  RUSTCORD_COMMIT: ${{ github.sha }}
 
 jobs:
   build:
@@ -119,9 +123,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          NOTES: ${{ github.event.head_commit.message }}
         run: |
           ls -lh dist
           test -n "$(ls dist)"
+          # What running apps read to learn of this build: its number and,
+          # for each download that updates in place, its size and checksum.
+          entry() {
+            if [ -f "dist/$2" ]; then
+              jq -n --arg key "$1" --arg name "$2" \
+                --arg sha256 "$(sha256sum "dist/$2" | cut -d ' ' -f 1)" \
+                --argjson size "$(stat -c %s "dist/$2")" \
+                '{($key): {name: $name, sha256: $sha256, size: $size}}'
+            fi
+          }
+          {
+            entry macos rustcord-macos-universal.dmg
+            entry linux-x86_64 rustcord-linux-x86_64.tar.gz
+            entry windows-x86_64 rustcord-windows-x86_64.zip
+          } | jq -s --argjson build "$RUSTCORD_BUILD" --arg commit "$GITHUB_SHA" \
+            --arg notes "$(printf '%s' "$NOTES" | head -n 1)" \
+            '{build: $build, commit: $commit, notes: $notes, assets: (add // {})}' > dist/version.json
+          cat dist/version.json
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist/* \
             --target "$GITHUB_SHA" \
@@ -130,4 +153,6 @@ jobs:
 
           - **macOS** (Apple silicon and Intel, one universal app): open the disk image and drag rustcord into Applications. Right-click it there and choose Open the first time. It is not notarized; if macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/rustcord.app\`.
           - **Linux** (x86_64): unpack and run \`./rustcord\`. Built on Ubuntu 22.04.
-          - **Windows** (x86_64): run rustcord-windows-setup.exe. It installs for your user only (no administrator needed) and adds a Start menu entry and an uninstaller. It is not signed, so SmartScreen asks once: More info, Run anyway. The zip is the same app without an installer."
+          - **Windows** (x86_64): run rustcord-windows-setup.exe. It installs for your user only (no administrator needed) and adds a Start menu entry and an uninstaller. It is not signed, so SmartScreen asks once: More info, Run anyway. The zip is the same app without an installer.
+
+          Once installed, rustcord offers newer builds by itself and updates in place."
