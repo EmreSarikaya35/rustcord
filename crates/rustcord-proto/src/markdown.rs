@@ -33,6 +33,31 @@ pub enum Node {
         id: Id,
         animated: bool,
     },
+    /// A line starting with one to three `#`.
+    Heading {
+        level: u8,
+        children: Vec<Node>,
+    },
+    /// A line starting with `-#`: small muted text.
+    Subtext(Vec<Node>),
+    /// A line of a list. `number` is set for numbered lists.
+    ListItem {
+        indent: u8,
+        number: Option<u32>,
+        children: Vec<Node>,
+    },
+    /// `[text](https://...)`
+    MaskedLink {
+        text: Vec<Node>,
+        url: String,
+    },
+    /// `<t:seconds:style>`: a moment shown in the reader's own time.
+    Timestamp {
+        seconds: i64,
+        style: char,
+    },
+    /// `@everyone` (`false`) or `@here` (`true`).
+    Everyone(bool),
 }
 
 const FENCE: &str = "```";
@@ -120,6 +145,11 @@ fn push_blocks(segment: &str, mut line_start: bool, out: &mut Vec<Node>) {
             }
             quote.push_str(content);
             plain_start = pos + line.len();
+        } else if let Some(block) = line_start.then(|| block_line(line)).flatten() {
+            flush_quote(&mut quote, &mut in_quote, out);
+            inline(&segment[plain_start..pos], out);
+            out.push(block);
+            plain_start = pos + line.len();
         } else {
             flush_quote(&mut quote, &mut in_quote, out);
         }
@@ -128,6 +158,50 @@ fn push_blocks(segment: &str, mut line_start: bool, out: &mut Vec<Node>) {
     }
     flush_quote(&mut quote, &mut in_quote, out);
     inline(&segment[plain_start..], out);
+}
+
+/// A heading, small-text or list line, if `line` is one.
+fn block_line(line: &str) -> Option<Node> {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let children = |content: &str| {
+        let mut children = Vec::new();
+        inline(content, &mut children);
+        children
+    };
+    if let Some(content) = line.strip_prefix("-# ") {
+        return (!content.trim().is_empty()).then(|| Node::Subtext(children(content)));
+    }
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    if (1..=3).contains(&hashes) {
+        let content = line[hashes..].strip_prefix(' ')?;
+        return (!content.trim().is_empty()).then(|| Node::Heading {
+            level: hashes as u8,
+            children: children(content.trim_end_matches(['#', ' '])),
+        });
+    }
+    let spaces = line.bytes().take_while(|b| *b == b' ').count();
+    if spaces > 12 {
+        return None;
+    }
+    let rest = &line[spaces..];
+    let indent = (spaces / 2) as u8;
+    if let Some(content) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
+        return (!content.trim().is_empty()).then(|| Node::ListItem {
+            indent,
+            number: None,
+            children: children(content),
+        });
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) {
+        let content = rest[digits..].strip_prefix(". ")?;
+        return (!content.trim().is_empty()).then(|| Node::ListItem {
+            indent,
+            number: rest[..digits].parse().ok(),
+            children: children(content),
+        });
+    }
+    None
 }
 
 fn flush_quote(quote: &mut String, in_quote: &mut bool, out: &mut Vec<Node>) {
@@ -210,6 +284,8 @@ struct Inline<'a> {
     /// Set once a search for a closing backtick run of length 1 or 2 failed;
     /// later searches would fail too.
     no_closing_backticks: [bool; 2],
+    /// Set once no `](` was found ahead; later searches would fail too.
+    no_masked_link: bool,
 }
 
 fn inline(src: &str, out: &mut Vec<Node>) {
@@ -222,6 +298,7 @@ fn inline(src: &str, out: &mut Vec<Node>) {
         frames: Vec::new(),
         open: Default::default(),
         no_closing_backticks: [false; 2],
+        no_masked_link: false,
     };
     parser.run();
     for node in parser.finish() {
@@ -251,6 +328,8 @@ impl Inline<'_> {
                 b'`' => self.backticks(i),
                 b'<' => self.angle(i),
                 b'h' => self.bare_link(i),
+                b'[' => self.masked_link(i),
+                b'@' => self.everyone(i),
                 b'*' => self.emphasis_run(i, b'*', Delim::Star1, Delim::Star2),
                 b'_' => self.emphasis_run(i, b'_', Delim::Under1, Delim::Under2),
                 b'~' => self.paired(i, b'~', Delim::Tilde),
@@ -259,7 +338,19 @@ impl Inline<'_> {
                     let end = bytes[i..]
                         .iter()
                         .position(|b| {
-                            matches!(b, b'\\' | b'`' | b'<' | b'h' | b'*' | b'_' | b'~' | b'|')
+                            matches!(
+                                b,
+                                b'\\'
+                                    | b'`'
+                                    | b'<'
+                                    | b'h'
+                                    | b'*'
+                                    | b'_'
+                                    | b'~'
+                                    | b'|'
+                                    | b'['
+                                    | b'@'
+                            )
                         })
                         .map_or(bytes.len(), |n| i + n);
                     self.text(&src[i..end]);
@@ -386,6 +477,58 @@ impl Inline<'_> {
         i + len
     }
 
+    /// `[text](https://...)`. Anything else starting with `[` is literal.
+    fn masked_link(&mut self, i: usize) -> usize {
+        let src = self.src;
+        let literal = |this: &mut Self| {
+            this.text("[");
+            i + 1
+        };
+        if self.no_masked_link {
+            return literal(self);
+        }
+        let Some(middle) = find_from(src, "](", i + 1) else {
+            self.no_masked_link = true;
+            return literal(self);
+        };
+        let label = &src[i + 1..middle];
+        let after = &src[middle + 2..];
+        let Some(close) = after.find(|c: char| c == ')' || c.is_whitespace()) else {
+            return literal(self);
+        };
+        let url = after[..close].trim_matches(['<', '>']);
+        let is_link = (url.starts_with("https://") && url.len() > 8)
+            || (url.starts_with("http://") && url.len() > 7);
+        if !after[close..].starts_with(')')
+            || !is_link
+            || label.is_empty()
+            || label.len() > 1000
+            || label.contains(['[', ']', '\n'])
+        {
+            return literal(self);
+        }
+        let mut text = Vec::new();
+        inline(label, &mut text);
+        self.current().push(Node::MaskedLink {
+            text,
+            url: url.to_owned(),
+        });
+        middle + 2 + close + 1
+    }
+
+    /// `@everyone` and `@here`.
+    fn everyone(&mut self, i: usize) -> usize {
+        let rest = &self.src[i..];
+        for (word, here) in [("@everyone", false), ("@here", true)] {
+            if rest.starts_with(word) {
+                self.current().push(Node::Everyone(here));
+                return i + word.len();
+            }
+        }
+        self.text("@");
+        i + 1
+    }
+
     /// Handles `~~` and `||`, which open when closed and close when open.
     fn paired(&mut self, i: usize, byte: u8, delim: Delim) -> usize {
         if self.src.as_bytes().get(i + 1) != Some(&byte) {
@@ -500,6 +643,18 @@ fn angle_node(inner: &str) -> Option<Node> {
     }
     if let Some(rest) = inner.strip_prefix("a:") {
         return emoji(rest, true);
+    }
+    if let Some(rest) = inner.strip_prefix("t:") {
+        let (seconds, style) = rest.split_once(':').unwrap_or((rest, "f"));
+        let mut style_chars = style.chars();
+        let style = style_chars.next().filter(|c| "tTdDfFR".contains(*c))?;
+        if style_chars.next().is_some() || seconds.len() > 13 {
+            return None;
+        }
+        return seconds
+            .parse()
+            .ok()
+            .map(|seconds| Node::Timestamp { seconds, style });
     }
     if let Some(rest) = inner.strip_prefix(':') {
         return emoji(rest, false);

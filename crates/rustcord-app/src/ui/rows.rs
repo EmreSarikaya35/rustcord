@@ -8,12 +8,12 @@ use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::{Hsla, SharedString, rgb};
 use rustcord_proto::Id;
 use rustcord_proto::markdown;
-use rustcord_proto::model::{Emoji, Message, MessageKind, User};
+use rustcord_proto::model::{Emoji, FLAG_VOICE_MESSAGE, Message, MessageKind, User};
 use rustcord_state::Store;
 
 use crate::cdn;
 use crate::i18n::{fill, t, tk};
-use crate::rich::{self, Names, RichText};
+use crate::rich::{self, Block, Names, RichText};
 
 /// Messages from one author within this many milliseconds share a header.
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
@@ -34,7 +34,13 @@ pub struct Row {
     /// The red line above the first unread message.
     pub new_divider: bool,
     pub reply: Option<ReplyPreview>,
-    pub body: RichText,
+    /// The body as it is drawn: paragraphs, headings, lists, code and quotes.
+    pub blocks: Vec<Block>,
+    /// Nothing but a few emoji, which are drawn large.
+    pub jumbo: bool,
+    /// The content is another message, passed on.
+    pub forwarded: bool,
+    pub poll: Option<PollCard>,
     /// A system message (join, pin, call) drawn in muted text instead.
     pub system: bool,
     /// The message announces a call: drawn with a phone in front.
@@ -95,6 +101,8 @@ pub struct Media {
     pub height: f32,
     pub source_width: u32,
     pub source_height: u32,
+    /// A video: the preview is a still of it and a click plays it.
+    pub video: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +110,32 @@ pub struct FileCard {
     pub name: SharedString,
     pub size: SharedString,
     pub url: String,
+    /// A sound file or a voice message.
+    pub audio: bool,
+}
+
+/// A poll with its answers and votes so far.
+#[derive(Clone, Debug)]
+pub struct PollCard {
+    pub question: SharedString,
+    pub answers: Vec<PollRow>,
+    pub total: u32,
+    pub multiple: bool,
+    pub closed: bool,
+    /// The answers the user voted for.
+    pub mine: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PollRow {
+    pub id: u32,
+    pub text: SharedString,
+    /// A unicode emoji shown before the text.
+    pub emoji: Option<SharedString>,
+    pub count: u32,
+    /// Share of all votes, 0 to 1.
+    pub share: f32,
+    pub voted: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,6 +171,10 @@ pub struct Pending {
     pub reply_to: Option<Id>,
     pub attachments: Vec<std::path::PathBuf>,
     pub stickers: Vec<Id>,
+    /// Reply without notifying the author replied to.
+    pub silent_reply: bool,
+    /// The message being forwarded (its channel, its id).
+    pub forward: Option<(Id, Id)>,
     pub failed: Option<String>,
 }
 
@@ -208,6 +246,26 @@ impl Names for StoreNames<'_> {
 
 fn color(rgb_value: u32) -> Hsla {
     rgb(rgb_value).into()
+}
+
+#[cfg(test)]
+impl Row {
+    /// The body as plain text, blocks joined by line breaks.
+    pub fn text(&self) -> String {
+        let parts: Vec<&str> = self
+            .blocks
+            .iter()
+            .map(|block| match block {
+                Block::Text(text)
+                | Block::Heading(_, text)
+                | Block::Subtext(text)
+                | Block::Quote(text)
+                | Block::Item { text, .. } => text.text.as_str(),
+                Block::Code { code, .. } => code.as_str(),
+            })
+            .collect();
+        parts.join("\n")
+    }
 }
 
 pub fn build(context: &RowContext<'_>) -> Vec<Row> {
@@ -296,6 +354,9 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
                 false,
                 display.underline_links,
             );
+            if pending.forward.is_some() {
+                body.text = t("Forwarded").to_owned();
+            }
             if !pending.attachments.is_empty() {
                 if !body.text.is_empty() {
                     body.text.push('\n');
@@ -323,7 +384,7 @@ pub fn build(context: &RowContext<'_>) -> Vec<Row> {
                     avatar: cdn::avatar(context.cdn, me, 40),
                     bot: false,
                 }),
-                body,
+                blocks: vec![Block::Text(body)],
                 own: true,
                 state: if pending.failed.is_some() {
                     SendState::Failed
@@ -369,12 +430,25 @@ fn message_row(
         guild,
         message: Some(message),
     };
-    let mut body = rich::layout(
-        &markdown::parse(&message.content),
-        &names,
-        revealed,
-        display.underline_links,
-    );
+    // A forwarded message shows what it forwards.
+    let snapshot = message.message_snapshots.first().map(|s| &s.message);
+    let (content, attachments, embed_list, sticker_items) = match snapshot {
+        Some(inner) => (
+            &inner.content,
+            &inner.attachments,
+            &inner.embeds,
+            &inner.sticker_items,
+        ),
+        None => (
+            &message.content,
+            &message.attachments,
+            &message.embeds,
+            &message.sticker_items,
+        ),
+    };
+    let nodes = markdown::parse(content);
+    let jumbo = rich::is_jumbo(&nodes);
+    let mut blocks = rich::blocks(&nodes, &names, revealed, display.underline_links);
     if let Some(text) = system_text(message) {
         let name = name_of(&message.author);
         let lasted = message
@@ -386,7 +460,7 @@ fn message_row(
                 let seconds = (ended.timestamp_millis() - timestamp as i64).max(0) / 1000;
                 call_length(seconds as u64)
             });
-        body = RichText {
+        let body = RichText {
             text: match lasted {
                 Some(length) if message.kind == MessageKind::Call => fill(
                     t("{name} started a call that lasted {length}."),
@@ -396,6 +470,7 @@ fn message_row(
             },
             ..RichText::default()
         };
+        blocks = vec![Block::Text(body)];
     }
 
     let reply = message.referenced_message.as_ref().map(|reply| {
@@ -421,13 +496,11 @@ fn message_row(
 
     let mut media = Vec::new();
     let mut files = Vec::new();
-    for attachment in &message.attachments {
-        let is_image = attachment
-            .content_type
-            .as_deref()
-            .is_some_and(|kind| kind.starts_with("image/"));
+    for attachment in attachments {
+        let kind = attachment.content_type.as_deref().unwrap_or("");
+        let video = kind.starts_with("video/");
         match (
-            is_image && display.show_media,
+            (kind.starts_with("image/") || video) && display.show_media,
             attachment.width,
             attachment.height,
         ) {
@@ -440,16 +513,22 @@ fn message_row(
                     height: h,
                     source_width: width,
                     source_height: height,
+                    video,
                 });
             }
             _ => files.push(FileCard {
-                name: attachment.filename.clone().into(),
+                name: if message.flags & FLAG_VOICE_MESSAGE != 0 {
+                    t("Voice message").into()
+                } else {
+                    attachment.filename.clone().into()
+                },
                 size: human_size(attachment.size).into(),
                 url: attachment.url.clone(),
+                audio: kind.starts_with("audio/"),
             }),
         }
     }
-    for sticker in &message.sticker_items {
+    for sticker in sticker_items {
         media.push(Media {
             preview: cdn::sticker(cdn, sticker.id),
             full: cdn::sticker(cdn, sticker.id),
@@ -457,15 +536,12 @@ fn message_row(
             height: 160.0,
             source_width: 320,
             source_height: 320,
+            video: false,
         });
     }
 
     let mut embeds = Vec::new();
-    let shown_embeds: &[_] = if display.show_embeds {
-        &message.embeds
-    } else {
-        &[]
-    };
+    let shown_embeds: &[_] = if display.show_embeds { embed_list } else { &[] };
     for embed in shown_embeds {
         let picture =
             |source: &Option<rustcord_proto::model::EmbedMedia>, max_w: f32, max_h: f32| {
@@ -480,6 +556,7 @@ fn message_row(
                     height: h,
                     source_width: width,
                     source_height: height,
+                    video: false,
                 })
             };
         let kind = embed.kind.as_deref().unwrap_or("rich");
@@ -490,6 +567,22 @@ fn message_row(
             {
                 media.push(picture);
             }
+            continue;
+        }
+        // A bare video link is drawn as its still with a play button.
+        if kind == "video"
+            && embed.provider.is_none()
+            && embed.title.is_none()
+            && let Some(mut still) = picture(&embed.thumbnail, MEDIA_MAX_WIDTH, MEDIA_MAX_HEIGHT)
+        {
+            still.video = true;
+            still.full = embed
+                .video
+                .as_ref()
+                .and_then(|video| video.url.clone())
+                .or_else(|| embed.url.clone())
+                .unwrap_or(still.full);
+            media.push(still);
             continue;
         }
         let large_thumbnail = matches!(kind, "video" | "article") && embed.image.is_none();
@@ -552,6 +645,58 @@ fn message_row(
         })
         .collect();
 
+    let poll = message.poll.as_ref().map(|poll| {
+        let counts = poll.results.as_ref();
+        let count_of = |id: u32| {
+            counts
+                .and_then(|results| results.answer_counts.iter().find(|c| c.id == id))
+                .map_or((0, false), |c| (c.count, c.me_voted))
+        };
+        let total: u32 = poll.answers.iter().map(|a| count_of(a.answer_id).0).sum();
+        let expired = poll
+            .expiry
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at.timestamp() <= Local::now().timestamp());
+        PollCard {
+            question: poll.question.text.clone().unwrap_or_default().into(),
+            answers: poll
+                .answers
+                .iter()
+                .map(|answer| {
+                    let (count, voted) = count_of(answer.answer_id);
+                    PollRow {
+                        id: answer.answer_id,
+                        text: answer.poll_media.text.clone().unwrap_or_default().into(),
+                        emoji: answer
+                            .poll_media
+                            .emoji
+                            .as_ref()
+                            .filter(|emoji| emoji.id.is_none())
+                            .and_then(|emoji| emoji.name.clone())
+                            .map(Into::into),
+                        count,
+                        share: if total == 0 {
+                            0.0
+                        } else {
+                            count as f32 / total as f32
+                        },
+                        voted,
+                    }
+                })
+                .collect(),
+            total,
+            multiple: poll.allow_multiselect,
+            closed: expired || counts.is_some_and(|results| results.is_finalized),
+            mine: poll
+                .answers
+                .iter()
+                .filter(|a| count_of(a.answer_id).1)
+                .map(|a| a.answer_id)
+                .collect(),
+        }
+    });
+
     let mentioned = !system
         && Some(message.author.id) != me
         && (message.mention_everyone
@@ -579,7 +724,10 @@ fn message_row(
         date: None,
         new_divider: false,
         reply,
-        body,
+        blocks,
+        jumbo: jumbo && !system,
+        forwarded: snapshot.is_some(),
+        poll,
         system,
         call: message.kind == MessageKind::Call,
         media,
@@ -825,10 +973,10 @@ mod tests {
         assert!(hidden.time.ends_with("AM") || hidden.time.ends_with("PM"));
         assert!(
             hidden
-                .body
-                .runs
+                .blocks
                 .iter()
-                .any(|(_, style)| style.underline.is_some())
+                .any(|block| matches!(block, Block::Text(text)
+                if text.runs.iter().any(|(_, style)| style.underline.is_some())))
         );
     }
 
@@ -913,7 +1061,7 @@ mod tests {
             json!({"content": "<@&7> hi", "mention_roles": ["7"]}),
         );
         let row = &rows(&store, None, &[])[0];
-        assert_eq!(row.body.text, "@Mods hi");
+        assert_eq!(row.text(), "@Mods hi");
         assert!(row.mentioned);
     }
 
@@ -929,6 +1077,8 @@ mod tests {
                 reply_to: None,
                 attachments: vec![],
                 stickers: vec![],
+                silent_reply: false,
+                forward: None,
                 failed: None,
             },
             Pending {
@@ -938,6 +1088,8 @@ mod tests {
                 reply_to: None,
                 attachments: vec![],
                 stickers: vec![],
+                silent_reply: false,
+                forward: None,
                 failed: Some("no".into()),
             },
             Pending {
@@ -947,6 +1099,8 @@ mod tests {
                 reply_to: None,
                 attachments: vec![],
                 stickers: vec![],
+                silent_reply: false,
+                forward: None,
                 failed: None,
             },
         ];

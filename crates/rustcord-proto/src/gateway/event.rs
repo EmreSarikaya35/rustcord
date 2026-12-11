@@ -34,6 +34,8 @@ pub enum Event {
         mention_count: Option<u32>,
     },
     ReactionAdd(ReactionEvent),
+    /// Someone voted in a poll (`true`) or took a vote back.
+    PollVote(PollVoteEvent, bool),
     ReactionRemove(ReactionEvent),
     ReactionAddMany {
         channel_id: Id,
@@ -161,6 +163,14 @@ pub struct ReactionEvent {
     pub channel_id: Id,
     pub message_id: Id,
     pub emoji: Emoji,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PollVoteEvent {
+    pub user_id: Id,
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub answer_id: u32,
 }
 
 /// Names one person's shared screen in one voice channel or private call.
@@ -539,6 +549,8 @@ impl Event {
                     .map(|count| count as u32),
             },
             "MESSAGE_REACTION_ADD" => Event::ReactionAdd(parse(d)?),
+            "MESSAGE_POLL_VOTE_ADD" => Event::PollVote(parse(d)?, true),
+            "MESSAGE_POLL_VOTE_REMOVE" => Event::PollVote(parse(d)?, false),
             "MESSAGE_REACTION_REMOVE" => Event::ReactionRemove(parse(d)?),
             "MESSAGE_REACTION_ADD_MANY" => {
                 #[derive(Deserialize)]

@@ -138,6 +138,15 @@ pub enum Command {
         reply_to: Option<Id>,
         attachments: Vec<PathBuf>,
         stickers: Vec<Id>,
+        /// Reply without notifying the author replied to.
+        silent_reply: bool,
+        /// Forward this message (its channel, its id).
+        forward: Option<(Id, Id)>,
+    },
+    VotePoll {
+        channel: Id,
+        message: Id,
+        answers: Vec<u32>,
     },
     Edit {
         channel: Id,
@@ -1164,6 +1173,8 @@ async fn run(command: Command, context: Arc<Context>) {
             reply_to,
             attachments,
             stickers,
+            silent_reply,
+            forward,
         } => {
             let error = match read_uploads(attachments).await {
                 Ok(attachments) => {
@@ -1173,6 +1184,8 @@ async fn run(command: Command, context: Arc<Context>) {
                         reply_to,
                         attachments,
                         stickers,
+                        silent_reply,
+                        forward,
                     };
                     // The message itself arrives over the gateway.
                     rest.send_message(channel, &message)
@@ -1184,6 +1197,11 @@ async fn run(command: Command, context: Arc<Context>) {
             };
             Some(BackendEvent::Sent { nonce, error })
         }
+        Command::VotePoll {
+            channel,
+            message,
+            answers,
+        } => failed(rest.vote_poll(channel, message, &answers).await),
         Command::Edit {
             channel,
             message,

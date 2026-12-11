@@ -269,3 +269,111 @@ fn pathological_input_is_fast() {
         );
     }
 }
+
+#[test]
+fn headings_lists_and_small_text_are_blocks() {
+    let nodes = parse("intro\n# Title\n## Sub\n- one\n  - nested\n2. two\n-# small\nafter");
+    assert_eq!(
+        nodes,
+        vec![
+            Node::Text("intro\n".into()),
+            Node::Heading {
+                level: 1,
+                children: vec![Node::Text("Title".into())]
+            },
+            Node::Heading {
+                level: 2,
+                children: vec![Node::Text("Sub".into())]
+            },
+            Node::ListItem {
+                indent: 0,
+                number: None,
+                children: vec![Node::Text("one".into())]
+            },
+            Node::ListItem {
+                indent: 1,
+                number: None,
+                children: vec![Node::Text("nested".into())]
+            },
+            Node::ListItem {
+                indent: 0,
+                number: Some(2),
+                children: vec![Node::Text("two".into())]
+            },
+            Node::Subtext(vec![Node::Text("small".into())]),
+            Node::Text("after".into()),
+        ]
+    );
+}
+
+#[test]
+fn things_that_only_look_like_blocks_stay_text() {
+    for text in [
+        "#hashtag",
+        "#### four",
+        "-not a list",
+        "1.5 is a number",
+        "a # b",
+        "- ",
+        "#  ",
+    ] {
+        assert_eq!(parse(text), vec![Node::Text(text.into())], "{text}");
+    }
+}
+
+#[test]
+fn masked_links_timestamps_and_everyone() {
+    assert_eq!(
+        parse("see [the **docs**](https://docs.rs/x) at <t:1700000000:R> @everyone @here"),
+        vec![
+            Node::Text("see ".into()),
+            Node::MaskedLink {
+                text: vec![
+                    Node::Text("the ".into()),
+                    Node::Bold(vec![Node::Text("docs".into())])
+                ],
+                url: "https://docs.rs/x".into()
+            },
+            Node::Text(" at ".into()),
+            Node::Timestamp {
+                seconds: 1_700_000_000,
+                style: 'R'
+            },
+            Node::Text(" ".into()),
+            Node::Everyone(false),
+            Node::Text(" ".into()),
+            Node::Everyone(true),
+        ]
+    );
+    assert_eq!(
+        parse("<t:5>"),
+        vec![Node::Timestamp {
+            seconds: 5,
+            style: 'f'
+        }]
+    );
+    for text in [
+        "[x](ftp://a)",
+        "[x] (https://a)",
+        "[](https://a)",
+        "<t:abc>",
+        "<t:5:Q>",
+        "a@b",
+    ] {
+        assert!(
+            !parse(text).iter().any(|n| matches!(
+                n,
+                Node::MaskedLink { .. } | Node::Timestamp { .. } | Node::Everyone(_)
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn many_open_brackets_stay_cheap() {
+    let text = "[".repeat(200_000);
+    let started = std::time::Instant::now();
+    let _ = parse(&text);
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+}

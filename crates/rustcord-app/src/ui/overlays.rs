@@ -159,6 +159,7 @@ impl AppView {
             }
             Overlay::Switcher => {
                 let results = self.switcher_results(cx);
+                let forwarding = self.forwarding.is_some();
                 backdrop(&handle, 0.72)
                     .flex()
                     .flex_col()
@@ -169,7 +170,11 @@ impl AppView {
                             .mb_4()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(gpui_kit::white())
-                            .child(t("Search for servers, channels or DMs")),
+                            .child(if self.forwarding.is_some() {
+                                t("Forward to a channel or DM")
+                            } else {
+                                t("Search for servers, channels or DMs")
+                            }),
                     )
                     .child(
                         swallow_clicks(
@@ -211,7 +216,14 @@ impl AppView {
                                             .text_color(theme::text_muted())
                                             .child(detail),
                                     )
-                                    .on_click(act(&handle, Action::SelectChannel(channel)))
+                                    .on_click(act(
+                                        &handle,
+                                        if forwarding {
+                                            Action::ForwardTo(channel)
+                                        } else {
+                                            Action::SelectChannel(channel)
+                                        },
+                                    ))
                             },
                         ))
                         .child(

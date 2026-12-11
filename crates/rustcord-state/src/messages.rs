@@ -157,6 +157,16 @@ impl MessageBuffer {
         }
     }
 
+    pub(crate) fn edit(&mut self, id: Id, edit: impl FnOnce(&mut Message)) -> bool {
+        match self.position(id) {
+            Ok(index) => {
+                edit(&mut self.messages[index]);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     pub(crate) fn remove(&mut self, id: Id) -> bool {
         match self.position(id) {
             Ok(index) => {

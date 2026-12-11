@@ -33,6 +33,9 @@ macro_rules! icons {
 }
 
 icons! {
+    Play => "play", r#"<path fill="currentColor" stroke="none" d="M8 5v14l11-7z"/>"#;
+    Forward => "forward", r#"<path d="m15 14 5-5-5-5M4 20v-7a4 4 0 0 1 4-4h12"/>"#;
+    Music => "music", r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#;
     Hash => "hash", r#"<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>"#;
     Volume => "volume", r#"<path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>"#;
     Megaphone => "megaphone", r#"<path d="m3 11 18-5v12L3 14v-3zM11.6 16.8a3 3 0 1 1-5.8-1.6"/>"#;

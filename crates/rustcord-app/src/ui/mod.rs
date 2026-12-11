@@ -341,6 +341,16 @@ pub(crate) enum Action {
     ShowStore(StorePage),
     ToggleCategory(Id),
     Reply(Id),
+    /// Asks where to forward a message to.
+    Forward(Id),
+    /// Forwards the chosen message to this channel.
+    ForwardTo(Id),
+    /// Whether the reply notifies the author replied to.
+    ToggleReplyPing,
+    VotePoll {
+        message: Id,
+        answer: u32,
+    },
     Edit(Id),
     AskDelete(Id),
     Delete(Id),
@@ -698,6 +708,11 @@ pub struct AppView {
     pending: Vec<Pending>,
     composer: Entity<TextareaState>,
     reply_to: Option<Id>,
+    /// The message (its channel, its id) the switcher is choosing a
+    /// destination for.
+    pub(crate) forwarding: Option<(Id, Id)>,
+    /// Whether the reply being written notifies the author replied to.
+    reply_ping: bool,
     editing: Option<Id>,
     attachments: Vec<PathBuf>,
     /// Labels inserted by completion and what to send for them.
@@ -820,7 +835,32 @@ fn new_nonce() -> String {
 /// where neither is.
 fn ui_font(cx: &gpui_kit::App) -> Option<&'static str> {
     static FONT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    *FONT.get_or_init(|| pick_font(&cx.text_system().all_font_names()))
+    *FONT.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        let mono = [
+            "Menlo",
+            "Consolas",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "Noto Sans Mono",
+            "Courier New",
+        ]
+        .into_iter()
+        .find(|family| {
+            installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(family))
+        });
+        let _ = MONO_FONT.set(mono);
+        pick_font(&installed)
+    })
+}
+
+static MONO_FONT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+
+/// A fixed-width typeface for code, where the system has one of the usual ones.
+pub(crate) fn mono_font() -> Option<&'static str> {
+    MONO_FONT.get().copied().flatten()
 }
 
 fn pick_font(installed: &[String]) -> Option<&'static str> {
@@ -1034,6 +1074,7 @@ impl AppView {
         let mut settings = Settings::load();
         widgets::set_motion(!settings.reduce_motion);
         crate::images::set_animated(settings.play_gifs);
+        crate::rich::set_clock12(settings.clock12);
         if !endpoints.is_custom() {
             backend::refresh_build_number(&mut settings);
         }
@@ -1071,6 +1112,8 @@ impl AppView {
             pending: Vec::new(),
             composer,
             reply_to: None,
+            forwarding: None,
+            reply_ping: true,
             editing: None,
             attachments: Vec::new(),
             replacements: Vec::new(),
@@ -2296,7 +2339,7 @@ impl AppView {
         } else if new == old {
             // Same messages, possibly different content: measure them again
             // without moving.
-            self.list.splice(0..old.len(), new.len());
+            self.list.remeasure_items(0..old.len());
         } else if new.len() > old.len() && new.starts_with(&old) {
             // The row before the new ones may lose or keep its grouping, so
             // it is measured again too.
@@ -2392,6 +2435,8 @@ impl AppView {
                 reply_to: self.reply_to.take(),
                 attachments: std::mem::take(&mut self.attachments),
                 stickers: Vec::new(),
+                silent_reply: !std::mem::replace(&mut self.reply_ping, true),
+                forward: None,
                 failed: None,
             };
             self.send_pending(&pending);
@@ -2441,6 +2486,8 @@ impl AppView {
             reply_to: self.reply_to.take(),
             attachments: Vec::new(),
             stickers,
+            silent_reply: !std::mem::replace(&mut self.reply_ping, true),
+            forward: None,
             failed: None,
         };
         self.send_pending(&pending);
@@ -2586,6 +2633,8 @@ impl AppView {
             reply_to: pending.reply_to,
             attachments: pending.attachments.clone(),
             stickers: pending.stickers.clone(),
+            silent_reply: pending.silent_reply,
+            forward: pending.forward,
         });
     }
 
@@ -2953,6 +3002,7 @@ impl AppView {
                 let name = channel.name.as_deref().unwrap_or("");
                 if is_text(channel.kind)
                     && self.store.can_view(channel.id)
+                    && (self.forwarding.is_none() || self.store.can_send(channel.id))
                     && (query.is_empty() || name.to_lowercase().contains(&query))
                 {
                     results.push((
@@ -2982,7 +3032,11 @@ impl AppView {
         if let Some((channel, _, _)) = self.switcher_results(cx).first().cloned() {
             self.switcher_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
-            self.select_channel(channel, cx);
+            if self.forwarding.is_some() {
+                self.run(Action::ForwardTo(channel), window, cx);
+            } else {
+                self.select_channel(channel, cx);
+            }
         }
     }
 
@@ -3022,8 +3076,36 @@ impl AppView {
                     self.collapsed.insert(category);
                 }
             }
+            Action::ToggleReplyPing => self.reply_ping = !self.reply_ping,
+            Action::VotePoll { message, answer } => {
+                let Some(channel) = self.selected_channel else {
+                    return;
+                };
+                let Some(poll) = self
+                    .rows
+                    .iter()
+                    .find(|row| row.id == message)
+                    .and_then(|row| row.poll.as_ref())
+                else {
+                    return;
+                };
+                let mut answers = poll.mine.clone();
+                if answers.contains(&answer) {
+                    answers.retain(|id| *id != answer);
+                } else if poll.multiple {
+                    answers.push(answer);
+                } else {
+                    answers = vec![answer];
+                }
+                self.command(Command::VotePoll {
+                    channel,
+                    message,
+                    answers,
+                });
+            }
             Action::Reply(message) => {
                 self.reply_to = Some(message);
+                self.reply_ping = true;
                 self.editing = None;
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
@@ -3287,6 +3369,7 @@ impl AppView {
                 };
                 *flag = !*flag;
                 self.settings.save();
+                crate::rich::set_clock12(self.settings.clock12);
                 match setting {
                     Setting::GlobalKeybinds => self.apply_keybinds(),
                     Setting::ReduceMotion => widgets::set_motion(!self.settings.reduce_motion),
@@ -3366,7 +3449,32 @@ impl AppView {
                 close_overlay = false;
                 self.overlay = Some(Overlay::ImageViewer { url, width, height });
             }
+            Action::Forward(message) => {
+                self.forwarding = self.selected_channel.map(|channel| (channel, message));
+                close_overlay = false;
+                self.open_switcher(window, cx);
+            }
+            Action::ForwardTo(target) => {
+                if let Some(forward) = self.forwarding.take() {
+                    let pending = Pending {
+                        nonce: new_nonce(),
+                        channel: target,
+                        content: String::new(),
+                        reply_to: None,
+                        attachments: Vec::new(),
+                        stickers: Vec::new(),
+                        silent_reply: false,
+                        forward: Some(forward),
+                        failed: None,
+                    };
+                    self.send_pending(&pending);
+                    self.pending.push(pending);
+                    self.sync_rows(false);
+                    self.notice = Some(t("Message forwarded.").into());
+                }
+            }
             Action::OpenSwitcher => {
+                self.forwarding = None;
                 close_overlay = false;
                 self.open_switcher(window, cx);
             }
@@ -3744,8 +3852,11 @@ impl AppView {
             .permissions(channel)
             .contains(rustcord_proto::model::Permissions::MANAGE_MESSAGES);
         let private = self.selected_guild.is_none();
-        let mut items = vec![MenuItem::new(t("Reply"), Action::Reply(message))];
-        if row.own {
+        let mut items = vec![
+            MenuItem::new(t("Reply"), Action::Reply(message)),
+            MenuItem::new(t("Forward"), Action::Forward(message)),
+        ];
+        if row.own && !row.forwarded {
             items.push(MenuItem::new(t("Edit message"), Action::Edit(message)));
         }
         items.push(MenuItem::new(

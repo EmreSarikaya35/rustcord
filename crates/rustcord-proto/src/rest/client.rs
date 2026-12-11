@@ -113,6 +113,10 @@ pub struct CreateMessage {
     pub attachments: Vec<Upload>,
     /// Stickers sent with the message, at most three.
     pub stickers: Vec<Id>,
+    /// With `reply_to`: do not notify the author of the message replied to.
+    pub silent_reply: bool,
+    /// Forward this message (its channel, its id) instead of writing one.
+    pub forward: Option<(Id, Id)>,
 }
 
 /// A file to attach to a message.
@@ -1170,6 +1174,22 @@ impl Client {
         Self::messages_from(response).await
     }
 
+    /// Sets the user's votes in a poll; an empty list takes them back.
+    pub async fn vote_poll(
+        &self,
+        channel: Id,
+        message: Id,
+        answers: &[u32],
+    ) -> Result<(), RestError> {
+        let route = format!("PUT /channels/{channel}/polls/:id/answers/@me");
+        let path = format!("/channels/{channel}/polls/{message}/answers/@me");
+        let answers: Vec<String> = answers.iter().map(u32::to_string).collect();
+        let body = json!({"answer_ids": answers});
+        self.execute(&route, || self.request(Method::PUT, &path).json(&body))
+            .await?;
+        Ok(())
+    }
+
     pub async fn send_message(
         &self,
         channel: Id,
@@ -1184,12 +1204,19 @@ impl Client {
             message_reference: Option<Value>,
             #[serde(skip_serializing_if = "<[Id]>::is_empty")]
             sticker_ids: &'a [Id],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            allowed_mentions: Option<Value>,
         }
         let body = Body {
             content: &message.content,
             nonce: message.nonce.as_deref(),
-            message_reference: message.reply_to.map(|id| json!({"message_id": id})),
+            message_reference: match message.forward {
+                Some((from, id)) => Some(json!({"type": 1, "channel_id": from, "message_id": id})),
+                None => message.reply_to.map(|id| json!({"message_id": id})),
+            },
             sticker_ids: &message.stickers,
+            allowed_mentions: (message.reply_to.is_some() && message.silent_reply)
+                .then(|| json!({"parse": ["users", "roles", "everyone"], "replied_user": false})),
         };
         let route = format!("POST /channels/{channel}/messages");
         let path = format!("/channels/{channel}/messages");

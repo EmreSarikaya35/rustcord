@@ -101,6 +101,8 @@ async fn send_message_with_reply() {
                 reply_to: Some(Id(10)),
                 attachments: Vec::new(),
                 stickers: Vec::new(),
+                silent_reply: false,
+                forward: None,
             },
         )
         .await
@@ -127,6 +129,8 @@ async fn send_message_plain_omits_optional_keys() {
                 reply_to: None,
                 attachments: Vec::new(),
                 stickers: Vec::new(),
+                silent_reply: false,
+                forward: None,
             },
         )
         .await
@@ -191,6 +195,8 @@ async fn retries_after_429() {
                 reply_to: None,
                 attachments: Vec::new(),
                 stickers: Vec::new(),
+                silent_reply: false,
+                forward: None,
             },
         )
         .await
@@ -221,6 +227,8 @@ async fn gives_up_after_three_retries() {
                 reply_to: None,
                 attachments: Vec::new(),
                 stickers: Vec::new(),
+                silent_reply: false,
+                forward: None,
             },
         )
         .await
@@ -498,6 +506,8 @@ async fn captcha_response_maps_to_error() {
                 reply_to: None,
                 attachments: Vec::new(),
                 stickers: Vec::new(),
+                silent_reply: false,
+                forward: None,
             },
         )
         .await
@@ -771,6 +781,8 @@ async fn send_message_with_a_sticker() {
                 reply_to: None,
                 attachments: Vec::new(),
                 stickers: vec![Id(7)],
+                silent_reply: false,
+                forward: None,
             },
         )
         .await

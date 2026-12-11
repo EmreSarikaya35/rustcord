@@ -699,3 +699,22 @@ Servers	Sunucular
 Save the server order to Discord	Sunucu sırasını Discord'a kaydet
 When you drag servers into a new order, your Discord account remembers it and the official apps show it too. Switched off, the order stays on this computer.	Sunucuları sürükleyip yeni bir sıraya koyduğunda Discord hesabın bunu hatırlar, resmi uygulamalar da aynı sırayı gösterir. Kapalıyken sıra yalnızca bu bilgisayarda kalır.
 The server order could not be saved to your Discord account, so it is kept on this computer only. ({error})	Sunucu sırası Discord hesabına kaydedilemedi, bu yüzden yalnızca bu bilgisayarda tutuluyor. ({error})
+Voice message	Sesli mesaj
+Forwarded	İletildi
+Poll closed	Anket kapandı
+Select one or more answers	Bir veya daha fazla yanıt seç
+Select one answer	Bir yanıt seç
+1 vote	1 oy
+{count} votes	{count} oy
+ON	AÇIK
+OFF	KAPALI
+a day	bir gün
+a month	bir ay
+{count} months	{count} ay
+a year	bir yıl
+{count} years	{count} yıl
+in {span}	{span} sonra
+{span} ago	{span} önce
+Forward	İlet
+Forward to a channel or DM	Bir kanala veya DM'e ilet
+Message forwarded.	Mesaj iletildi.

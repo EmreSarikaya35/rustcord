@@ -18,6 +18,223 @@ pub struct RichText {
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
     /// Parts of the text that react to a click.
     pub clicks: Vec<(Range<usize>, Click)>,
+    /// Server emoji drawn over the blank stretches of text reserved for them.
+    pub emojis: Vec<(Range<usize>, InlineEmoji)>,
+}
+
+/// A server emoji inside message text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineEmoji {
+    pub id: Id,
+    pub name: String,
+    pub animated: bool,
+}
+
+/// The blank text a server emoji is drawn over: wide enough for the picture
+/// and never broken across lines in the middle.
+pub const EMOJI_SPACE: &str = "\u{2003}\u{a0}";
+
+/// A message body is a column of these.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    Text(RichText),
+    Heading(u8, RichText),
+    /// Small muted text.
+    Subtext(RichText),
+    Item {
+        indent: u8,
+        marker: String,
+        text: RichText,
+    },
+    Code {
+        language: Option<String>,
+        code: String,
+    },
+    Quote(RichText),
+}
+
+static CLOCK12: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether times inside messages use the 12-hour clock.
+pub fn set_clock12(on: bool) {
+    CLOCK12.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Splits a message into the blocks it is drawn as: paragraphs, headings,
+/// list lines, code boxes and quotes.
+pub fn blocks(nodes: &[Node], names: &dyn Names, reveal: bool, underline: bool) -> Vec<Block> {
+    let mut walker = Walker {
+        names,
+        reveal,
+        underline,
+    };
+    let plain = HighlightStyle::default();
+    let mut out = Vec::new();
+    let mut text = RichText::default();
+    let lay = |walker: &mut Walker<'_>, children: &[Node]| {
+        let mut rich = RichText::default();
+        walker.walk(children, plain, &mut rich);
+        trim_end(&mut rich);
+        rich
+    };
+    for node in nodes {
+        let block = match node {
+            Node::Heading { level, children } => Block::Heading(*level, lay(&mut walker, children)),
+            Node::Subtext(children) => Block::Subtext(lay(&mut walker, children)),
+            Node::ListItem {
+                indent,
+                number,
+                children,
+            } => Block::Item {
+                indent: *indent,
+                marker: match number {
+                    Some(number) => format!("{number}."),
+                    None if indent % 2 == 0 => "•".to_owned(),
+                    None => "◦".to_owned(),
+                },
+                text: lay(&mut walker, children),
+            },
+            Node::CodeBlock { language, code } => Block::Code {
+                language: language.clone(),
+                code: code.clone(),
+            },
+            Node::Quote(children) => Block::Quote(lay(&mut walker, children)),
+            inline => {
+                walker.walk(std::slice::from_ref(inline), plain, &mut text);
+                continue;
+            }
+        };
+        flush_text(&mut text, &mut out);
+        out.push(block);
+    }
+    flush_text(&mut text, &mut out);
+    out
+}
+
+/// Ends the paragraph collected so far. The line break that separated it
+/// from a block is not drawn: blocks stand on their own lines anyway.
+fn flush_text(text: &mut RichText, out: &mut Vec<Block>) {
+    let mut done = std::mem::take(text);
+    if out.is_empty() {
+        trim_end(&mut done);
+    } else {
+        // Between two blocks, or after one: drop one line break on each side.
+        if done.text.ends_with('\n') {
+            let end = done.text.len() - 1;
+            cut(&mut done, end);
+        }
+        if done.text.starts_with('\n') {
+            shift(&mut done, 1);
+        }
+    }
+    if !done.text.is_empty() {
+        out.push(Block::Text(done));
+    }
+}
+
+fn trim_end(rich: &mut RichText) {
+    let trimmed = rich.text.trim_end_matches('\n').len();
+    cut(rich, trimmed);
+}
+
+fn cut(rich: &mut RichText, end: usize) {
+    rich.text.truncate(end);
+    rich.runs.retain_mut(|(range, _)| {
+        range.end = range.end.min(end);
+        range.start < range.end
+    });
+    rich.clicks.retain_mut(|(range, _)| {
+        range.end = range.end.min(end);
+        range.start < range.end
+    });
+    rich.emojis.retain(|(range, _)| range.end <= end);
+}
+
+/// Removes the first `by` bytes.
+fn shift(rich: &mut RichText, by: usize) {
+    rich.text.drain(..by);
+    let moved = |range: &mut Range<usize>| {
+        range.start = range.start.saturating_sub(by);
+        range.end = range.end.saturating_sub(by);
+        range.start < range.end
+    };
+    rich.runs.retain_mut(|(range, _)| moved(range));
+    rich.clicks.retain_mut(|(range, _)| moved(range));
+    rich.emojis.retain_mut(|(range, _)| moved(range));
+}
+
+/// Whether a message is nothing but a few emoji, which are then drawn large.
+pub fn is_jumbo(nodes: &[Node]) -> bool {
+    let mut count = 0;
+    for node in nodes {
+        match node {
+            Node::Emoji { .. } => count += 1,
+            Node::Text(text) => {
+                for c in text.chars() {
+                    if c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe0f}') {
+                        continue;
+                    }
+                    let emoji = matches!(c as u32, 0xa9 | 0xae | 0x203c..=0x3299 | 0x1f000..=0x1faff | 0xe0020..=0xe007f);
+                    if !emoji || c.is_alphanumeric() {
+                        return false;
+                    }
+                    // Skin tones change the emoji before them.
+                    if !matches!(c as u32, 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f) {
+                        count += 1;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    (1..=30).contains(&count)
+}
+
+/// A moment written out the way its `<t:…>` style asks.
+pub fn timestamp_text(seconds: i64, style: char) -> String {
+    use chrono::{Local, TimeZone};
+    let Some(time) = Local.timestamp_opt(seconds, 0).single() else {
+        return seconds.to_string();
+    };
+    let clock12 = CLOCK12.load(std::sync::atomic::Ordering::Relaxed);
+    let (short, long) = if clock12 {
+        ("%-I:%M %p", "%-I:%M:%S %p")
+    } else {
+        ("%H:%M", "%H:%M:%S")
+    };
+    let date = crate::ui::rows::long_date(time.date_naive());
+    match style {
+        't' => time.format(short).to_string(),
+        'T' => time.format(long).to_string(),
+        'd' => time.format("%d.%m.%Y").to_string(),
+        'D' => date,
+        'R' => relative(seconds - Local::now().timestamp()),
+        _ => format!("{date} {}", time.format(short)),
+    }
+}
+
+/// "3 hours ago" or "in 2 days".
+fn relative(delta: i64) -> String {
+    use crate::i18n::{fill, t};
+    let seconds = delta.unsigned_abs();
+    let span = match seconds {
+        0..60 => t("a few seconds").to_owned(),
+        60..120 => t("a minute").to_owned(),
+        120..3600 => fill(t("{count} minutes"), &[("count", &(seconds / 60))]),
+        3600..7200 => t("an hour").to_owned(),
+        7200..86_400 => fill(t("{count} hours"), &[("count", &(seconds / 3600))]),
+        86_400..172_800 => t("a day").to_owned(),
+        172_800..2_592_000 => fill(t("{count} days"), &[("count", &(seconds / 86_400))]),
+        2_592_000..5_184_000 => t("a month").to_owned(),
+        5_184_000..31_536_000 => fill(t("{count} months"), &[("count", &(seconds / 2_592_000))]),
+        31_536_000..63_072_000 => t("a year").to_owned(),
+        _ => fill(t("{count} years"), &[("count", &(seconds / 31_536_000))]),
+    };
+    if delta > 0 {
+        fill(t("in {span}"), &[("span", &span)])
+    } else {
+        fill(t("{span} ago"), &[("span", &span)])
+    }
 }
 
 /// What clicking a part of a message does.
@@ -51,16 +268,7 @@ pub fn layout(nodes: &[Node], names: &dyn Names, reveal: bool, underline: bool) 
     walker.walk(nodes, HighlightStyle::default(), &mut out);
     // Blocks end with a line break; one at the very end would draw as an
     // empty line under the message.
-    let trimmed = out.text.trim_end_matches('\n').len();
-    out.text.truncate(trimmed);
-    out.runs.retain_mut(|(range, _)| {
-        range.end = range.end.min(trimmed);
-        range.start < range.end
-    });
-    out.clicks.retain_mut(|(range, _)| {
-        range.end = range.end.min(trimmed);
-        range.start < range.end
-    });
+    trim_end(&mut out);
     out
 }
 
@@ -142,9 +350,9 @@ impl Walker<'_> {
                     )
                 }
                 Node::Spoiler(children) => {
-                    // Hidden until revealing is implemented: text and background
-                    // share one color.
-                    let hidden: Hsla = theme::bg_darkest().into();
+                    // Hidden: text and background share one color, a grey
+                    // that stands out on every theme's chat background.
+                    let hidden: Hsla = theme::text_muted().into();
                     let style = if self.reveal {
                         HighlightStyle {
                             background_color: Some(theme::bg_hover().into()),
@@ -229,8 +437,102 @@ impl Walker<'_> {
                     Some((name, _)) => push(out, &format!("@{name}"), mention_style(style)),
                     None => push(out, "@unknown-role", mention_style(style)),
                 },
-                Node::Emoji { name, .. } => push(out, &format!(":{name}:"), style),
+                Node::Emoji { name, id, animated } => {
+                    let start = out.text.len();
+                    push(out, EMOJI_SPACE, HighlightStyle::default());
+                    out.emojis.push((
+                        start..out.text.len(),
+                        InlineEmoji {
+                            id: *id,
+                            name: name.clone(),
+                            animated: *animated,
+                        },
+                    ));
+                }
+                Node::Heading { children, .. } => {
+                    self.own_line(out, style);
+                    self.walk(
+                        children,
+                        HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            ..style
+                        },
+                        out,
+                    );
+                    push(out, "\n", style);
+                }
+                Node::Subtext(children) => {
+                    self.own_line(out, style);
+                    self.walk(
+                        children,
+                        HighlightStyle {
+                            color: Some(theme::text_muted().into()),
+                            ..style
+                        },
+                        out,
+                    );
+                    push(out, "\n", style);
+                }
+                Node::ListItem {
+                    indent,
+                    number,
+                    children,
+                } => {
+                    self.own_line(out, style);
+                    let marker = match number {
+                        Some(number) => format!("{number}. "),
+                        None => "• ".to_owned(),
+                    };
+                    push(out, &"  ".repeat(usize::from(*indent)), style);
+                    push(out, &marker, style);
+                    self.walk(children, style, out);
+                    push(out, "\n", style);
+                }
+                Node::MaskedLink { text, url } => {
+                    let start = out.text.len();
+                    self.walk(
+                        text,
+                        HighlightStyle {
+                            color: Some(theme::link().into()),
+                            underline: self.underline.then(|| UnderlineStyle {
+                                thickness: px(1.0),
+                                ..UnderlineStyle::default()
+                            }),
+                            ..style
+                        },
+                        out,
+                    );
+                    if out.text.len() > start {
+                        out.clicks
+                            .push((start..out.text.len(), Click::Url(url.clone())));
+                    }
+                }
+                Node::Timestamp {
+                    seconds,
+                    style: kind,
+                } => push(
+                    out,
+                    &timestamp_text(*seconds, *kind),
+                    HighlightStyle {
+                        background_color: Some(theme::bg_hover().into()),
+                        ..style
+                    },
+                ),
+                Node::Everyone(here) => push(
+                    out,
+                    if *here { "@here" } else { "@everyone" },
+                    mention_style(style),
+                ),
             }
+        }
+    }
+}
+
+impl Walker<'_> {
+    /// Starts a new line unless the text is at the start of one.
+    fn own_line(&self, out: &mut RichText, style: HighlightStyle) {
+        if !out.text.is_empty() && !out.text.ends_with('\n') {
+            push(out, "\n", style);
         }
     }
 }

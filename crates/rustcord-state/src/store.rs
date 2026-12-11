@@ -989,6 +989,41 @@ impl Store {
                     add_reaction(list, &reaction.emoji, 1, me)
                 })
             }
+            Event::PollVote(vote, add) => {
+                let me = self.is_me(vote.user_id);
+                let (answer, add) = (vote.answer_id, *add);
+                let changed = self
+                    .buffers
+                    .get_mut(&vote.channel_id)
+                    .is_some_and(|buffer| {
+                        buffer.edit(vote.message_id, |message| {
+                            let Some(poll) = &mut message.poll else {
+                                return;
+                            };
+                            let counts = &mut poll.results.get_or_insert_default().answer_counts;
+                            let index = match counts.iter().position(|c| c.id == answer) {
+                                Some(index) => index,
+                                None => {
+                                    counts.push(rustcord_proto::model::PollCount {
+                                        id: answer,
+                                        ..Default::default()
+                                    });
+                                    counts.len() - 1
+                                }
+                            };
+                            let count = &mut counts[index];
+                            if add {
+                                count.count += 1;
+                            } else {
+                                count.count = count.count.saturating_sub(1);
+                            }
+                            if me {
+                                count.me_voted = add;
+                            }
+                        })
+                    });
+                messages_changed(vote.channel_id, changed)
+            }
             Event::ReactionAddMany {
                 channel_id,
                 message_id,

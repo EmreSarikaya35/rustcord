@@ -11,8 +11,9 @@ mod user;
 pub use channel::{Channel, ChannelKind, ThreadMetadata};
 pub use guild::{Emoji, Guild, Member, Sticker};
 pub use message::{
-    Attachment, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider, Message,
-    MessageKind, MessageReference, Reaction, StickerItem,
+    Attachment, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider,
+    FLAG_VOICE_MESSAGE, Message, MessageKind, MessageReference, Poll, PollAnswer, PollCount,
+    PollMedia, PollResults, REFERENCE_FORWARD, Reaction, Snapshot, SnapshotMessage, StickerItem,
 };
 pub use permissions::{Overwrite, OverwriteKind, Permissions, Role};
 pub use presence::{

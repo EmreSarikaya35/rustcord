@@ -83,6 +83,85 @@ pub struct Message {
     pub call: Option<MessageCall>,
     #[serde(default, deserialize_with = "lenient_option")]
     pub webhook_id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub poll: Option<Poll>,
+    /// The messages this one forwards.
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub message_snapshots: Vec<Snapshot>,
+}
+
+/// `Message::flags` bit of a voice message.
+pub const FLAG_VOICE_MESSAGE: u64 = 1 << 13;
+
+/// `MessageReference::kind` of a forwarded message.
+pub const REFERENCE_FORWARD: u8 = 1;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Poll {
+    #[serde(default, deserialize_with = "null_default")]
+    pub question: PollMedia,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub answers: Vec<PollAnswer>,
+    /// ISO 8601 time the poll closes at.
+    #[serde(default)]
+    pub expiry: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub allow_multiselect: bool,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub results: Option<PollResults>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PollMedia {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub emoji: Option<Emoji>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PollAnswer {
+    #[serde(default, deserialize_with = "null_default")]
+    pub answer_id: u32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub poll_media: PollMedia,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PollResults {
+    #[serde(default, deserialize_with = "null_default")]
+    pub is_finalized: bool,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub answer_counts: Vec<PollCount>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PollCount {
+    #[serde(default, deserialize_with = "null_default")]
+    pub id: u32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub count: u32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub me_voted: bool,
+}
+
+/// A forwarded message as it was when it was forwarded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Snapshot {
+    #[serde(default, deserialize_with = "null_default")]
+    pub message: SnapshotMessage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SnapshotMessage {
+    #[serde(default, deserialize_with = "null_default")]
+    pub content: String,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub embeds: Vec<Embed>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub sticker_items: Vec<StickerItem>,
 }
 
 /// The nonce is a string for user clients but bots may send an integer.
@@ -103,6 +182,9 @@ pub struct MessageCall {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct MessageReference {
+    /// 0 for a reply, 1 for a forward.
+    #[serde(rename = "type", default, deserialize_with = "null_default")]
+    pub kind: u8,
     #[serde(default, deserialize_with = "lenient_option")]
     pub message_id: Option<Id>,
     #[serde(default, deserialize_with = "lenient_option")]

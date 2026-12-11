@@ -89,6 +89,10 @@ async fn main() {
         .route("/channels/{channel}/messages/{message}/ack", post(ack))
         .route("/read-states/ack-bulk", post(ack_bulk))
         .route("/channels/{channel}/typing", post(typing))
+        .route(
+            "/channels/{channel}/polls/{message}/answers/@me",
+            put(vote_poll),
+        )
         .route("/channels/{channel}/pins", get(pins))
         .route("/users/@me/mentions", get(mentions))
         .route("/gifs/trending", get(gifs_trending))
@@ -453,6 +457,31 @@ async fn send_message(
         .create_message(&channel, ME, content, &body, &files);
     app.emit("MESSAGE_CREATE", message.clone());
     Json(message).into_response()
+}
+
+async fn vote_poll(
+    State(app): State<App>,
+    Path((channel, message)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let answers: Vec<u64> = body["answer_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().and_then(|id| id.parse().ok()))
+        .collect();
+    let changes = app.world().vote(&channel, &message, &answers);
+    for (answer, added) in changes {
+        app.emit(
+            if added {
+                "MESSAGE_POLL_VOTE_ADD"
+            } else {
+                "MESSAGE_POLL_VOTE_REMOVE"
+            },
+            json!({"user_id": ME, "channel_id": channel, "message_id": message, "answer_id": answer}),
+        );
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn edit_message(

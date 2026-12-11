@@ -50,6 +50,11 @@ pub fn emoji(cdn: &str, emoji: &Emoji, points: u32) -> Option<String> {
     Some(format!("{cdn}/emojis/{id}.webp?size={}", cdn_size(points)))
 }
 
+/// A server emoji by its id alone, as found in message text.
+pub fn emoji_by_id(cdn: &str, id: Id, points: u32) -> String {
+    format!("{cdn}/emojis/{id}.webp?size={}", cdn_size(points))
+}
+
 pub fn sticker(cdn: &str, id: Id) -> String {
     format!("{cdn}/stickers/{id}.png?size=320")
 }

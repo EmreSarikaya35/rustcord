@@ -6,14 +6,14 @@ use std::time::Instant;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, InteractiveText, MouseButton, SharedString, Window,
-    div, list, px,
+    AnyElement, Bounds, Context, Corners, Div, FontWeight, Hsla, InteractiveText, MouseButton,
+    RenderImage, SharedString, Window, canvas, div, list, point, px, relative, size,
 };
 use rustcord_proto::Id;
 use rustcord_proto::gateway::conn::ConnStatus;
 use rustcord_proto::model::{ChannelKind, Emoji};
 
-use super::rows::{EmbedCard, Media, Row, SendState};
+use super::rows::{EmbedCard, Media, PollCard, Row, SendState};
 use super::widgets::{
     Handle, act, avatar, avatar_with_status, button, icon, icon_button, menu, picture, placeholder,
     styled,
@@ -22,7 +22,7 @@ use super::{Action, AppView, dm_name};
 use crate::cdn;
 use crate::i18n::{fill, t};
 use crate::icons::Icon;
-use crate::rich::{Click, RichText};
+use crate::rich::{Block, Click, RichText};
 use crate::theme;
 
 /// Width of the column holding avatars, left of the message text.
@@ -169,6 +169,7 @@ impl AppView {
         } else {
             (panel, None)
         };
+        let can_send = self.store.can_send(channel_id);
         div()
             .flex_1()
             .min_w_0()
@@ -176,6 +177,25 @@ impl AppView {
             .flex()
             .flex_col()
             .bg(theme::bg_chat())
+            // Files dragged in from outside are attached to the message.
+            .when(can_send, |chat| {
+                chat.drag_over::<gpui_kit::ExternalPaths>(|style, _, _, _| {
+                    style.bg(theme::bg_hover())
+                })
+                .on_drop(cx.listener(
+                    |this, dropped: &gpui_kit::ExternalPaths, _, cx| {
+                        for path in dropped.paths() {
+                            if path.is_file()
+                                && this.attachments.len() < 10
+                                && !this.attachments.contains(path)
+                            {
+                                this.attachments.push(path.clone());
+                            }
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
             .child(header)
             .child(
                 div()
@@ -505,7 +525,7 @@ impl AppView {
                 .into_any_element();
         }
 
-        let bar = |text: SharedString| {
+        let bar = |text: SharedString, extra: Option<AnyElement>| {
             div()
                 .h(px(32.0))
                 .px_4()
@@ -517,18 +537,25 @@ impl AppView {
                 .text_sm()
                 .text_color(theme::text_muted())
                 .child(div().truncate().child(text))
-                .child(icon_button(
-                    "cancel-compose",
-                    Icon::Close,
-                    handle,
-                    Action::CancelCompose,
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(extra)
+                        .child(icon_button(
+                            "cancel-compose",
+                            Icon::Close,
+                            handle,
+                            Action::CancelCompose,
+                        )),
+                )
         };
         let context_bar = if self.editing.is_some() {
-            Some(bar(t(
-                "Editing message. Press Escape to cancel, Enter to save.",
-            )
-            .into()))
+            Some(bar(
+                t("Editing message. Press Escape to cancel, Enter to save.").into(),
+                None,
+            ))
         } else if let Some(reply) = self.reply_to {
             let author = self
                 .rows
@@ -536,8 +563,37 @@ impl AppView {
                 .find(|row| row.id == reply)
                 .and_then(|row| self.store.display_name(self.selected_guild, row.author_id))
                 .unwrap_or("message");
+            let ping = self.reply_ping;
+            let in_server = self.selected_guild.is_some();
+            let toggle = in_server.then(|| {
+                div()
+                    .id("reply-ping")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if ping {
+                        theme::link()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .child(icon(
+                        Icon::At,
+                        16.0,
+                        if ping {
+                            theme::link()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .child(if ping { t("ON") } else { t("OFF") })
+                    .on_click(act(handle, Action::ToggleReplyPing))
+                    .into_any_element()
+            });
             Some(bar(
-                fill(t("Replying to {author}"), &[("author", &author)]).into()
+                fill(t("Replying to {author}"), &[("author", &author)]).into(),
+                toggle,
             ))
         } else {
             None
@@ -901,40 +957,88 @@ impl AppView {
                     .child(div().text_size(px(10.0)).child(t("(before the edit)"))),
             );
         }
-        if !row.body.text.is_empty() {
-            let body = rich_text("body", &row.body, message, handle);
-            content = content.child(
+        if !row.blocks.is_empty() {
+            let marks = div()
+                .flex()
+                .items_baseline()
+                .gap_1()
+                .children(row.system.then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_muted())
+                        .child(row.time.clone())
+                }))
+                .children(row.edited.then(|| {
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme::text_muted())
+                        .child("(edited)")
+                }))
+                .children(row.deleted.then(|| {
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme::danger())
+                        .child(t("(deleted)"))
+                }));
+            let last = row.blocks.len() - 1;
+            let mut body = div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .when(row.system, |body| body.text_color(theme::text_muted()))
+                .when(row.state == SendState::Sending, |body| body.opacity(0.5))
+                .when(row.state == SendState::Failed, |body| {
+                    body.text_color(theme::danger())
+                })
+                .when(row.deleted, |body| body.text_color(theme::danger()));
+            let mut marks = Some(marks);
+            for (index, block) in row.blocks.iter().enumerate() {
+                let drawn = self.render_block(index, block, row.jumbo, message, handle);
+                // The marks follow the last paragraph on its own line of text.
+                body = body.child(if index == last && matches!(block, Block::Text(_)) {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_1()
+                        .child(div().min_w_0().child(drawn))
+                        .children(marks.take())
+                        .into_any_element()
+                } else {
+                    drawn
+                });
+            }
+            body = body.children(marks);
+            content = content.child(if row.forwarded {
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_1()
-                    .when(row.system, |body| body.text_color(theme::text_muted()))
-                    .when(row.state == SendState::Sending, |body| body.opacity(0.5))
-                    .when(row.state == SendState::Failed, |body| {
-                        body.text_color(theme::danger())
-                    })
-                    .child(div().min_w_0().child(body))
-                    .children(row.system.then(|| {
+                    .gap_3()
+                    .child(
                         div()
-                            .text_xs()
-                            .text_color(theme::text_muted())
-                            .child(row.time.clone())
-                    }))
-                    .when(row.deleted, |body| body.text_color(theme::danger()))
-                    .children(row.edited.then(|| {
+                            .w(px(4.0))
+                            .flex_shrink_0()
+                            .rounded_sm()
+                            .bg(theme::bg_selected()),
+                    )
+                    .child(
                         div()
-                            .text_size(px(10.0))
-                            .text_color(theme::text_muted())
-                            .child("(edited)")
-                    }))
-                    .children(row.deleted.then(|| {
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(theme::danger())
-                            .child(t("(deleted)"))
-                    })),
-            );
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(forwarded_label())
+                            .child(body),
+                    )
+                    .into_any_element()
+            } else {
+                body.into_any_element()
+            });
+        } else if row.forwarded {
+            content = content.child(forwarded_label());
+        }
+        if let Some(poll) = &row.poll {
+            content = content.child(render_poll(poll, message, interactive, handle));
         }
         if row.state == SendState::Failed {
             let nonce = self.pending_nonce(message);
@@ -974,7 +1078,11 @@ impl AppView {
                     .border_1()
                     .border_color(theme::divider())
                     .cursor_pointer()
-                    .child(icon(Icon::File, 28.0, theme::text_muted()))
+                    .child(icon(
+                        if file.audio { Icon::Music } else { Icon::File },
+                        28.0,
+                        theme::text_muted(),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -994,7 +1102,15 @@ impl AppView {
                                     .child(file.size.clone()),
                             ),
                     )
-                    .child(icon(Icon::Download, 20.0, theme::text_muted()))
+                    .child(icon(
+                        if file.audio {
+                            Icon::Play
+                        } else {
+                            Icon::Download
+                        },
+                        20.0,
+                        theme::text_muted(),
+                    ))
                     .on_click(act(handle, Action::OpenUrl(file.url.clone()))),
             );
         }
@@ -1122,8 +1238,13 @@ impl AppView {
                     Action::OpenEmojiPicker(Some(message)),
                 ))
                 .child(tool("tool-reply", Icon::Reply, Action::Reply(message)))
+                .child(tool(
+                    "tool-forward",
+                    Icon::Forward,
+                    Action::Forward(message),
+                ))
                 .children(
-                    row.own
+                    (row.own && !row.forwarded)
                         .then(|| tool("tool-edit", Icon::Edit, Action::Edit(message))),
                 )
                 .child(tool("tool-more", Icon::More, Action::MessageMenu(message)))
@@ -1204,6 +1325,33 @@ impl AppView {
             media.width as u32 * 2,
             media.height as u32 * 2,
         );
+        if media.video {
+            // A still of the video; it plays in the system's player.
+            return picture(image, media.width, media.height)
+                .id(id)
+                .relative()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(48.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(gpui_kit::black().opacity(0.6))
+                                .child(icon(Icon::Play, 24.0, gpui_kit::white())),
+                        ),
+                )
+                .on_click(act(handle, Action::OpenUrl(media.full.clone())))
+                .into_any_element();
+        }
         picture(image, media.width, media.height)
             .id(id)
             .cursor_pointer()
@@ -1215,6 +1363,172 @@ impl AppView {
                     height: media.source_height,
                 },
             ))
+            .into_any_element()
+    }
+
+    /// One block of a message body.
+    fn render_block(
+        &mut self,
+        index: usize,
+        block: &Block,
+        jumbo: bool,
+        message: Id,
+        handle: &Handle,
+    ) -> AnyElement {
+        let font = f32::from(self.settings.chat_font_size);
+        let id = gpui_kit::ElementId::from(("block", index));
+        match block {
+            Block::Text(text) if jumbo => div()
+                .text_size(px(JUMBO_FONT))
+                .line_height(px(JUMBO_FONT * 1.35))
+                .child(self.emoji_text(id, text, JUMBO_FONT, message, handle))
+                .into_any_element(),
+            Block::Text(text) => self.emoji_text(id, text, font, message, handle),
+            Block::Heading(level, text) => {
+                let size = match level {
+                    1 => font * 1.5,
+                    2 => font * 1.25,
+                    _ => font,
+                };
+                div()
+                    .mt(px(if index == 0 { 0.0 } else { 8.0 }))
+                    .mb(px(2.0))
+                    .text_size(px(size))
+                    .line_height(px(size * 1.375))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text_bright())
+                    .child(self.emoji_text(id, text, size, message, handle))
+                    .into_any_element()
+            }
+            Block::Subtext(text) => {
+                let size = font * 0.8125;
+                div()
+                    .text_size(px(size))
+                    .text_color(theme::text_muted())
+                    .child(self.emoji_text(id, text, size, message, handle))
+                    .into_any_element()
+            }
+            Block::Item {
+                indent,
+                marker,
+                text,
+            } => div()
+                .pl(px(4.0 + 20.0 * f32::from(*indent)))
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(16.0))
+                        .flex()
+                        .justify_end()
+                        .text_color(theme::text_subtle())
+                        .child(marker.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(self.emoji_text(id, text, font, message, handle)),
+                )
+                .into_any_element(),
+            Block::Code { code, .. } => div()
+                .my(px(2.0))
+                .max_w(px(720.0))
+                .p_2()
+                .rounded_md()
+                .bg(theme::bg_sidebar())
+                .border_1()
+                .border_color(theme::divider())
+                .text_size(px(font * 0.875))
+                .line_height(px(font * 1.125))
+                .when_some(mono_font(), |code, family| code.font_family(family))
+                .child(code.clone())
+                .into_any_element(),
+            Block::Quote(text) => div()
+                .flex()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(4.0))
+                        .flex_shrink_0()
+                        .rounded_sm()
+                        .bg(theme::bg_selected()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(self.emoji_text(id, text, font, message, handle)),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// Message text with the server emoji in it drawn as pictures.
+    fn emoji_text(
+        &mut self,
+        id: gpui_kit::ElementId,
+        text: &RichText,
+        font: f32,
+        message: Id,
+        handle: &Handle,
+    ) -> AnyElement {
+        if text.emojis.is_empty() {
+            return rich_text(id, styled(text), text, message, handle);
+        }
+        let side = (font * 1.3).round();
+        let pixels = (side * 2.0) as u32;
+        let cdn = self.endpoints.cdn.clone();
+        let spots: Vec<(Range<usize>, Option<std::sync::Arc<RenderImage>>)> = text
+            .emojis
+            .iter()
+            .map(|(range, emoji)| {
+                let url = cdn::emoji_by_id(&cdn, emoji.id, side as u32);
+                (range.clone(), self.image(&url, pixels, pixels))
+            })
+            .collect();
+        let words = styled(text);
+        let layout = words.layout().clone();
+        div()
+            .relative()
+            .child(rich_text(id, words, text, message, handle))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let line = layout.line_height();
+                        for (range, image) in spots {
+                            let (Some(image), Some(start)) =
+                                (image, layout.position_for_index(range.start))
+                            else {
+                                continue;
+                            };
+                            // The blank stretch is as wide as the picture unless
+                            // a line break fell inside it.
+                            let width = match layout.position_for_index(range.end) {
+                                Some(end) if end.y == start.y && end.x > start.x => end.x - start.x,
+                                _ => px(side),
+                            };
+                            let origin = point(
+                                start.x + (width - px(side)) / 2.0,
+                                start.y + (line - px(side)) / 2.0,
+                            );
+                            let bounds = Bounds::new(origin, size(px(side), px(side)));
+                            let _ = window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                image,
+                                0,
+                                false,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .into_any_element()
     }
 
@@ -1259,9 +1573,10 @@ impl AppView {
             });
         }
         if let Some(description) = &embed.description {
-            text = text.child(div().text_sm().child(rich_text(
-                "embed-text",
+            text = text.child(div().text_sm().child(self.emoji_text(
+                "embed-text".into(),
                 description,
+                14.0,
                 message,
                 handle,
             )));
@@ -1333,14 +1648,20 @@ impl AppView {
 }
 
 /// Message text whose links, mentions and spoilers react to clicks.
-fn rich_text(id: &'static str, text: &RichText, message: Id, handle: &Handle) -> AnyElement {
+fn rich_text(
+    id: gpui_kit::ElementId,
+    words: gpui_kit::StyledText,
+    text: &RichText,
+    message: Id,
+    handle: &Handle,
+) -> AnyElement {
     if text.clicks.is_empty() {
-        return styled(text).into_any_element();
+        return words.into_any_element();
     }
     let ranges: Vec<Range<usize>> = text.clicks.iter().map(|(range, _)| range.clone()).collect();
     let clicks: Vec<Click> = text.clicks.iter().map(|(_, click)| click.clone()).collect();
     let handle = handle.clone();
-    InteractiveText::new(id, styled(text))
+    InteractiveText::new(id, words)
         .on_click(ranges, move |index, window, cx| {
             let Some(click) = clicks.get(index) else {
                 return;
@@ -1354,6 +1675,144 @@ fn rich_text(id: &'static str, text: &RichText, message: Id, handle: &Handle) ->
             let _ = handle.update(cx, |this, cx| this.run(action, window, cx));
         })
         .into_any_element()
+}
+
+/// Font size of a message that is nothing but emoji.
+const JUMBO_FONT: f32 = 36.0;
+
+/// A fixed-width font for code, if the system has one of the usual ones.
+fn mono_font() -> Option<&'static str> {
+    super::mono_font()
+}
+
+/// The line above a forwarded message.
+fn forwarded_label() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_sm()
+        .italic()
+        .text_color(theme::text_muted())
+        .child(icon(Icon::Forward, 14.0, theme::text_muted()))
+        .child(t("Forwarded"))
+}
+
+fn render_poll(poll: &PollCard, message: Id, interactive: bool, handle: &Handle) -> AnyElement {
+    // Results show once the user voted or the poll closed, as in Discord.
+    let results = poll.closed || !poll.mine.is_empty();
+    let hint = if poll.closed {
+        t("Poll closed")
+    } else if poll.multiple {
+        t("Select one or more answers")
+    } else {
+        t("Select one answer")
+    };
+    let mut card = div()
+        .id("poll")
+        .w(px(440.0))
+        .max_w_full()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded_lg()
+        .bg(theme::bg_sidebar())
+        .border_1()
+        .border_color(theme::divider())
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_bright())
+                .child(poll.question.clone()),
+        )
+        .child(div().text_sm().text_color(theme::text_muted()).child(hint));
+    for answer in &poll.answers {
+        let percent = (answer.share * 100.0).round() as u32;
+        card = card.child(
+            div()
+                .id(("poll-answer", answer.id as usize))
+                .relative()
+                .min_h(px(44.0))
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(theme::bg_hover())
+                .border_1()
+                .border_color(if answer.voted {
+                    theme::accent()
+                } else {
+                    theme::bg_hover()
+                })
+                .when(results, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(relative(answer.share.clamp(0.0, 1.0)))
+                            .bg(if answer.voted {
+                                theme::mention_bg()
+                            } else {
+                                theme::bg_selected()
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .relative()
+                        .min_h(px(44.0))
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(answer.emoji.clone().map(|emoji| div().child(emoji)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_color(theme::text_bright())
+                                .child(answer.text.clone()),
+                        )
+                        .children(
+                            answer
+                                .voted
+                                .then(|| icon(Icon::Check, 16.0, theme::accent())),
+                        )
+                        .children(results.then(|| {
+                            div()
+                                .flex_shrink_0()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_muted())
+                                .child(format!("{}  {percent}%", answer.count))
+                        })),
+                )
+                .when(interactive && !poll.closed, |row| {
+                    row.cursor_pointer()
+                        .hover(|style| style.border_color(theme::text_muted()))
+                        .on_click(act(
+                            handle,
+                            Action::VotePoll {
+                                message,
+                                answer: answer.id,
+                            },
+                        ))
+                }),
+        );
+    }
+    card.child(
+        div()
+            .text_sm()
+            .text_color(theme::text_muted())
+            .child(if poll.total == 1 {
+                t("1 vote").to_owned()
+            } else {
+                fill(t("{count} votes"), &[("count", &poll.total)])
+            }),
+    )
+    .into_any_element()
 }
 
 fn link(

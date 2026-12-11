@@ -393,6 +393,58 @@ impl World {
             13 => {
                 message["edited_timestamp"] = message["timestamp"].clone();
             }
+            2 => {
+                message["content"] = json!("<:ferris:7001> <a:partyferris:7002> 🎉");
+            }
+            3 => {
+                message["content"] = json!(concat!(
+                    "# Release notes\n",
+                    "## What changed\n",
+                    "- Faster startup <:ferris:7001> and smoother scrolling\n",
+                    "- Fixed the [login bug](https://example.com/bug)\n",
+                    "  - also on Windows\n",
+                    "1. Download the build\n",
+                    "2. Install it\n",
+                    "-# Built <t:1765476000:R>, meeting on <t:1765476000:D> at <t:1765476000:t>\n",
+                    "@everyone please read before updating\n",
+                    "```rust\nfn main() {\n    println!(\"hello\");\n}\n```"
+                ));
+                message["mention_everyone"] = json!(true);
+            }
+            5 => {
+                message["content"] = json!("");
+                message["poll"] = json!({
+                    "question": {"text": "Which day works for the release?"},
+                    "answers": [
+                        {"answer_id": 1, "poll_media": {"text": "Friday", "emoji": {"id": null, "name": "🚀"}}},
+                        {"answer_id": 2, "poll_media": {"text": "Saturday"}},
+                        {"answer_id": 3, "poll_media": {"text": "Next week"}}
+                    ],
+                    "expiry": "2099-01-01T00:00:00+00:00", "allow_multiselect": false, "layout_type": 1,
+                    "results": {"is_finalized": false, "answer_counts": [
+                        {"id": 1, "count": 4, "me_voted": false}, {"id": 2, "count": 1, "me_voted": false}]}
+                });
+            }
+            6 => {
+                message["content"] = json!("");
+                message["message_reference"] =
+                    json!({"type": 1, "channel_id": "102", "message_id": "1"});
+                message["message_snapshots"] = json!([{"message": {
+                    "content": "The nightly build is green again, thanks everyone!",
+                    "attachments": [], "embeds": [], "timestamp": message["timestamp"], "type": 0, "flags": 0
+                }}]);
+            }
+            8 => {
+                message["content"] = json!("clip from the demo");
+                message["attachments"] = json!([{
+                    "id": "9003", "filename": "demo.mp4", "size": 8_400_000, "content_type": "video/mp4",
+                    "url": format!("{base}/cdn/attachments/9003/demo.mp4"),
+                    "proxy_url": format!("{base}/cdn/attachments/9003/demo.mp4"), "width": 1280, "height": 720
+                }, {
+                    "id": "9004", "filename": "voice-note.ogg", "size": 96_000, "content_type": "audio/ogg",
+                    "url": format!("{base}/cdn/attachments/9004/voice-note.ogg")
+                }]);
+            }
             _ => {}
         }
     }
@@ -820,7 +872,20 @@ impl World {
                 .map(|id| json!({"id": id, "name": "Sticker", "format_type": 1}))
                 .collect();
         }
-        if let Some(reference) = body["message_reference"]["message_id"].as_str() {
+        if body["message_reference"]["type"] == 1 {
+            let reference = &body["message_reference"];
+            let original = reference["channel_id"]
+                .as_str()
+                .and_then(|from| self.messages.get(from))
+                .and_then(|all| all.iter().find(|m| m["id"] == reference["message_id"]))
+                .cloned()
+                .unwrap_or(Value::Null);
+            message["message_reference"] = reference.clone();
+            message["message_snapshots"] = json!([{"message": {
+                "content": original["content"], "attachments": original["attachments"],
+                "embeds": original["embeds"], "timestamp": original["timestamp"], "type": 0, "flags": 0
+            }}]);
+        } else if let Some(reference) = body["message_reference"]["message_id"].as_str() {
             message["type"] = json!(19);
             message["message_reference"] = json!({"message_id": reference, "channel_id": channel});
             message["referenced_message"] = self
@@ -855,6 +920,45 @@ impl World {
             .or_default()
             .push(message.clone());
         message
+    }
+
+    /// Sets the user's votes in a poll; returns the answers whose vote
+    /// changed and whether it was added.
+    pub fn vote(&mut self, channel: &str, message: &str, answers: &[u64]) -> Vec<(u64, bool)> {
+        let mut changes = Vec::new();
+        let Some(found) = self.find(channel, message) else {
+            return changes;
+        };
+        let ids: Vec<u64> = found["poll"]["answers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|answer| answer["answer_id"].as_u64())
+            .collect();
+        let counts = &mut found["poll"]["results"]["answer_counts"];
+        for id in ids {
+            let list = counts.as_array_mut().expect("poll counts");
+            let index = match list.iter().position(|count| count["id"] == id) {
+                Some(index) => index,
+                None => {
+                    list.push(json!({"id": id, "count": 0, "me_voted": false}));
+                    list.len() - 1
+                }
+            };
+            let voted = list[index]["me_voted"] == true;
+            let wanted = answers.contains(&id);
+            if voted != wanted {
+                let count = list[index]["count"].as_u64().unwrap_or(0);
+                list[index]["count"] = json!(if wanted {
+                    count + 1
+                } else {
+                    count.saturating_sub(1)
+                });
+                list[index]["me_voted"] = json!(wanted);
+                changes.push((id, wanted));
+            }
+        }
+        changes
     }
 
     fn find(&mut self, channel: &str, message: &str) -> Option<&mut Value> {
