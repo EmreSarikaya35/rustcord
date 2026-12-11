@@ -398,6 +398,35 @@ async fn a_call_connects_sends_and_receives_audio() {
             .any(|sample| *sample != 0)
     );
 
+    // Silenced by the listener, they still count as speaking but nothing
+    // of them is played.
+    client.handle.set_user_gains(HashMap::from([(55, 0.0)]));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for sequence in [6u16, 7, 8, 9] {
+        let opus = encoder.encode(&frame).unwrap();
+        let packet = remote.seal(
+            OPUS_PAYLOAD_TYPE,
+            sequence,
+            u32::from(sequence) * 960,
+            99,
+            &opus,
+        );
+        server.udp.send_to(&packet, client_addr).await.unwrap();
+    }
+    next_event(&mut client.events, |event| {
+        *event
+            == VoiceEvent::Speaking {
+                user_id: Id(55),
+                speaking: true,
+            }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut silenced = vec![1i16; FRAME_LEN * 4];
+    client.mixer.lock().unwrap().mix(&mut silenced);
+    assert!(silenced.iter().all(|sample| *sample == 0));
+    client.handle.set_user_gains(HashMap::new());
+
     // Heartbeats acknowledge the last numbered message.
     let heartbeat = next_op(&mut socket, 3).await;
     assert_eq!(heartbeat["d"]["seq_ack"], 2);

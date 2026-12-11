@@ -594,6 +594,10 @@ impl AppView {
                             deafened.then(|| icon(Icon::HeadphonesOff, 14.0, theme::text_muted())),
                         )
                         .on_click(act(handle, Action::ShowOverlayProfile(user)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            menu(handle, move |this| this.voice_user_menu(user)),
+                        )
                         .into_any_element()
                 }
             });

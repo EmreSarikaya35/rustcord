@@ -134,6 +134,13 @@ pub struct Settings {
     /// How loud the microphone must be to transmit, in dB below full scale.
     pub input_sensitivity_db: f32,
     pub output_volume: f32,
+    /// How loud single people are played in calls, by user id; 1.0 when
+    /// not named.
+    pub user_volumes: std::collections::BTreeMap<u64, f32>,
+    /// Whether background noise is taken out of the microphone.
+    pub noise_suppression: bool,
+    /// People the user silenced for themselves in calls.
+    pub muted_users: Vec<u64>,
     /// How much the microphone is amplified.
     pub input_volume: f32,
     /// Whether the user left themselves muted or deafened.
@@ -252,6 +259,9 @@ impl Default for Settings {
             output_device: None,
             input_sensitivity_db: rustcord_voice::conn::DEFAULT_THRESHOLD_DB,
             output_volume: 1.0,
+            user_volumes: std::collections::BTreeMap::new(),
+            muted_users: Vec::new(),
+            noise_suppression: true,
             input_volume: 1.0,
             self_mute: false,
             self_deaf: false,
@@ -318,7 +328,24 @@ impl Settings {
             output_volume: self.output_volume,
             input_volume: self.input_volume,
             threshold_db: self.input_sensitivity_db,
+            user_gains: self.user_gains(),
+            noise_suppression: self.noise_suppression,
         }
+    }
+
+    /// How loud a person is played in calls: 0.0 when silenced.
+    pub fn user_gain(&self, user: u64) -> f32 {
+        if self.muted_users.contains(&user) {
+            0.0
+        } else {
+            self.user_volumes.get(&user).copied().unwrap_or(1.0)
+        }
+    }
+
+    /// Everyone who is not played as received, with how loud they are.
+    pub fn user_gains(&self) -> std::collections::HashMap<u64, f32> {
+        let users = self.user_volumes.keys().chain(&self.muted_users);
+        users.map(|user| (*user, self.user_gain(*user))).collect()
     }
 
     pub fn load() -> Self {

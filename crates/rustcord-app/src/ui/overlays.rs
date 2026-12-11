@@ -252,6 +252,14 @@ impl AppView {
                 let (guild, channel) = (*guild, *channel);
                 self.render_mute_dialog(&handle, guild, channel)
             }
+            Overlay::UserVolume(user) => {
+                let user = *user;
+                self.render_user_volume(&handle, user)
+            }
+            Overlay::MoveUser { guild, user } => {
+                let (guild, user) = (*guild, *user);
+                self.render_move_user(&handle, guild, user)
+            }
             Overlay::GroupPicker(channel) => {
                 let channel = *channel;
                 self.render_group_picker(&handle, channel, cx)

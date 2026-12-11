@@ -759,3 +759,18 @@ For 3 hours	3 saat
 For 8 hours	8 saat
 For 24 hours	24 saat
 Until I turn it back on	Ben tekrar açana kadar
+Unmute for me	Benim için sesini aç
+Mute for me	Benim için sustur
+User volume: {percent}%	Kullanıcı ses düzeyi: %{percent}
+Remove server mute	Sunucu susturmasını kaldır
+Server mute	Sunucuda sustur
+Remove server deafen	Sunucu sağırlaştırmasını kaldır
+Server deafen	Sunucuda sağırlaştır
+Move to…	Şuraya taşı…
+Disconnect	Bağlantıyı kes
+User Volume	Kullanıcı Ses Düzeyi
+How loud you hear this person in calls. Only you are affected.	Aramalarda bu kişiyi ne kadar yüksek duyduğun. Yalnızca seni etkiler.
+Move To	Şuraya Taşı
+There is no other voice channel to move to.	Taşınabilecek başka ses kanalı yok.
+Noise suppression	Gürültü bastırma
+Takes fans, hum and other steady background noise out of your microphone.	Vantilatör, uğultu ve benzeri sürekli arka plan gürültüsünü mikrofonundan temizler.

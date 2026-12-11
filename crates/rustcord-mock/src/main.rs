@@ -884,6 +884,10 @@ async fn edit_member(
     Path((_guild, user)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
+    let voice = app.world().edit_voice(&user, &body);
+    if let Some(state) = voice {
+        app.emit("VOICE_STATE_UPDATE", state);
+    }
     let member = app.world().edit_member(&user, &body);
     member_changed(&app, member.clone());
     Json(member).into_response()

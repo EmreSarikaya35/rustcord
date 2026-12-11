@@ -8,6 +8,7 @@
 
 pub mod codec;
 pub mod conn;
+pub mod denoise;
 pub mod device;
 pub mod discovery;
 pub mod e2ee;

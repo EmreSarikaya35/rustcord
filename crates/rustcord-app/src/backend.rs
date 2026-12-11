@@ -228,6 +228,12 @@ pub enum Command {
         guild: Id,
         nick: Option<String>,
     },
+    /// A moderator mutes, deafens, moves or disconnects someone in voice.
+    EditVoice {
+        guild: Id,
+        user: Id,
+        patch: serde_json::Value,
+    },
     /// Asks for the user's own "about me" and pronouns.
     /// A user's profile, as seen from a server if one is given.
     FetchProfile(Id, Option<Id>),
@@ -908,6 +914,8 @@ pub fn start(
                                 call.set_devices(prefs.input_device.clone(), prefs.output_device.clone());
                             }
                             call.set_output_volume(prefs.output_volume);
+                            call.set_user_gains(prefs.user_gains.clone());
+                            call.set_noise_suppression(prefs.noise_suppression);
                             call.set_input_volume(prefs.input_volume);
                         }
                         voice.coordinator.prefs = prefs;
@@ -1011,6 +1019,8 @@ impl VoiceRunner {
         });
         let call = rustcord_voice::connect(params, events);
         call.set_video_wanted(self.want_video);
+        call.set_user_gains(self.coordinator.prefs.user_gains.clone());
+        call.set_noise_suppression(self.coordinator.prefs.noise_suppression);
         self.call = Some(call);
     }
 
@@ -1346,6 +1356,9 @@ async fn run(command: Command, context: Arc<Context>) {
             failed(rest.patch_guild_settings(guild, &patch).await)
         }
         Command::SetNick { guild, nick } => failed(rest.set_nick(guild, nick.as_deref()).await),
+        Command::EditVoice { guild, user, patch } => {
+            failed(rest.edit_member(guild, user, &patch).await)
+        }
         Command::FetchProfile(user, guild) => rest
             .get_profile(user, guild)
             .await

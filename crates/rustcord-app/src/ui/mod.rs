@@ -263,6 +263,13 @@ pub(crate) enum Overlay {
     Nickname(Id),
     /// A question answered by typing one line.
     Prompt(Prompt),
+    /// How loud someone is played in calls.
+    UserVolume(Id),
+    /// Picks the voice channel someone is moved to.
+    MoveUser {
+        guild: Id,
+        user: Id,
+    },
     /// Asks for how long to mute a server or a channel.
     MuteFor {
         guild: Option<Id>,
@@ -496,6 +503,24 @@ pub(crate) enum Action {
         channel: Option<Id>,
         seconds: Option<u32>,
     },
+    /// Silences someone in calls for the user alone, or stops doing so.
+    ToggleUserMute(Id),
+    AskUserVolume(Id),
+    /// How loud someone is played in calls, in percent.
+    SetUserVolume {
+        user: Id,
+        percent: u16,
+    },
+    /// A moderator's change to someone in a voice channel.
+    EditVoice {
+        guild: Id,
+        user: Id,
+        change: voice::VoiceChange,
+    },
+    AskMoveUser {
+        guild: Id,
+        user: Id,
+    },
     AskPrompt(Prompt),
     SavePrompt(Prompt),
     ClearCustomStatus,
@@ -555,6 +580,7 @@ pub(crate) enum Setting {
     SyncGuildOrder,
     ReduceMotion,
     PlayGifs,
+    NoiseSuppression,
 }
 
 /// One change to the notification settings of a server.
@@ -3379,6 +3405,28 @@ impl AppView {
                 close_overlay = false;
                 self.ask(prompt, window, cx);
             }
+            Action::ToggleUserMute(user) => self.toggle_user_mute(user),
+            Action::AskUserVolume(user) => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::UserVolume(user));
+            }
+            Action::SetUserVolume { user, percent } => {
+                close_overlay = false;
+                self.set_user_volume(user, percent);
+            }
+            Action::EditVoice {
+                guild,
+                user,
+                change,
+            } => self.command(Command::EditVoice {
+                guild,
+                user,
+                patch: change.patch(),
+            }),
+            Action::AskMoveUser { guild, user } => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::MoveUser { guild, user });
+            }
             Action::SavePrompt(prompt) => self.save_prompt(prompt, cx),
             Action::ClearCustomStatus => self.clear_custom_status(),
             Action::StatusClearAfter(index) => {
@@ -3477,11 +3525,15 @@ impl AppView {
                     Setting::SyncGuildOrder => &mut self.settings.sync_guild_order,
                     Setting::ReduceMotion => &mut self.settings.reduce_motion,
                     Setting::PlayGifs => &mut self.settings.play_gifs,
+                    Setting::NoiseSuppression => &mut self.settings.noise_suppression,
                 };
                 *flag = !*flag;
                 self.settings.save();
                 crate::rich::set_clock12(self.settings.clock12);
                 match setting {
+                    Setting::NoiseSuppression => {
+                        self.command(Command::VoicePrefs(self.settings.voice_prefs()));
+                    }
                     Setting::GlobalKeybinds => self.apply_keybinds(),
                     Setting::ReduceMotion => widgets::set_motion(!self.settings.reduce_motion),
                     Setting::PlayGifs => {

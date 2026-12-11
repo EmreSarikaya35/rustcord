@@ -14,6 +14,17 @@ const PREBUFFER: usize = FRAME_LEN * 3;
 /// stall never turns into lasting delay.
 const MAX_QUEUED: usize = FRAME_LEN * 20;
 
+/// Makes one speaker louder or quieter before the mix; 1.0 changes nothing.
+pub fn scale(pcm: &mut [i16], gain: f32) {
+    if (gain - 1.0).abs() < f32::EPSILON {
+        return;
+    }
+    for sample in pcm {
+        let scaled = (f32::from(*sample) * gain).round();
+        *sample = scaled.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+    }
+}
+
 #[derive(Default)]
 struct Source {
     queue: VecDeque<i16>,
@@ -93,6 +104,17 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_speaker_is_scaled_and_clipped() {
+        let mut pcm = [100, -100, 20_000];
+        scale(&mut pcm, 1.0);
+        assert_eq!(pcm, [100, -100, 20_000]);
+        scale(&mut pcm, 2.0);
+        assert_eq!(pcm, [200, -200, i16::MAX]);
+        scale(&mut pcm, 0.0);
+        assert_eq!(pcm, [0; 3]);
+    }
 
     #[test]
     fn nothing_queued_is_silence() {

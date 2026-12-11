@@ -131,6 +131,10 @@ enum Control {
     Mute(bool),
     Deafen(bool),
     Volume(f32),
+    /// How loud each of the others is played, by user id; 1.0 when not named.
+    UserGains(HashMap<u64, f32>),
+    /// Whether background noise is taken out of the microphone.
+    NoiseSuppression(bool),
     Threshold(f32),
     InputVolume(f32),
     Devices {
@@ -189,6 +193,17 @@ impl VoiceHandle {
 
     pub fn set_output_volume(&self, volume: f32) {
         let _ = self.control.send(Control::Volume(volume));
+    }
+
+    /// Sets how loud single people are played: 0.0 silences someone, 1.0
+    /// (or leaving them out) plays them as received, up to 2.0.
+    pub fn set_user_gains(&self, gains: HashMap<u64, f32>) {
+        let _ = self.control.send(Control::UserGains(gains));
+    }
+
+    /// Turns the removal of background noise from the microphone on or off.
+    pub fn set_noise_suppression(&self, on: bool) {
+        let _ = self.control.send(Control::NoiseSuppression(on));
     }
 
     pub fn set_input_volume(&self, volume: f32) {
@@ -346,6 +361,8 @@ fn start(
             outbound: Outbound::new(encoder),
             muted: params.muted,
             deafened: params.deafened,
+            user_gains: HashMap::new(),
+            denoiser: None,
             threshold_db: params.threshold_db,
             input_volume: params.input_volume,
             params,
@@ -506,6 +523,9 @@ struct Call {
     outbound: Outbound,
     muted: bool,
     deafened: bool,
+    user_gains: HashMap<u64, f32>,
+    /// Cleans the microphone of background noise while it is there.
+    denoiser: Option<crate::denoise::Denoiser>,
     threshold_db: f32,
     input_volume: f32,
     media: Option<Media>,
@@ -870,6 +890,14 @@ impl Call {
                     mixer.set_volume(volume);
                 }
             }
+            Control::UserGains(gains) => self.user_gains = gains,
+            Control::NoiseSuppression(on) => {
+                if !on {
+                    self.denoiser = None;
+                } else if self.denoiser.is_none() {
+                    self.denoiser = Some(crate::denoise::Denoiser::default());
+                }
+            }
             Control::Threshold(threshold) => self.threshold_db = threshold,
             Control::InputVolume(volume) => self.input_volume = volume,
             Control::Devices { input, output } => {
@@ -1221,6 +1249,15 @@ impl Call {
             amplified = amplify(frame, self.input_volume);
             &amplified
         };
+        let mut cleaned;
+        let frame = match &mut self.denoiser {
+            Some(denoiser) => {
+                cleaned = *frame;
+                denoiser.process(&mut cleaned);
+                &cleaned
+            }
+            None => frame,
+        };
         for out in self.outbound.on_frame(frame, self.muted, self.threshold_db) {
             match out {
                 Out::Speaking(speaking) => {
@@ -1326,6 +1363,9 @@ impl Call {
             return commands;
         };
         pcm.extend(decoded);
+        if let Some(gain) = self.user_gains.get(&user.0) {
+            crate::mixer::scale(&mut pcm, gain.clamp(0.0, 2.0));
+        }
         if !self.deafened
             && let Ok(mut mixer) = self.mixer.lock()
         {

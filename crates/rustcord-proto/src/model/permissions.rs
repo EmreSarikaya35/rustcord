@@ -30,6 +30,9 @@ impl Permissions {
     pub const MENTION_EVERYONE: Self = Self(1 << 17);
     pub const CONNECT: Self = Self(1 << 20);
     pub const SPEAK: Self = Self(1 << 21);
+    pub const MUTE_MEMBERS: Self = Self(1 << 22);
+    pub const DEAFEN_MEMBERS: Self = Self(1 << 23);
+    pub const MOVE_MEMBERS: Self = Self(1 << 24);
     pub const SEND_MESSAGES_IN_THREADS: Self = Self(1 << 38);
     pub const ALL: Self = Self(u64::MAX);
 

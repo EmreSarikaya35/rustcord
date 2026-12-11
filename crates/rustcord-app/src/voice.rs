@@ -22,6 +22,9 @@ pub struct VoicePrefs {
     pub output_volume: f32,
     pub input_volume: f32,
     pub threshold_db: f32,
+    /// How loud single people are played, by user id.
+    pub user_gains: std::collections::HashMap<u64, f32>,
+    pub noise_suppression: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -598,6 +601,8 @@ mod tests {
             output_volume: 0.8,
             input_volume: 1.0,
             threshold_db: -40.0,
+            user_gains: std::collections::HashMap::new(),
+            noise_suppression: false,
         });
         coordinator.on_gateway(&ready());
         coordinator

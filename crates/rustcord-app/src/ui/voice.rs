@@ -13,7 +13,7 @@ use rustcord_voice::sounds::{self, Cue};
 use rustcord_voice::{AudioStatus, EndReason, VoiceEvent};
 
 use super::widgets::{Handle, act, button, icon, icon_button};
-use super::{Action, AppView, dm_name};
+use super::{Action, AppView, MenuItem, dm_name};
 use crate::backend::{Command, StreamState, VideoSource};
 use crate::capture;
 use crate::i18n::{fill, t};
@@ -888,6 +888,13 @@ impl AppView {
                     Action::AdjustSensitivity(1),
                 ),
             ))
+            .child(super::settings::toggle(
+                handle,
+                t("Noise suppression"),
+                t("Takes fans, hum and other steady background noise out of your microphone."),
+                settings.noise_suppression,
+                super::Setting::NoiseSuppression,
+            ))
             .children(self.voice.as_ref().map(|voice| {
                 let line = if voice.encrypted {
                     t("This call is end-to-end encrypted.")
@@ -912,5 +919,269 @@ impl AppView {
                     ))
                     .child(line)
             }))
+    }
+}
+
+/// What a moderator does to someone in a voice channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceChange {
+    Mute(bool),
+    Deafen(bool),
+    Move(Id),
+    Disconnect,
+}
+
+impl VoiceChange {
+    /// The change as the request to edit a member carries it.
+    pub(crate) fn patch(self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Mute(on) => json!({"mute": on}),
+            Self::Deafen(on) => json!({"deaf": on}),
+            Self::Move(channel) => json!({"channel_id": channel.to_string()}),
+            Self::Disconnect => json!({"channel_id": null}),
+        }
+    }
+}
+
+/// The loudness steps offered for one person, in percent.
+const USER_VOLUMES: [u16; 8] = [0, 25, 50, 75, 100, 125, 150, 200];
+
+impl AppView {
+    /// How loud someone is played in calls, in percent, leaving aside
+    /// whether they are silenced.
+    fn user_volume_percent(&self, user: Id) -> u16 {
+        let volume = self.settings.user_volumes.get(&user.0).copied();
+        (volume.unwrap_or(1.0) * 100.0).round() as u16
+    }
+
+    pub(super) fn toggle_user_mute(&mut self, user: Id) {
+        let muted = &mut self.settings.muted_users;
+        match muted.iter().position(|id| *id == user.0) {
+            Some(index) => {
+                muted.remove(index);
+            }
+            None => muted.push(user.0),
+        }
+        self.send_voice_prefs();
+    }
+
+    pub(super) fn set_user_volume(&mut self, user: Id, percent: u16) {
+        let percent = percent.min(200);
+        if percent == 100 {
+            self.settings.user_volumes.remove(&user.0);
+        } else {
+            let volume = f32::from(percent) / 100.0;
+            self.settings.user_volumes.insert(user.0, volume);
+        }
+        self.send_voice_prefs();
+    }
+
+    /// The menu of someone in a voice channel of the open server.
+    pub(super) fn voice_user_menu(&self, user: Id) -> Vec<MenuItem> {
+        use rustcord_proto::model::Permissions;
+        let mut items = vec![
+            MenuItem::new(t("Profile"), Action::ShowOverlayProfile(user)).icon(Icon::UserCircle),
+        ];
+        let own = self.store.me().is_some_and(|me| me.id == user);
+        if !own {
+            items.push(MenuItem::new(t("Message"), Action::OpenDm(user)).icon(Icon::Message));
+            let muted = self.settings.muted_users.contains(&user.0);
+            items.push(
+                MenuItem::new(
+                    if muted {
+                        t("Unmute for me")
+                    } else {
+                        t("Mute for me")
+                    },
+                    Action::ToggleUserMute(user),
+                )
+                .icon(if muted { Icon::Mic } else { Icon::MicOff }),
+            );
+            items.push(
+                MenuItem::new(
+                    fill(
+                        t("User volume: {percent}%"),
+                        &[("percent", &self.user_volume_percent(user))],
+                    ),
+                    Action::AskUserVolume(user),
+                )
+                .icon(Icon::Volume),
+            );
+        }
+        let state = self
+            .selected_guild
+            .and_then(|guild| Some((guild, self.store.voice_state(Some(guild), user)?)));
+        if let Some((guild, state)) = state
+            && let Some(channel) = state.channel_id
+        {
+            let may = |needed| self.store.may(guild, Some(channel), needed);
+            let edit = |change| Action::EditVoice {
+                guild,
+                user,
+                change,
+            };
+            if may(Permissions::MUTE_MEMBERS) {
+                items.push(
+                    MenuItem::new(
+                        if state.mute {
+                            t("Remove server mute")
+                        } else {
+                            t("Server mute")
+                        },
+                        edit(VoiceChange::Mute(!state.mute)),
+                    )
+                    .icon(Icon::MicOff),
+                );
+            }
+            if may(Permissions::DEAFEN_MEMBERS) {
+                items.push(
+                    MenuItem::new(
+                        if state.deaf {
+                            t("Remove server deafen")
+                        } else {
+                            t("Server deafen")
+                        },
+                        edit(VoiceChange::Deafen(!state.deaf)),
+                    )
+                    .icon(Icon::HeadphonesOff),
+                );
+            }
+            if may(Permissions::MOVE_MEMBERS) {
+                items.push(
+                    MenuItem::new(t("Move to…"), Action::AskMoveUser { guild, user })
+                        .icon(Icon::Forward),
+                );
+                items.push(
+                    MenuItem::new(t("Disconnect"), edit(VoiceChange::Disconnect))
+                        .icon(Icon::PhoneOff)
+                        .danger(),
+                );
+            }
+        }
+        items.push(
+            MenuItem::new(t("Copy user ID"), Action::CopyText(user.to_string().into()))
+                .icon(Icon::IdCard),
+        );
+        items
+    }
+
+    pub(super) fn render_user_volume(&self, handle: &Handle, user: Id) -> Div {
+        let name: SharedString = self
+            .store
+            .display_name(self.selected_guild, user)
+            .unwrap_or_default()
+            .to_owned()
+            .into();
+        let chosen = self.user_volume_percent(user);
+        super::settings::dialog(handle, t("User Volume"), name)
+            .child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(t(
+                        "How loud you hear this person in calls. Only you are affected.",
+                    )),
+            )
+            .child(
+                div()
+                    .pt_3()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(USER_VOLUMES.iter().map(|percent| {
+                        let percent = *percent;
+                        let on = chosen == percent;
+                        div()
+                            .id(("user-volume", usize::from(percent)))
+                            .h(px(32.0))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_1()
+                            .border_color(if on {
+                                theme::accent()
+                            } else {
+                                theme::divider()
+                            })
+                            .bg(if on {
+                                theme::mention_bg()
+                            } else {
+                                theme::bg_button()
+                            })
+                            .text_color(theme::text_bright())
+                            .child(format!("{percent}%"))
+                            .on_click(act(handle, Action::SetUserVolume { user, percent }))
+                    })),
+            )
+            .child(div().pt_2())
+            .into()
+    }
+
+    pub(super) fn render_move_user(&self, handle: &Handle, guild: Id, user: Id) -> Div {
+        use rustcord_proto::model::Permissions;
+        let name: SharedString = self
+            .store
+            .display_name(Some(guild), user)
+            .unwrap_or_default()
+            .to_owned()
+            .into();
+        let now = self
+            .store
+            .voice_state(Some(guild), user)
+            .and_then(|state| state.channel_id);
+        let mut channels: Vec<_> = self
+            .store
+            .channels_in(guild)
+            .into_iter()
+            .filter(|channel| channel.kind.is_voice() && Some(channel.id) != now)
+            .filter(|channel| {
+                self.store
+                    .may(guild, Some(channel.id), Permissions::MOVE_MEMBERS)
+            })
+            .collect();
+        channels.sort_by_key(|channel| channel.position);
+        let mut body = super::settings::dialog(handle, t("Move To"), name).child(div().pt_2());
+        if channels.is_empty() {
+            body = body.child(
+                div()
+                    .py_4()
+                    .text_sm()
+                    .text_color(theme::text_muted())
+                    .child(t("There is no other voice channel to move to.")),
+            );
+        }
+        for channel in channels {
+            let id = channel.id;
+            body = body.child(
+                div()
+                    .id(("move-to", id.0))
+                    .h(px(40.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(theme::text_bright())
+                    .hover(|style| style.bg(theme::bg_hover()))
+                    .child(icon(Icon::Volume, 18.0, theme::text_muted()))
+                    .child(channel.name.clone().unwrap_or_default())
+                    .on_click(act(
+                        handle,
+                        Action::EditVoice {
+                            guild,
+                            user,
+                            change: VoiceChange::Move(id),
+                        },
+                    )),
+            );
+        }
+        body.into()
     }
 }

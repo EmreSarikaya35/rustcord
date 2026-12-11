@@ -50,6 +50,8 @@ pub struct World {
     pub settings_proto: String,
     /// The account's status and custom status, as settings.
     pub status_proto: String,
+    /// Who is in the voice channels of the first server.
+    pub voice: Vec<Value>,
     /// Private notes about people, by their id.
     pub notes: HashMap<String, String>,
     settings: HashMap<String, Value>,
@@ -172,6 +174,12 @@ impl World {
                 status.to_settings_proto()
             },
             notes: HashMap::new(),
+            voice: vec![
+                json!({"user_id": "5", "channel_id": "121", "session_id": "v5", "self_mute": false, "self_deaf": false,
+                    "self_video": true, "mute": false, "deaf": false}),
+                json!({"user_id": "6", "channel_id": "121", "session_id": "v6", "self_mute": true, "self_deaf": false,
+                    "self_stream": true, "mute": false, "deaf": false}),
+            ],
             dms: vec![
                 json!({"id": "50", "type": 1, "recipient_ids": ["2"], "last_message_id": null}),
                 json!({"id": "51", "type": 1, "recipient_ids": ["3"], "last_message_id": null}),
@@ -196,7 +204,7 @@ impl World {
             roles: match json!([
                 {"id": "100", "name": "@everyone", "permissions": "1071698660929", "position": 0, "color": 0, "hoist": false},
                 // Moderators may manage channels, the server, roles, nicknames and members.
-                {"id": "7", "name": "Moderators", "permissions": "1099914289335", "position": 3, "color": 0x00e6_7e22, "hoist": true},
+                {"id": "7", "name": "Moderators", "permissions": "1099943649463", "position": 3, "color": 0x00e6_7e22, "hoist": true},
                 {"id": "8", "name": "Contributors", "permissions": "0", "position": 2, "color": 0x003b_a55d, "hoist": true},
                 {"id": "13", "name": "Helpers", "permissions": "0", "position": 1, "color": 0x0034_98db, "hoist": false},
                 {"id": "14", "name": "Build bot", "permissions": "0", "position": 1, "color": 0, "hoist": false, "managed": true}
@@ -502,6 +510,32 @@ impl World {
         self.member_event(id)
     }
 
+    /// A moderator's change to someone in voice; the state to announce.
+    pub fn edit_voice(&mut self, id: &str, patch: &Value) -> Option<Value> {
+        let index = self.voice.iter().position(|state| state["user_id"] == id)?;
+        let mut changed = false;
+        for (key, field) in [
+            ("mute", "mute"),
+            ("deaf", "deaf"),
+            ("channel_id", "channel_id"),
+        ] {
+            if let Some(value) = patch.get(key) {
+                self.voice[index][field] = value.clone();
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        let mut state = self.voice[index].clone();
+        state["guild_id"] = json!("100");
+        state["member"] = self.member(id);
+        if state["channel_id"].is_null() {
+            self.voice.remove(index);
+        }
+        Some(state)
+    }
+
     pub fn set_role(&mut self, id: &str, role: &str, has: bool) -> Value {
         let mut roles: Vec<Value> = self.member(id)["roles"]
             .as_array()
@@ -731,12 +765,7 @@ impl World {
     pub fn ready_supplemental(&self) -> Value {
         json!({
             "guilds": [
-                {"id": "100", "voice_states": [
-                    {"user_id": "5", "channel_id": "121", "session_id": "v5", "self_mute": false, "self_deaf": false,
-                        "self_video": true},
-                    {"user_id": "6", "channel_id": "121", "session_id": "v6", "self_mute": true, "self_deaf": false,
-                        "self_stream": true}
-                ]},
+                {"id": "100", "voice_states": self.voice},
                 {"id": "200", "voice_states": []}
             ],
             "merged_members": [[self.member("5"), self.member("6")], []],
