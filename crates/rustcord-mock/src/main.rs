@@ -108,6 +108,7 @@ async fn main() {
         .route("/channels/{channel}/call/ring", post(no_content))
         .route("/users/@me/channels", post(create_dm))
         .route("/users/@me/guilds/{guild}/settings", patch(guild_settings))
+        .route("/users/@me/settings-proto/1", patch(settings_proto))
         .route("/guilds/{guild}/members/@me", patch(set_nick))
         .route(
             "/guilds/{guild}/members/{user}",
@@ -156,6 +157,7 @@ async fn main() {
         .nest("/api/v9", api)
         .route("/cdn/{*path}", get(cdn))
         .route("/mock/emit", post(mock_emit))
+        .route("/mock/settings-proto", get(mock_settings_proto))
         .with_state(app);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -734,6 +736,40 @@ async fn create_dm(State(app): State<App>, Json(body): Json<Value>) -> Response 
         app.emit("CHANNEL_CREATE", channel.clone());
     }
     Json(channel).into_response()
+}
+
+/// Takes a change of the account's settings: here only the order of the
+/// server bar, which every session of the account is then told about.
+async fn settings_proto(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let Some(proto) = body["settings"].as_str() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if rustcord_proto::folders::GuildFolders::from_settings_proto(proto).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    app.world().settings_proto = proto.to_owned();
+    app.emit(
+        "USER_SETTINGS_PROTO_UPDATE",
+        json!({"settings": {"proto": proto, "type": 1}, "partial": true}),
+    );
+    Json(json!({"settings": proto})).into_response()
+}
+
+/// The order of the server bar as last saved, for scripts to look at.
+async fn mock_settings_proto(State(app): State<App>) -> Response {
+    let proto = app.world().settings_proto.clone();
+    let folders = rustcord_proto::folders::GuildFolders::from_settings_proto(&proto);
+    let folders: Vec<Value> = folders
+        .iter()
+        .flat_map(|f| &f.folders)
+        .map(|f| {
+            json!({
+                "id": f.id, "name": f.name, "color": f.color,
+                "guild_ids": f.guild_ids.iter().map(ToString::to_string).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    Json(json!({"proto": proto, "folders": folders})).into_response()
 }
 
 async fn guild_settings(

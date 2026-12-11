@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod error;
+pub mod folders;
 pub mod gateway;
 pub mod id;
 pub mod markdown;

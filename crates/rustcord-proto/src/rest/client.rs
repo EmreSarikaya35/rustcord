@@ -711,6 +711,24 @@ impl Client {
         .map(drop)
     }
 
+    /// Saves the order of the server bar and its folders in the account's
+    /// settings. Only that part of the settings is sent, so nothing else
+    /// changes.
+    pub async fn set_guild_folders(
+        &self,
+        folders: &crate::folders::GuildFolders,
+    ) -> Result<(), RestError> {
+        let body = json!({"settings": folders.to_settings_proto()});
+        self.call(
+            Method::PATCH,
+            "PATCH /users/@me/settings-proto/1",
+            "/users/@me/settings-proto/1",
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Mutes or unmutes a server, or one channel of it.
     pub async fn set_muted(
         &self,

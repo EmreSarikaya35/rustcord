@@ -8081,6 +8081,7 @@ dependencies = [
  "futures-util",
  "png",
  "rsa",
+ "rustcord-proto",
  "rustcord-voice",
  "serde_json",
  "tokio",

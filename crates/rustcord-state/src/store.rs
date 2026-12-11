@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rustcord_proto::Id;
+use rustcord_proto::folders::{GuildFolder, GuildFolders};
 use rustcord_proto::gateway::{
     Call, Event, MemberListItem, MemberListOp, MemberListUpdate, PassiveUpdate, Ready,
 };
@@ -103,6 +104,8 @@ pub struct Store {
     me: Option<User>,
     status: Status,
     guilds: Vec<GuildSummary>,
+    /// The order of the server bar and its folders, once known.
+    folders: Option<GuildFolders>,
     channels: HashMap<Id, Channel>,
     /// Channel ids per server, sorted by position.
     guild_channels: HashMap<Id, Vec<Id>>,
@@ -146,6 +149,53 @@ impl Store {
 
     pub fn guilds(&self) -> &[GuildSummary] {
         &self.guilds
+    }
+
+    /// The order of the server bar as the account's settings have it.
+    pub fn guild_folders(&self) -> Option<&GuildFolders> {
+        self.folders.as_ref()
+    }
+
+    /// Replaces the order of the server bar.
+    pub fn set_guild_folders(&mut self, folders: Option<GuildFolders>) -> Vec<Change> {
+        if self.folders == folders {
+            return Vec::new();
+        }
+        self.folders = folders;
+        vec![Change::GuildsChanged]
+    }
+
+    /// The server bar from top to bottom: the order of the account's
+    /// settings, with the servers it does not name on top, newest first, as
+    /// Discord places a server that was just joined. Servers that are named
+    /// but not known stay in, so that writing the order back keeps them.
+    pub fn arrangement(&self) -> Vec<GuildFolder> {
+        let mut placed: HashSet<Id> = HashSet::new();
+        let mut arranged = Vec::new();
+        for folder in self.folders.iter().flat_map(|f| &f.folders) {
+            let mut folder = folder.clone();
+            folder.guild_ids.retain(|id| placed.insert(*id));
+            if folder.guild_ids.is_empty() {
+                continue;
+            }
+            if folder.id.is_none() && folder.guild_ids.len() > 1 {
+                // Without an id it is not a folder: each server stands alone.
+                arranged.extend(folder.guild_ids.iter().copied().map(GuildFolder::single));
+            } else {
+                arranged.push(folder);
+            }
+        }
+        let mut unplaced: Vec<GuildFolder> = self
+            .guilds
+            .iter()
+            .filter(|guild| !placed.contains(&guild.id))
+            .map(|guild| GuildFolder::single(guild.id))
+            .collect();
+        if self.folders.is_some() {
+            unplaced.reverse();
+        }
+        unplaced.extend(arranged);
+        unplaced
     }
 
     pub fn guild(&self, id: Id) -> Option<&GuildSummary> {
@@ -619,7 +669,17 @@ impl Store {
     }
 
     pub fn is_unread(&self, channel: Id) -> bool {
-        let Some(last) = self.channels.get(&channel).and_then(|c| c.last_message_id) else {
+        let Some(found) = self.channels.get(&channel) else {
+            return false;
+        };
+        if found.guild_id.is_none() {
+            // In a private conversation every message of someone else is
+            // counted, and that count is what Discord goes by. The newest
+            // message says nothing: it may be the user's own, sent from
+            // another device, which moves no read marker.
+            return self.mention_count(channel) > 0;
+        }
+        let Some(last) = found.last_message_id else {
             return false;
         };
         match self.read.get(&channel).and_then(|marker| marker.last_read) {
@@ -1047,6 +1107,7 @@ impl Store {
                 self.relationships.retain(|r| r.id != *id);
                 vec![Change::RelationshipsChanged]
             }
+            Event::GuildFoldersUpdate(folders) => self.set_guild_folders(Some(folders.clone())),
             Event::UserGuildSettingsUpdate(settings) => {
                 let guild = settings.guild_id;
                 self.settings.insert(guild, (**settings).clone());
@@ -1257,6 +1318,7 @@ impl Store {
         self.message_log = message_log;
         self.me = Some(ready.user.clone());
         self.status = ready.status;
+        self.folders.clone_from(&ready.guild_folders);
         for guild in &ready.guilds {
             self.upsert_guild(guild);
         }

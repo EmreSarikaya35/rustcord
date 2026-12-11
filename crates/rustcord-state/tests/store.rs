@@ -290,8 +290,8 @@ fn unread_from_ready() {
     assert!(store.is_unread(Id(RANDOM)));
     assert_eq!(store.mention_count(Id(RANDOM)), 3);
     assert!(!store.is_unread(Id(DM)));
-    // No read state at all, but the channel has messages.
-    assert!(store.is_unread(Id(51)));
+    // A DM without a read state has nothing counted: it is not unread.
+    assert!(!store.is_unread(Id(51)));
     // No read state and no messages.
     assert!(!store.is_unread(Id(104)));
     assert!(store.guild_is_unread(Id(GUILD)));
@@ -302,6 +302,7 @@ fn unread_from_ready() {
 fn unread_channels_lists_private_ones_first() {
     let mut store = Store::new();
     store.apply(&ready());
+    store.apply(&create(960, 51, 3));
     assert_eq!(store.unread_channels(), vec![Id(51), Id(RANDOM)]);
 }
 
@@ -946,4 +947,106 @@ fn the_message_log_keeps_deleted_and_edited_messages() {
     assert_eq!(ids(&store, GENERAL), vec![903]);
     assert!(store.earlier_texts(Id(902)).is_empty());
     assert!(!store.is_deleted(Id(902)));
+}
+
+#[test]
+fn a_dm_is_unread_by_its_count_not_by_its_newest_message() {
+    let mut store = Store::new();
+    store.apply(&ready());
+    // The user answered from another device: the newest message is their
+    // own and the read marker stayed behind it.
+    store.apply(&ev(
+        "CHANNEL_UPDATE",
+        json!({"id": DM.to_string(), "type": 1, "last_message_id": "990",
+               "recipients": [{"id": OTHER.to_string(), "username": "bob"}]}),
+    ));
+    assert!(!store.is_unread(Id(DM)));
+    assert!(store.unread_channels().iter().all(|id| *id != Id(DM)));
+
+    // A message of the other person makes it unread, reading it clears it.
+    store.apply(&create(1001, DM, OTHER));
+    assert!(store.is_unread(Id(DM)));
+    assert_eq!(store.mention_count(Id(DM)), 1);
+    store.apply(&ev(
+        "MESSAGE_ACK",
+        json!({"channel_id": DM.to_string(), "message_id": "1001", "mention_count": 0}),
+    ));
+    assert!(!store.is_unread(Id(DM)));
+
+    // The user's own message announces nothing.
+    store.apply(&create(1002, DM, ME));
+    assert!(!store.is_unread(Id(DM)));
+
+    // The same in a DM that never had a read state.
+    store.apply(&create(1003, 51, 3));
+    assert!(store.is_unread(Id(51)));
+}
+
+#[test]
+fn the_server_bar_follows_the_account_settings() {
+    use rustcord_proto::folders::{GuildFolder, GuildFolders};
+
+    let guild = |id: u64| json!({"id": id.to_string(), "name": format!("g{id}"), "channels": []});
+    let settings = GuildFolders::new(vec![
+        GuildFolder::single(Id(30)),
+        GuildFolder::folder(
+            7,
+            Some("F".into()),
+            Some(0xFF0000),
+            vec![Id(10), Id(99), Id(20)],
+        ),
+    ]);
+    let mut store = Store::new();
+    store.apply(&ev(
+        "READY",
+        json!({
+            "session_id": "s",
+            "user": {"id": ME.to_string(), "username": "me"},
+            // Not in the order of the bar; 40 and 50 are not placed yet.
+            "guilds": [guild(10), guild(40), guild(20), guild(30), guild(50)],
+            "user_settings_proto": settings.to_settings_proto()
+        }),
+    ));
+    let bar = store.arrangement();
+    let ids: Vec<Vec<u64>> = bar
+        .iter()
+        .map(|f| f.guild_ids.iter().map(|id| id.0).collect())
+        .collect();
+    // New servers on top, newest first; the unknown server 99 keeps its
+    // place in the folder so that writing the order back does not lose it.
+    assert_eq!(ids, [vec![50], vec![40], vec![30], vec![10, 99, 20]]);
+    assert_eq!(bar[3].id, Some(7));
+    assert_eq!(bar[3].name.as_deref(), Some("F"));
+
+    // A change made on another device arrives while running.
+    let changed = GuildFolders::new(vec![
+        GuildFolder::single(Id(50)),
+        GuildFolder::single(Id(40)),
+        GuildFolder::single(Id(10)),
+        GuildFolder::single(Id(20)),
+        GuildFolder::single(Id(30)),
+    ]);
+    let changes = store.apply(&ev(
+        "USER_SETTINGS_PROTO_UPDATE",
+        json!({"settings": {"type": 1, "proto": changed.to_settings_proto()}, "partial": true}),
+    ));
+    assert_eq!(changes, [Change::GuildsChanged]);
+    let ids: Vec<u64> = store
+        .arrangement()
+        .iter()
+        .map(|f| f.guild_ids[0].0)
+        .collect();
+    assert_eq!(ids, [50, 40, 10, 20, 30]);
+}
+
+#[test]
+fn without_settings_the_servers_keep_the_order_they_came_in() {
+    let mut store = Store::new();
+    store.apply(&ready());
+    let ids: Vec<u64> = store
+        .arrangement()
+        .iter()
+        .map(|f| f.guild_ids[0].0)
+        .collect();
+    assert_eq!(ids, [GUILD]);
 }

@@ -1463,6 +1463,14 @@ impl AppView {
     fn render_advanced_settings(&self, handle: &Handle) -> Div {
         div()
             .child(self.render_update_settings(handle))
+            .child(section(t("Servers")))
+            .child(toggle(
+                handle,
+                t("Save the server order to Discord"),
+                t("When you drag servers into a new order, your Discord account remembers it and the official apps show it too. Switched off, the order stays on this computer."),
+                self.settings.sync_guild_order,
+                Setting::SyncGuildOrder,
+            ))
             .child(section(t("Developer")))
             .child(toggle(
                 handle,

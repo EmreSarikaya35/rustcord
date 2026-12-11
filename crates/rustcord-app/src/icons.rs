@@ -44,6 +44,7 @@ icons! {
     MoreVertical => "more-vertical", r#"<g fill="currentColor" stroke="none"><circle cx="12" cy="5" r="1.900"/><circle cx="12" cy="12" r="1.900"/><circle cx="12" cy="19" r="1.900"/></g>"#;
     FriendsFill => "friends-fill", r#"<g fill="currentColor" stroke="none"><circle cx="10" cy="7.500" r="4"/><path d="M2 21a8 8 0 0 1 16 0z"/></g><path stroke-width="2.600" d="m16.500 3.500 3.500 4.500"/>"#;
     MessagePlus => "message-plus", r#"<path fill="currentColor" stroke="none" d="M11 4a8.500 8.500 0 0 0-7.400 12.600L2.500 21l4.600-1A8.500 8.500 0 0 0 19.400 11H17V8h-3V4.600A8.500 8.500 0 0 0 11 4z"/><path stroke-width="2.200" d="M19.500 2v6M16.500 5h6"/>"#;
+    Folder => "folder", r#"<path fill="currentColor" stroke="none" d="M4 4h5.200l2 2.400H20a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>"#;
     Plus => "plus", r#"<path d="M5 12h14M12 5v14"/>"#;
     Close => "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
     Nitro => "nitro", r#"<circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="m12 6.5 1.6 3.9 3.9 1.6-3.9 1.6-1.6 3.9-1.6-3.9-3.9-1.6 3.9-1.6z"/>"#;

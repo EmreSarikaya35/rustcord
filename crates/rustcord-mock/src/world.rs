@@ -45,6 +45,9 @@ pub struct World {
     /// Messages per channel, oldest first.
     messages: HashMap<String, Vec<Value>>,
     dms: Vec<Value>,
+    /// The account's settings as the official client keeps them: base64
+    /// protobuf that holds the order of the server bar.
+    pub settings_proto: String,
     settings: HashMap<String, Value>,
     /// The user's own nickname, display name, "about me" and pronouns.
     nick: Option<String>,
@@ -142,6 +145,23 @@ impl World {
             base: base.to_owned(),
             counter: 0,
             messages: HashMap::new(),
+            // The first server, a folder of three, one more server. The
+            // server 600 is not named: it was joined after the last sort.
+            settings_proto: {
+                use rustcord_proto::Id;
+                use rustcord_proto::folders::{GuildFolder, GuildFolders};
+                GuildFolders::new(vec![
+                    GuildFolder::single(Id(100)),
+                    GuildFolder::folder(
+                        4_021_337,
+                        Some("Games".into()),
+                        Some(0x00F4_7B67),
+                        vec![Id(200), Id(300), Id(400)],
+                    ),
+                    GuildFolder::single(Id(500)),
+                ])
+                .to_settings_proto()
+            },
             dms: vec![
                 json!({"id": "50", "type": 1, "recipient_ids": ["2"], "last_message_id": null}),
                 json!({"id": "51", "type": 1, "recipient_ids": ["3"], "last_message_id": null}),
@@ -552,10 +572,31 @@ impl World {
             dm["last_message_id"] = last(dm["id"].as_str().unwrap_or(""));
         }
         // Everything is read except #help, one DM and the second server.
-        let read: Vec<Value> = ["101", "106", "50", "52"]
+        let mut read: Vec<Value> = ["101", "106", "52"]
             .iter()
             .map(|c| json!({"id": c, "last_message_id": last(c), "mention_count": 0, "flags": 0}))
             .collect();
+        // The first DM was answered from another device: the read marker
+        // stayed behind the newest message, and nothing is counted. The
+        // second one has three messages waiting.
+        let first = self
+            .messages
+            .get("50")
+            .and_then(|m| m.first())
+            .map_or(Value::Null, |m| m["id"].clone());
+        read.push(json!({"id": "50", "last_message_id": first, "mention_count": 0, "flags": 0}));
+        read.push(json!({"id": "51", "last_message_id": "0", "mention_count": 3, "flags": 0}));
+        let small = |id: &str, name: &str| {
+            json!({
+                "id": id, "member_count": 5, "large": false, "data_mode": "full",
+                "joined_at": "2025-06-01T00:00:00+00:00",
+                "properties": {"id": id, "name": name, "icon": null, "owner_id": "9"},
+                "roles": [{"id": id, "name": "@everyone", "permissions": "1071698660929", "position": 0}],
+                "emojis": [],
+                "channels": [{"id": format!("{id}1"), "type": 0, "name": "general", "position": 0}],
+                "threads": []
+            })
+        };
         json!({
             "v": 9,
             "session_id": "mock-session",
@@ -593,9 +634,21 @@ impl World {
                         {"id": "221", "type": 2, "name": "Squad 1", "position": 0}
                     ],
                     "threads": []
-                }
+                },
+                // Sent in no particular order, as Discord does.
+                small("500", "Zed Editors"),
+                small("300", "Minecraft TR"),
+                small("600", "New Arrivals"),
+                small("400", "Valorant Squad")
             ],
-            "merged_members": [[self.member(ME)], [json!({"user_id": ME, "roles": []})]],
+            "merged_members": [
+                [self.member(ME)],
+                [json!({"user_id": ME, "roles": []})],
+                [json!({"user_id": ME, "roles": []})],
+                [json!({"user_id": ME, "roles": []})],
+                [json!({"user_id": ME, "roles": []})],
+                [json!({"user_id": ME, "roles": []})]
+            ],
             "private_channels": dms,
             "relationships": [
                 {"id": "2", "type": 1, "user_id": "2", "nickname": null},
@@ -607,7 +660,7 @@ impl World {
             ],
             "read_state": {"entries": read, "partial": false, "version": 1},
             "user_guild_settings": {"entries": self.settings.values().cloned().collect::<Vec<_>>(), "partial": false, "version": 1},
-            "user_settings_proto": "",
+            "user_settings_proto": self.settings_proto,
             "notes": {},
             "country_code": "TR"
         })

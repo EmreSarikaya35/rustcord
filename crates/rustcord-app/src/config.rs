@@ -179,6 +179,57 @@ pub struct Settings {
     pub global_keybinds: bool,
     /// Look for a newer build while the app runs.
     pub check_for_updates: bool,
+    /// Save a new order of the server bar in the Discord account, so that
+    /// the official apps show it too.
+    pub sync_guild_order: bool,
+    /// The order of the server bar kept on this computer, by account id:
+    /// used when it is not saved in the account, or could not be.
+    pub guild_orders: std::collections::BTreeMap<String, Vec<SavedFolder>>,
+}
+
+/// One place of the server bar as kept on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedFolder {
+    /// `None` for a server that stands alone.
+    pub id: Option<i64>,
+    pub name: Option<String>,
+    pub color: Option<u64>,
+    pub guilds: Vec<u64>,
+}
+
+impl SavedFolder {
+    pub fn from_folders(folders: &[rustcord_proto::folders::GuildFolder]) -> Vec<Self> {
+        folders
+            .iter()
+            .map(|folder| Self {
+                id: folder.id,
+                name: folder.name.clone(),
+                color: folder.color,
+                guilds: folder.guild_ids.iter().map(|id| id.0).collect(),
+            })
+            .collect()
+    }
+
+    pub fn to_folders(saved: &[Self]) -> Vec<rustcord_proto::folders::GuildFolder> {
+        use rustcord_proto::Id;
+        use rustcord_proto::folders::GuildFolder;
+        saved
+            .iter()
+            .flat_map(|folder| {
+                let ids = folder.guilds.iter().copied().map(Id);
+                match folder.id {
+                    Some(id) => vec![GuildFolder::folder(
+                        id,
+                        folder.name.clone(),
+                        folder.color,
+                        ids.collect(),
+                    )],
+                    None => ids.map(GuildFolder::single).collect(),
+                }
+            })
+            .collect()
+    }
 }
 
 impl Default for Settings {
@@ -226,6 +277,8 @@ impl Default for Settings {
             keybinds: Keybinds::default(),
             global_keybinds: true,
             check_for_updates: true,
+            sync_guild_order: true,
+            guild_orders: std::collections::BTreeMap::new(),
         }
     }
 }

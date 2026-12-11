@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+rustcord-proto = { path = "../rustcord-proto" }
 rustcord-voice = { path = "../rustcord-voice" }
 axum = { version = "0.8", features = ["ws", "multipart", "query"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

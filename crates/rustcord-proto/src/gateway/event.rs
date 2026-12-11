@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::Id;
+use crate::folders::GuildFolders;
 use crate::model::lenient::{lenient_option, lenient_vec, null_default};
 use crate::model::{
     Attachment, Channel, Embed, Emoji, Guild, Member, Message, Presence, Reaction, Relationship,
@@ -137,6 +138,9 @@ pub enum Event {
         id: Id,
     },
     UserGuildSettingsUpdate(Box<UserGuildSettings>),
+    /// The order of the server bar or its folders changed, here or on
+    /// another device.
+    GuildFoldersUpdate(GuildFolders),
     /// The account's own status changed, possibly from another device.
     SessionsReplace(Status),
     /// An event this client does not handle.
@@ -665,6 +669,17 @@ impl Event {
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => Event::RelationshipAdd(parse(d)?),
             "RELATIONSHIP_REMOVE" => Event::RelationshipRemove { id: id(&d, "id")? },
             "USER_GUILD_SETTINGS_UPDATE" => Event::UserGuildSettingsUpdate(parse(d)?),
+            "USER_SETTINGS_PROTO_UPDATE" => {
+                // Type 1 is the preloaded settings, where the folders live.
+                let settings = d.get("settings")?;
+                if settings.get("type").and_then(Value::as_u64) != Some(1) {
+                    return None;
+                }
+                Event::GuildFoldersUpdate(GuildFolders::from_settings_proto(
+                    settings.get("proto")?.as_str()?,
+                )?)
+            }
+            "USER_SETTINGS_UPDATE" => Event::GuildFoldersUpdate(GuildFolders::from_legacy(&d)?),
             "SESSIONS_REPLACE" => {
                 let sessions = d.as_array()?;
                 // The `all` pseudo-session, when present, is the merged status.
@@ -694,6 +709,9 @@ pub struct Ready {
     pub relationships: Vec<Relationship>,
     pub user_guild_settings: Vec<UserGuildSettings>,
     pub presences: Vec<Presence>,
+    /// The order of the server bar and its folders, when the account's
+    /// settings came along.
+    pub guild_folders: Option<GuildFolders>,
     /// The account's current status across its sessions.
     pub status: Status,
 }
@@ -729,6 +747,10 @@ impl<'de> Deserialize<'de> for Ready {
             presences: Vec<Presence>,
             #[serde(default, deserialize_with = "lenient_vec")]
             sessions: Vec<Session>,
+            #[serde(default, deserialize_with = "lenient_option")]
+            user_settings_proto: Option<String>,
+            #[serde(default)]
+            user_settings: Option<Value>,
         }
 
         let mut raw = Raw::deserialize(deserializer)?;
@@ -771,6 +793,15 @@ impl<'de> Deserialize<'de> for Ready {
             relationships: raw.relationships,
             user_guild_settings: raw.user_guild_settings,
             presences: raw.presences,
+            guild_folders: raw
+                .user_settings_proto
+                .as_deref()
+                .and_then(GuildFolders::from_settings_proto)
+                .or_else(|| {
+                    raw.user_settings
+                        .as_ref()
+                        .and_then(GuildFolders::from_legacy)
+                }),
             status: raw.sessions.first().map(|s| s.status).unwrap_or_default(),
         })
     }

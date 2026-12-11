@@ -41,6 +41,10 @@ const IMAGE_CONCURRENCY: usize = 8;
 /// marking a whole server read costs one instead of one per channel.
 const ACK_DELAY: Duration = Duration::from_millis(1200);
 
+/// How long a new order of the server bar waits before it is sent, so that
+/// several drags in a row cost one request.
+const FOLDERS_DELAY: Duration = Duration::from_millis(1500);
+
 /// Friend requests allowed within [`FRIEND_REQUEST_WINDOW`]. Many in a row
 /// are what Discord's spam detection looks for first.
 const FRIEND_REQUEST_LIMIT: usize = 5;
@@ -113,6 +117,8 @@ pub const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Command {
+    /// Save the order of the server bar in the account's settings.
+    SaveGuildFolders(rustcord_proto::folders::GuildFolders),
     /// Fetch the newest page of a channel.
     OpenChannel(Id),
     /// Fetch the page before the given message.
@@ -443,6 +449,8 @@ pub enum BackendEvent {
     },
     /// An action failed; the text is fit to show to the user.
     ActionFailed(String),
+    /// Whether Discord took the new order of the server bar.
+    GuildFoldersSaved(Result<(), String>),
     /// The user's own "about me" and pronouns arrived.
     Profile(rustcord_proto::rest::Profile),
     ProfileSaved,
@@ -645,6 +653,8 @@ pub fn start(
         // Read receipts wait here for a moment, newest message per channel.
         let mut acks: HashMap<Id, Id> = HashMap::new();
         let mut ack_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+        let mut folders: Option<rustcord_proto::folders::GuildFolders> = None;
+        let mut folders_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
         let (mut gateway, handle) = connect(config);
         let mut gateway_open = true;
         let (voice_events, mut voice_event_rx) = unbounded_channel::<(u64, VoiceEvent)>();
@@ -753,7 +763,31 @@ pub fn start(
                     flush_acks(&mut acks, &context);
                     Vec::new()
                 }
+                () = async {
+                    match &mut folders_timer {
+                        Some(timer) => timer.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    folders_timer = None;
+                    if let Some(folders) = folders.take() {
+                        let context = context.clone();
+                        tokio::spawn(async move {
+                            let result = context.rest.set_guild_folders(&folders).await;
+                            let _ = context.events.send(BackendEvent::GuildFoldersSaved(
+                                result.map_err(describe),
+                            ));
+                        });
+                    }
+                    Vec::new()
+                }
                 command = command_rx.recv() => match command {
+                    Some(Command::SaveGuildFolders(new)) => {
+                        // Only the newest order is worth sending.
+                        folders = Some(new);
+                        folders_timer = Some(Box::pin(tokio::time::sleep(FOLDERS_DELAY)));
+                        Vec::new()
+                    }
                     Some(Command::Ack { channel, message }) => {
                         let newest = acks.entry(channel).or_insert(message);
                         if message.0 > newest.0 {
@@ -1369,6 +1403,7 @@ async fn run(command: Command, context: Arc<Context>) {
         // Handled by the main loop, which owns the connections.
         Command::Gateway(_)
         | Command::Ack { .. }
+        | Command::SaveGuildFolders(_)
         | Command::JoinVoice(_)
         | Command::LeaveVoice
         | Command::VoiceWaitOver

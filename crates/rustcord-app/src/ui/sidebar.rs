@@ -26,6 +26,49 @@ pub(super) struct GuildEntry {
     mentions: u32,
 }
 
+/// One place of the server bar.
+#[derive(Clone)]
+pub(super) enum BarEntry {
+    Guild(GuildEntry),
+    Folder {
+        id: i64,
+        name: Option<String>,
+        color: Option<u64>,
+        guilds: Vec<GuildEntry>,
+    },
+}
+
+/// What is being dragged in the server bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dragged {
+    Guild(Id),
+    Folder(i64),
+}
+
+/// What follows the pointer while a server or a folder is dragged.
+struct DragGhost {
+    image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    label: SharedString,
+}
+
+impl gpui_kit::Render for DragGhost {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut Context<Self>) -> impl IntoElement {
+        let face = match &self.image {
+            Some(image) => tile(false).child(
+                gpui_kit::img(gpui_kit::ImageSource::Render(image.clone()))
+                    .size(px(40.0))
+                    .rounded(px(12.0)),
+            ),
+            None => tile(false)
+                .bg(theme::accent())
+                .text_color(theme::on_color())
+                .font_weight(FontWeight::MEDIUM)
+                .child(self.label.clone()),
+        };
+        face.opacity(0.85)
+    }
+}
+
 /// One line of the channel list, gathered before drawing.
 #[derive(Clone)]
 pub(super) enum Entry {
@@ -85,7 +128,7 @@ impl AppView {
                 self.guild_bar_model.put(self.epoch, model)
             }
         };
-        let (guilds, dm_mentions) = (model.0.clone(), model.1);
+        let (entries, dm_mentions) = (model.0.clone(), model.1);
 
         let home_selected = self.selected_guild.is_none();
         let home = pill(home_selected, dm_mentions > 0, dm_mentions)
@@ -130,43 +173,20 @@ impl AppView {
                     .bg(theme::divider()),
             );
 
-        for guild in guilds {
-            let selected = self.selected_guild == Some(guild.id);
-            let image = guild
-                .icon
-                .as_deref()
-                .and_then(|url| self.image(url, 96, 96));
-            let face = match image {
-                Some(image) => tile(selected).child(
-                    gpui_kit::img(gpui_kit::ImageSource::Render(image))
-                        .size(px(40.0))
-                        .rounded(px(12.0)),
-                ),
-                None => tile(selected)
-                    .bg(if selected {
-                        theme::accent()
-                    } else {
-                        theme::bg_tile()
-                    })
-                    .text_color(if selected {
-                        theme::on_color()
-                    } else {
-                        theme::text()
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(super::widgets::initials(&guild.name)),
-            };
-            let id = guild.id;
-            bar = bar.child(
-                pill(selected, guild.unread, guild.mentions)
-                    .id(("guild", id.0))
-                    .child(face)
-                    .on_click(act(&handle, Action::SelectGuild(Some(id))))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        menu(&handle, move |this| this.guild_menu(id)),
-                    ),
-            );
+        for entry in entries {
+            match entry {
+                BarEntry::Guild(guild) => {
+                    bar = bar.child(self.render_guild_pill(&guild, &handle, cx));
+                }
+                BarEntry::Folder {
+                    id,
+                    name,
+                    color,
+                    guilds,
+                } => {
+                    bar = bar.child(self.render_folder(id, name, color, &guilds, &handle, cx));
+                }
+            }
         }
         // Like Discord: a plus under the servers creates one.
         bar.child(
@@ -180,9 +200,171 @@ impl AppView {
                 .on_click(act(
                     &handle,
                     Action::Manage(super::manage::ManageAction::NewGuild),
-                )),
+                ))
+                // Dropped on the plus, a server goes to the end of the bar.
+                .drag_over::<Dragged>(drop_mark)
+                .on_drop(drop_to(&handle, rustcord_state::Place::End)),
         )
         .into_any_element()
+    }
+
+    /// One server of the bar: its icon, its markers, and the drag that
+    /// moves it.
+    fn render_guild_pill(
+        &mut self,
+        guild: &GuildEntry,
+        handle: &Handle,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let _ = cx;
+        let selected = self.selected_guild == Some(guild.id);
+        let image = guild
+            .icon
+            .as_deref()
+            .and_then(|url| self.image(url, 96, 96));
+        let label = super::widgets::initials(&guild.name);
+        let face = match &image {
+            Some(image) => tile(selected).child(
+                gpui_kit::img(gpui_kit::ImageSource::Render(image.clone()))
+                    .size(px(40.0))
+                    .rounded(px(12.0)),
+            ),
+            None => tile(selected)
+                .bg(if selected {
+                    theme::accent()
+                } else {
+                    theme::bg_tile()
+                })
+                .text_color(if selected {
+                    theme::on_color()
+                } else {
+                    theme::text()
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.clone()),
+        };
+        let id = guild.id;
+        pill(selected, guild.unread, guild.mentions)
+            .id(("guild", id.0))
+            .child(face)
+            .on_click(act(handle, Action::SelectGuild(Some(id))))
+            .on_mouse_down(
+                MouseButton::Right,
+                menu(handle, move |this| this.guild_menu(id)),
+            )
+            .on_drag(Dragged::Guild(id), move |_, _, _, cx| {
+                cx.new(|_| DragGhost {
+                    image: image.clone(),
+                    label: label.clone(),
+                })
+            })
+            .drag_over::<Dragged>(drop_mark)
+            .on_drop(drop_to(handle, rustcord_state::Place::Guild(id)))
+    }
+
+    /// A folder of the bar: closed it shows its first servers small, open
+    /// it lists them under its header.
+    fn render_folder(
+        &mut self,
+        id: i64,
+        name: Option<String>,
+        color: Option<u64>,
+        guilds: &[GuildEntry],
+        handle: &Handle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.open_folders.contains(&id);
+        let tint = color.map_or(theme::accent(), |color| gpui_kit::rgb(color as u32));
+        let holds_selected = guilds.iter().any(|g| self.selected_guild == Some(g.id));
+        let label: SharedString = name
+            .as_deref()
+            .map_or_else(|| "…".into(), super::widgets::initials);
+
+        let face = if open {
+            tile(false).child(icon(Icon::Folder, 22.0, tint))
+        } else {
+            // Up to four of its servers, two by two.
+            let mut grid = tile(false)
+                .bg(gpui_kit::Rgba { a: 0.4, ..tint })
+                .flex_wrap()
+                .content_center()
+                .gap(px(2.0))
+                .p(px(3.0));
+            for guild in guilds.iter().take(4) {
+                let image = guild
+                    .icon
+                    .as_deref()
+                    .and_then(|url| self.image(url, 96, 96));
+                grid = grid.child(match image {
+                    Some(image) => div().size(px(16.0)).flex_shrink_0().child(
+                        gpui_kit::img(gpui_kit::ImageSource::Render(image))
+                            .size(px(16.0))
+                            .rounded(px(5.0)),
+                    ),
+                    None => div()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .bg(theme::bg_tile())
+                        .text_size(px(8.0))
+                        .text_color(theme::text())
+                        .child(super::widgets::initials(&guild.name)),
+                });
+            }
+            grid
+        };
+
+        // A closed folder speaks for the servers inside it.
+        let (unread, mentions) = if open {
+            (false, 0)
+        } else {
+            (
+                guilds.iter().any(|g| g.unread),
+                guilds.iter().map(|g| g.mentions).sum(),
+            )
+        };
+        let header = pill(!open && holds_selected, unread, mentions)
+            .id(("folder", id as u64))
+            .child(face)
+            .on_click(act(handle, Action::ToggleFolder(id)))
+            .on_drag(Dragged::Folder(id), move |_, _, _, cx| {
+                cx.new(|_| DragGhost {
+                    image: None,
+                    label: label.clone(),
+                })
+            })
+            .drag_over::<Dragged>(drop_mark)
+            .on_drop(drop_to(handle, rustcord_state::Place::Folder(id)));
+        if !open {
+            return header.into_any_element();
+        }
+
+        let mut column = div()
+            .relative()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            // The band that holds an open folder together.
+            .child(
+                div()
+                    .absolute()
+                    .left(px((theme::GUILD_BAR_WIDTH - 48.0) / 2.0))
+                    .top(px(-4.0))
+                    .bottom(px(-4.0))
+                    .w(px(48.0))
+                    .rounded(px(16.0))
+                    .bg(theme::bg_tile()),
+            )
+            .child(header);
+        for guild in guilds {
+            column = column.child(self.render_guild_pill(guild, handle, cx));
+        }
+        column.into_any_element()
     }
 
     pub(super) fn render_channel_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -420,13 +602,11 @@ impl AppView {
     }
 
     /// The servers of the server bar and the number on the home button.
-    fn guild_bar_entries(&self) -> (Vec<GuildEntry>, u32) {
+    fn guild_bar_entries(&self) -> (Vec<BarEntry>, u32) {
         let cdn_base = self.endpoints.cdn.clone();
-        let guilds: Vec<GuildEntry> = self
-            .store
-            .guilds()
-            .iter()
-            .map(|guild| GuildEntry {
+        let entry = |id: Id| {
+            let guild = self.store.guild(id)?;
+            Some(GuildEntry {
                 id: guild.id,
                 name: guild.name.clone(),
                 icon: guild
@@ -437,15 +617,36 @@ impl AppView {
                     && self.store.guild_is_unread(guild.id),
                 mentions: self.store.guild_mention_count(guild.id),
             })
-            .collect();
+        };
+        // In the order of the account's settings, folders included.
+        let mut entries = Vec::new();
+        for folder in self.store.arrangement() {
+            let mut guilds: Vec<GuildEntry> = folder
+                .guild_ids
+                .iter()
+                .filter_map(|id| entry(*id))
+                .collect();
+            match folder.id {
+                Some(_) if guilds.is_empty() => {}
+                Some(id) => entries.push(BarEntry::Folder {
+                    id,
+                    name: folder.name.clone(),
+                    color: folder.color,
+                    guilds,
+                }),
+                None => entries.extend(guilds.pop().map(BarEntry::Guild)),
+            }
+        }
+        // Only messages that were counted for the user: a conversation whose
+        // newest message is the user's own has nothing to announce.
         let dm_mentions: u32 = self
             .store
             .private_channels()
             .iter()
-            .filter(|c| self.store.is_unread(c.id) && !self.store.is_muted(c.id))
-            .map(|c| self.store.mention_count(c.id).max(1))
+            .filter(|c| !self.store.is_muted(c.id))
+            .map(|c| self.store.mention_count(c.id))
             .sum();
-        (guilds, dm_mentions)
+        (entries, dm_mentions)
     }
 
     /// The private conversations, newest first.
@@ -911,6 +1112,34 @@ fn pill(selected: bool, unread: bool, mentions: u32) -> Div {
                 .bottom(px(-2.0))
                 .child(badge(mentions))
         }))
+}
+
+/// How a place of the bar looks while something is dragged over it.
+fn drop_mark(
+    style: gpui_kit::StyleRefinement,
+    _: &Dragged,
+    _: &mut gpui_kit::Window,
+    _: &mut gpui_kit::App,
+) -> gpui_kit::StyleRefinement {
+    style.bg(gpui_kit::Rgba {
+        a: 0.35,
+        ..theme::accent()
+    })
+}
+
+/// A drop handler that moves what was dragged to a place of the bar.
+fn drop_to(
+    handle: &Handle,
+    to: rustcord_state::Place,
+) -> impl Fn(&Dragged, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let handle = handle.clone();
+    move |dragged, window, cx| {
+        let action = Action::MoveInBar {
+            dragged: *dragged,
+            to,
+        };
+        let _ = handle.update(cx, |this, cx| this.run(action, window, cx));
+    }
 }
 
 fn tile(selected: bool) -> Div {

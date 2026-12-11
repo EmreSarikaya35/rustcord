@@ -329,6 +329,13 @@ impl MenuItem {
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     SelectGuild(Option<Id>),
+    /// Open or close a folder of the server bar.
+    ToggleFolder(i64),
+    /// Something dragged in the server bar was dropped.
+    MoveInBar {
+        dragged: sidebar::Dragged,
+        to: rustcord_state::Place,
+    },
     SelectChannel(Id),
     ShowFriends(FriendsTab),
     ShowStore(StorePage),
@@ -504,6 +511,7 @@ pub(crate) enum Setting {
     NotificationPreview,
     DeveloperMode,
     CheckForUpdates,
+    SyncGuildOrder,
     ReduceMotion,
     PlayGifs,
 }
@@ -702,7 +710,7 @@ pub struct AppView {
     /// Moves on whenever something happened that can change what the
     /// sidebars show; a plain redraw leaves it alone.
     epoch: u64,
-    guild_bar_model: memo::Memo<u64, (Vec<sidebar::GuildEntry>, u32)>,
+    guild_bar_model: memo::Memo<u64, (Vec<sidebar::BarEntry>, u32)>,
     channel_model: memo::Memo<(u64, Id), Vec<sidebar::Entry>>,
     dm_model: memo::Memo<u64, Vec<sidebar::DmEntry>>,
     /// Set when the composer must be emptied at the next chance.
@@ -732,6 +740,8 @@ pub struct AppView {
     gate: MicGate,
     _hotkeys: Task<()>,
     collapsed: HashSet<Id>,
+    /// The folders of the server bar that are open.
+    open_folders: HashSet<i64>,
     revealed: HashSet<Id>,
     images: ImageCache,
     overlay: Option<Overlay>,
@@ -1088,6 +1098,7 @@ impl AppView {
             gate: MicGate::default(),
             _hotkeys: hotkey_task,
             collapsed: HashSet::new(),
+            open_folders: HashSet::new(),
             revealed: HashSet::new(),
             images: ImageCache::default(),
             overlay: None,
@@ -1761,6 +1772,7 @@ impl AppView {
                 crate::log::line(&format!("request failed: {error}"));
                 self.notice = Some(error.into());
             }
+            BackendEvent::GuildFoldersSaved(result) => self.on_guild_folders_saved(result),
             BackendEvent::VoiceJoining(target) => self.on_voice_joining(target),
             BackendEvent::Voice(event) => self.on_voice_event(event, cx),
             BackendEvent::AudioDevices(devices) => self.audio_devices = Some(devices),
@@ -1868,6 +1880,10 @@ impl AppView {
         }
         self.voice_change_sound(event);
         let changes = self.store.apply(event);
+        if matches!(event, Event::GuildFoldersUpdate(_)) && !self.settings.sync_guild_order {
+            // The order of this computer stays when it is not shared.
+            self.apply_local_guild_order();
+        }
 
         if matches!(event, Event::Ready(_)) {
             self.on_ready(cx);
@@ -1905,8 +1921,101 @@ impl AppView {
         }
     }
 
+    /// The key the order of the server bar is kept under on this computer.
+    fn guild_order_key(&self) -> Option<String> {
+        self.store.me().map(|me| me.id.to_string())
+    }
+
+    /// Moves a server or a folder in the server bar and keeps the new order:
+    /// in the Discord account when that is switched on, else on this
+    /// computer.
+    fn move_in_bar(&mut self, dragged: sidebar::Dragged, to: rustcord_state::Place) {
+        let mut folders = self.store.arrangement();
+        let moved = match dragged {
+            sidebar::Dragged::Guild(guild) => rustcord_state::move_guild(&mut folders, guild, to),
+            sidebar::Dragged::Folder(folder) => {
+                rustcord_state::move_folder(&mut folders, folder, to)
+            }
+        };
+        if !moved {
+            return;
+        }
+        let folders = match self.store.guild_folders() {
+            Some(known) => known.with_folders(folders),
+            None => rustcord_proto::folders::GuildFolders::new(folders),
+        };
+        self.store.set_guild_folders(Some(folders.clone()));
+        if self.settings.sync_guild_order {
+            self.command(Command::SaveGuildFolders(folders));
+        } else {
+            self.keep_guild_order_here();
+        }
+    }
+
+    /// Writes the order of the server bar to the settings file.
+    fn keep_guild_order_here(&mut self) {
+        let (Some(key), Some(folders)) = (self.guild_order_key(), self.store.guild_folders())
+        else {
+            return;
+        };
+        let saved = crate::config::SavedFolder::from_folders(&folders.folders);
+        self.settings.guild_orders.insert(key, saved);
+        self.settings.save();
+    }
+
+    fn on_guild_folders_saved(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                // The account has it now; the copy on this computer would
+                // only hide later changes made in the official apps.
+                if let Some(key) = self.guild_order_key()
+                    && self.settings.guild_orders.remove(&key).is_some()
+                {
+                    self.settings.save();
+                }
+            }
+            Err(error) => {
+                crate::log::line(&format!("server order not saved on Discord: {error}"));
+                self.keep_guild_order_here();
+                self.notice = Some(
+                    fill(
+                        t("The server order could not be saved to your Discord account, so it is kept on this computer only. ({error})"),
+                        &[("error", &error)],
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+
+    /// Puts the order kept on this computer over the one Discord sent.
+    /// Returns whether there was one.
+    fn apply_local_guild_order(&mut self) -> bool {
+        let Some(saved) = self
+            .guild_order_key()
+            .and_then(|key| self.settings.guild_orders.get(&key))
+        else {
+            return false;
+        };
+        let folders = crate::config::SavedFolder::to_folders(saved);
+        let folders = match self.store.guild_folders() {
+            Some(known) => known.with_folders(folders),
+            None => rustcord_proto::folders::GuildFolders::new(folders),
+        };
+        self.store.set_guild_folders(Some(folders));
+        true
+    }
+
     fn on_ready(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
+        if self.apply_local_guild_order()
+            && self.settings.sync_guild_order
+            && let Some(folders) = self.store.guild_folders()
+        {
+            // An order that could not be saved in the account earlier, or
+            // was made while that was switched off: try once more.
+            self.command(Command::SaveGuildFolders(folders.clone()));
+        }
         // Return to where the user was: after a reconnect, or last run.
         let guild = self
             .selected_guild
@@ -2885,6 +2994,12 @@ impl AppView {
         let mut close_overlay = true;
         match action {
             Action::SelectGuild(guild) => self.select_guild(guild, cx),
+            Action::ToggleFolder(folder) => {
+                if !self.open_folders.remove(&folder) {
+                    self.open_folders.insert(folder);
+                }
+            }
+            Action::MoveInBar { dragged, to } => self.move_in_bar(dragged, to),
             Action::SelectChannel(channel) => {
                 self.select_channel(channel, cx);
                 self.composer
@@ -2969,7 +3084,12 @@ impl AppView {
                     self.store.apply(&Event::MessageAck {
                         channel_id: channel,
                         message_id: before,
-                        mention_count: None,
+                        // A private conversation is unread by its count.
+                        mention_count: self
+                            .store
+                            .channel(channel)
+                            .filter(|c| c.guild_id.is_none())
+                            .map(|_| 1),
                     });
                     self.read_up_to = Some(before);
                     self.sync_rows(false);
@@ -3161,6 +3281,7 @@ impl AppView {
                     Setting::NotificationPreview => &mut self.settings.notification_preview,
                     Setting::DeveloperMode => &mut self.settings.developer_mode,
                     Setting::CheckForUpdates => &mut self.settings.check_for_updates,
+                    Setting::SyncGuildOrder => &mut self.settings.sync_guild_order,
                     Setting::ReduceMotion => &mut self.settings.reduce_motion,
                     Setting::PlayGifs => &mut self.settings.play_gifs,
                 };
