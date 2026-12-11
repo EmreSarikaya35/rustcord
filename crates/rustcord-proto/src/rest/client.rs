@@ -597,6 +597,96 @@ impl Client {
         Ok(response.json().await?)
     }
 
+    /// Starts a group conversation with these people.
+    pub async fn create_group(&self, users: &[Id]) -> Result<Channel, RestError> {
+        let body = json!({"recipients": users});
+        let response = self
+            .call(
+                Method::POST,
+                "POST /users/@me/channels",
+                "/users/@me/channels",
+                Some(&body),
+            )
+            .await?;
+        Ok(response.json().await?)
+    }
+
+    /// Closes a direct conversation, or leaves a group.
+    pub async fn close_dm(&self, channel: Id) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}?silent=false");
+        self.call(Method::DELETE, "DELETE /channels/:id", &path, None)
+            .await
+            .map(drop)
+    }
+
+    /// Adds someone to a group conversation.
+    pub async fn add_recipient(&self, channel: Id, user: Id) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}/recipients/{user}");
+        self.call(
+            Method::PUT,
+            "PUT /channels/:id/recipients/:id",
+            &path,
+            Some(&json!({})),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Renames a group conversation; an empty name removes it.
+    pub async fn rename_group(&self, channel: Id, name: &str) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}");
+        let body = json!({"name": if name.is_empty() { Value::Null } else { json!(name) }});
+        self.call(Method::PATCH, "PATCH /channels/:id", &path, Some(&body))
+            .await
+            .map(drop)
+    }
+
+    /// The private note kept about a user; empty when there is none.
+    pub async fn get_note(&self, user: Id) -> Result<String, RestError> {
+        let path = format!("/users/@me/notes/{user}");
+        match self
+            .call(Method::GET, "GET /users/@me/notes/:id", &path, None)
+            .await
+        {
+            Ok(response) => {
+                let body: Value = response.json().await?;
+                Ok(body["note"].as_str().unwrap_or_default().to_owned())
+            }
+            Err(RestError::NotFound) => Ok(String::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Saves the private note about a user; an empty one removes it.
+    pub async fn set_note(&self, user: Id, note: &str) -> Result<(), RestError> {
+        let path = format!("/users/@me/notes/{user}");
+        self.call(
+            Method::PUT,
+            "PUT /users/@me/notes/:id",
+            &path,
+            Some(&json!({"note": note})),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Saves the account's status and custom status. Only that part of the
+    /// settings is sent, so nothing else changes.
+    pub async fn set_status_settings(
+        &self,
+        status: &crate::status::StatusSettings,
+    ) -> Result<(), RestError> {
+        let body = json!({"settings": status.to_settings_proto()});
+        self.call(
+            Method::PATCH,
+            "PATCH /users/@me/settings-proto/1",
+            "/users/@me/settings-proto/1",
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Searches a server (`guild`) or a private channel for messages.
     pub async fn search(
         &self,
@@ -739,12 +829,20 @@ impl Client {
         guild: Option<Id>,
         channel: Option<Id>,
         muted: bool,
+        until: Option<(u32, String)>,
     ) -> Result<(), RestError> {
         let guild = guild.map_or("@me".to_owned(), |id| id.to_string());
         let path = format!("/users/@me/guilds/{guild}/settings");
+        let change = match (muted, until) {
+            (true, Some((seconds, end))) => json!({"muted": true,
+                "mute_config": {"selected_time_window": seconds, "end_time": end}}),
+            (true, None) => json!({"muted": true,
+                "mute_config": {"selected_time_window": -1, "end_time": null}}),
+            (false, _) => json!({"muted": false}),
+        };
         let body = match channel {
-            Some(channel) => json!({"channel_overrides": {channel.to_string(): {"muted": muted}}}),
-            None => json!({"muted": muted}),
+            Some(channel) => json!({"channel_overrides": {channel.to_string(): change}}),
+            None => change,
         };
         self.call(
             Method::PATCH,

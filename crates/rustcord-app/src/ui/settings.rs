@@ -779,7 +779,7 @@ impl AppView {
                     .channel_overrides
                     .iter()
                     .find(|o| o.channel_id == channel);
-                let muted = own.is_some_and(|o| o.muted);
+                let muted = own.is_some_and(|o| o.is_muted());
                 let chosen = own.map_or(3, |o| o.message_notifications);
                 div()
                     .child(flag(
@@ -827,8 +827,8 @@ impl AppView {
                     .child(flag(
                         t("Mute server"),
                         t("No unread markers or notifications, except when you are mentioned."),
-                        settings.muted,
-                        NotifyChange::Muted(!settings.muted),
+                        settings.is_muted(),
+                        NotifyChange::Muted(!settings.is_muted()),
                     ))
                     .child(section(t("Notify me about")))
                     .child(
@@ -1490,7 +1490,12 @@ mod tests {
 
     #[test]
     fn a_notification_change_names_only_what_it_changes() {
-        assert_eq!(NotifyChange::Muted(true).patch(), json!({"muted": true}));
+        assert_eq!(NotifyChange::Muted(false).patch(), json!({"muted": false}));
+        // Muting also says "until turned off", so an old end time is dropped.
+        assert_eq!(
+            NotifyChange::Muted(true).patch(),
+            json!({"muted": true, "mute_config": {"selected_time_window": -1, "end_time": null}})
+        );
         assert_eq!(
             NotifyChange::Level(2).patch(),
             json!({"message_notifications": 2})

@@ -48,6 +48,10 @@ pub struct World {
     /// The account's settings as the official client keeps them: base64
     /// protobuf that holds the order of the server bar.
     pub settings_proto: String,
+    /// The account's status and custom status, as settings.
+    pub status_proto: String,
+    /// Private notes about people, by their id.
+    pub notes: HashMap<String, String>,
     settings: HashMap<String, Value>,
     /// The user's own nickname, display name, "about me" and pronouns.
     nick: Option<String>,
@@ -162,6 +166,12 @@ impl World {
                 ])
                 .to_settings_proto()
             },
+            status_proto: {
+                let mut status = rustcord_proto::status::StatusSettings::default();
+                status.status = Some("online".into());
+                status.to_settings_proto()
+            },
+            notes: HashMap::new(),
             dms: vec![
                 json!({"id": "50", "type": 1, "recipient_ids": ["2"], "last_message_id": null}),
                 json!({"id": "51", "type": 1, "recipient_ids": ["3"], "last_message_id": null}),
@@ -712,7 +722,7 @@ impl World {
             ],
             "read_state": {"entries": read, "partial": false, "version": 1},
             "user_guild_settings": {"entries": self.settings.values().cloned().collect::<Vec<_>>(), "partial": false, "version": 1},
-            "user_settings_proto": self.settings_proto,
+            "user_settings_proto": self.merged_settings(),
             "notes": {},
             "country_code": "TR"
         })
@@ -1178,6 +1188,64 @@ impl World {
         json!({"total_results": total, "messages": hits, "analytics_id": "mock"})
     }
 
+    /// The server bar order and the status as one set of account settings:
+    /// two encoded messages one after the other read as both together.
+    pub fn merged_settings(&self) -> String {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        let mut bytes = STANDARD.decode(&self.settings_proto).unwrap_or_default();
+        bytes.extend(STANDARD.decode(&self.status_proto).unwrap_or_default());
+        STANDARD.encode(bytes)
+    }
+
+    /// A private channel the way the gateway sends it: with whole users.
+    fn dm_full(dm: &Value) -> Value {
+        let mut channel = dm.clone();
+        let users: Vec<Value> = dm["recipient_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(user)
+            .collect();
+        channel["recipients"] = json!(users);
+        channel
+    }
+
+    pub fn create_group(&mut self, users: &[String]) -> Value {
+        let dm = json!({"id": (60 + self.dms.len()).to_string(), "type": 3, "name": null,
+            "owner_id": ME, "recipient_ids": users, "last_message_id": null});
+        self.dms.push(dm.clone());
+        Self::dm_full(&dm)
+    }
+
+    /// Closes a conversation or leaves a group.
+    pub fn close_dm(&mut self, id: &str) -> Option<Value> {
+        let index = self.dms.iter().position(|dm| dm["id"] == id)?;
+        Some(Self::dm_full(&self.dms.remove(index)))
+    }
+
+    pub fn add_recipient(&mut self, id: &str, user_id: &str) -> Option<Value> {
+        let dm = self
+            .dms
+            .iter_mut()
+            .find(|dm| dm["id"] == id && dm["type"] == 3)?;
+        let ids = dm["recipient_ids"].as_array_mut()?;
+        if !ids.iter().any(|there| there == user_id) {
+            ids.push(json!(user_id));
+        }
+        Some(Self::dm_full(dm))
+    }
+
+    pub fn rename_group(&mut self, id: &str, name: &Value) -> Option<Value> {
+        let dm = self
+            .dms
+            .iter_mut()
+            .find(|dm| dm["id"] == id && dm["type"] == 3)?;
+        dm["name"] = name.clone();
+        Some(Self::dm_full(dm))
+    }
+
     pub fn dm_with(&mut self, user_id: &str) -> (Value, bool) {
         let existing = self
             .dms
@@ -1209,6 +1277,7 @@ impl World {
         });
         if let Some(muted) = patch["muted"].as_bool() {
             settings["muted"] = json!(muted);
+            settings["mute_config"] = patch["mute_config"].clone();
         }
         if let Some(level) = patch["message_notifications"].as_u64() {
             settings["message_notifications"] = json!(level);

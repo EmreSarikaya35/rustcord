@@ -115,6 +115,8 @@ pub enum Outgoing {
     UpdatePresence {
         status: Status,
         afk: bool,
+        /// The custom status: its text and its emoji.
+        custom: Option<(String, Option<String>)>,
     },
     /// Joins, moves between or (with no channel) leaves voice channels.
     UpdateVoiceState {
@@ -188,10 +190,28 @@ impl Outgoing {
                 8,
                 json!({"guild_id": [guild_id], "user_ids": user_ids, "presences": presences}),
             ),
-            Self::UpdatePresence { status, afk } => (
-                3,
-                json!({"status": status.as_str(), "since": 0, "activities": [], "afk": afk}),
-            ),
+            Self::UpdatePresence {
+                status,
+                afk,
+                custom,
+            } => {
+                let activities: Vec<_> = custom
+                    .iter()
+                    .map(|(text, emoji)| {
+                        let mut activity =
+                            json!({"name": "Custom Status", "type": 4, "state": text});
+                        if let Some(emoji) = emoji {
+                            activity["emoji"] =
+                                json!({"id": null, "name": emoji, "animated": false});
+                        }
+                        activity
+                    })
+                    .collect();
+                (
+                    3,
+                    json!({"status": status.as_str(), "since": 0, "activities": activities, "afk": afk}),
+                )
+            }
             Self::UpdateVoiceState {
                 guild_id,
                 channel_id,

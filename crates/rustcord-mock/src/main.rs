@@ -111,6 +111,8 @@ async fn main() {
         )
         .route("/channels/{channel}/call/ring", post(no_content))
         .route("/users/@me/channels", post(create_dm))
+        .route("/users/@me/notes/{user}", get(note).put(set_note))
+        .route("/channels/{channel}/recipients/{user}", put(add_recipient))
         .route("/users/@me/guilds/{guild}/settings", patch(guild_settings))
         .route("/users/@me/settings-proto/1", patch(settings_proto))
         .route("/guilds/{guild}/members/@me", patch(set_nick))
@@ -758,7 +760,51 @@ async fn search_guild(
     .into_response()
 }
 
+async fn note(State(app): State<App>, Path(user): Path<String>) -> Response {
+    match app.world().notes.get(&user) {
+        Some(note) => Json(json!({"note": note, "note_user_id": user})).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn set_note(
+    State(app): State<App>,
+    Path(user): Path<String>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let note = body["note"].as_str().unwrap_or_default().to_owned();
+    app.world().notes.insert(user.clone(), note.clone());
+    app.emit("USER_NOTE_UPDATE", json!({"id": user, "note": note}));
+    StatusCode::NO_CONTENT
+}
+
+async fn add_recipient(
+    State(app): State<App>,
+    Path((channel, user)): Path<(String, String)>,
+) -> StatusCode {
+    let changed = app.world().add_recipient(&channel, &user);
+    match changed {
+        Some(channel) => {
+            app.emit("CHANNEL_UPDATE", channel);
+            StatusCode::NO_CONTENT
+        }
+        None => StatusCode::NOT_FOUND,
+    }
+}
+
 async fn create_dm(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    let users: Vec<String> = body["recipients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if users.len() > 1 {
+        let channel = app.world().create_group(&users);
+        app.emit("CHANNEL_CREATE", channel.clone());
+        return Json(channel).into_response();
+    }
     let user = body["recipients"][0].as_str().unwrap_or("0").to_owned();
     let (channel, created) = app.world().dm_with(&user);
     if created {
@@ -773,10 +819,14 @@ async fn settings_proto(State(app): State<App>, Json(body): Json<Value>) -> Resp
     let Some(proto) = body["settings"].as_str() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if rustcord_proto::folders::GuildFolders::from_settings_proto(proto).is_none() {
+    let status = rustcord_proto::status::StatusSettings::from_settings_proto(proto);
+    if rustcord_proto::folders::GuildFolders::from_settings_proto(proto).is_some() {
+        app.world().settings_proto = proto.to_owned();
+    } else if status.is_some_and(|status| status.is_understood()) {
+        app.world().status_proto = proto.to_owned();
+    } else {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    app.world().settings_proto = proto.to_owned();
     app.emit(
         "USER_SETTINGS_PROTO_UPDATE",
         json!({"settings": {"proto": proto, "type": 1}, "partial": true}),
@@ -1019,6 +1069,11 @@ async fn edit_channel(
     Path(channel): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let renamed = app.world().rename_group(&channel, &body["name"]);
+    if let Some(group) = renamed {
+        app.emit("CHANNEL_UPDATE", group.clone());
+        return Json(group).into_response();
+    }
     let edited = app.world().edit_channel(&channel, &body);
     match edited {
         Some(channel) => {
@@ -1030,6 +1085,11 @@ async fn edit_channel(
 }
 
 async fn delete_channel(State(app): State<App>, Path(channel): Path<String>) -> Response {
+    let closed = app.world().close_dm(&channel);
+    if let Some(closed) = closed {
+        app.emit("CHANNEL_DELETE", closed.clone());
+        return Json(closed).into_response();
+    }
     let deleted = app.world().delete_channel(&channel);
     match deleted {
         Some(channel) => {

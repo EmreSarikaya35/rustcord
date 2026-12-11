@@ -16,6 +16,7 @@ pub mod rows;
 mod settings;
 mod share;
 mod sidebar;
+mod social;
 mod update;
 mod voice;
 mod widgets;
@@ -50,6 +51,7 @@ use crate::theme;
 use crate::theme::Palette;
 use crate::voice::MicGate;
 use rows::{Pending, Row, RowContext};
+pub(crate) use social::Prompt;
 
 /// Older history is requested when the first visible row is this close to
 /// the top of what is loaded.
@@ -259,6 +261,15 @@ pub(crate) enum Overlay {
     },
     /// Asks for the user's nickname in a server.
     Nickname(Id),
+    /// A question answered by typing one line.
+    Prompt(Prompt),
+    /// Asks for how long to mute a server or a channel.
+    MuteFor {
+        guild: Option<Id>,
+        channel: Option<Id>,
+    },
+    /// Picks friends for a new conversation, or for the one given.
+    GroupPicker(Option<Id>),
     EditChannel(Id),
     NewChannel {
         guild: Id,
@@ -479,6 +490,26 @@ pub(crate) enum Action {
     },
     AskNickname(Id),
     SaveNickname(Id),
+    /// Mutes a server or a channel for so many seconds, or until turned off.
+    MuteFor {
+        guild: Option<Id>,
+        channel: Option<Id>,
+        seconds: Option<u32>,
+    },
+    AskPrompt(Prompt),
+    SavePrompt(Prompt),
+    ClearCustomStatus,
+    /// Which entry of the "clear after" choices is picked.
+    StatusClearAfter(u8),
+    OpenGroupPicker(Option<Id>),
+    TogglePick {
+        channel: Option<Id>,
+        user: Id,
+    },
+    ConfirmGroup(Option<Id>),
+    /// Closes a direct conversation, or leaves a group.
+    CloseDm(Id),
+    AskLeaveGroup(Id),
     Manage(manage::ManageAction),
     SaveProfile,
     SetTheme(Palette),
@@ -544,12 +575,19 @@ impl NotifyChange {
     pub(crate) fn patch(self) -> serde_json::Value {
         use serde_json::json;
         match self {
-            Self::Muted(muted) => json!({"muted": muted}),
+            // A mute turned on here lasts until it is turned off: an old
+            // end time must not end it at once.
+            Self::Muted(true) => json!({"muted": true,
+                "mute_config": {"selected_time_window": -1, "end_time": null}}),
+            Self::Muted(false) => json!({"muted": false}),
             Self::Level(level) => json!({"message_notifications": level}),
             Self::SuppressEveryone(on) => json!({"suppress_everyone": on}),
             Self::SuppressRoles(on) => json!({"suppress_roles": on}),
-            Self::ChannelMuted(channel, muted) => {
-                json!({"channel_overrides": {channel.to_string(): {"muted": muted}}})
+            Self::ChannelMuted(channel, true) => json!({"channel_overrides": {
+                channel.to_string(): {"muted": true,
+                    "mute_config": {"selected_time_window": -1, "end_time": null}}}}),
+            Self::ChannelMuted(channel, false) => {
+                json!({"channel_overrides": {channel.to_string(): {"muted": false}}})
             }
             Self::ChannelLevel(channel, level) => json!({"channel_overrides": {
                 channel.to_string(): {"message_notifications": level}}}),
@@ -784,6 +822,13 @@ pub struct AppView {
     /// Profiles of people whose card was opened, and who was asked for.
     profiles: HashMap<Id, Rc<rustcord_proto::rest::Profile>>,
     profiles_asked: HashSet<Id>,
+    /// Private notes about people, and whose note was asked for.
+    notes: HashMap<Id, String>,
+    notes_asked: HashSet<Id>,
+    /// Friends ticked in the group picker.
+    picked: Vec<Id>,
+    /// The "clear after" choice of the custom status dialog.
+    status_clear: u8,
     /// The games of people's boards, once looked up.
     pub(crate) profile_games: HashMap<Id, Rc<Vec<rustcord_proto::rest::Game>>>,
     /// Set once a search ran, until the field changes: its box of
@@ -1161,6 +1206,10 @@ impl AppView {
             own_profile: None,
             profiles: HashMap::new(),
             profiles_asked: HashSet::new(),
+            notes: HashMap::new(),
+            notes_asked: HashSet::new(),
+            picked: Vec::new(),
+            status_clear: 0,
             profile_games: HashMap::new(),
             inbox_mentions: None,
             session_token: None,
@@ -1540,6 +1589,8 @@ impl AppView {
         self.session_token = None;
         self.profiles.clear();
         self.profiles_asked.clear();
+        self.notes.clear();
+        self.notes_asked.clear();
         self.own_profile = None;
         self.connections = None;
         self.inbox_mentions = None;
@@ -1793,6 +1844,9 @@ impl AppView {
                     self.own_profile = Some(profile);
                 }
             }
+            BackendEvent::Note { user, note } => {
+                self.notes.insert(user, note);
+            }
             BackendEvent::ProfileSaved => self.profile_note = Some(t("Saved.").into()),
             BackendEvent::Bans { guild, bans } => {
                 if matches!(self.overlay, Some(Overlay::Bans(open)) if open == guild) {
@@ -1931,6 +1985,10 @@ impl AppView {
         if matches!(event, Event::Ready(_)) {
             self.on_ready(cx);
             return;
+        }
+        // A renamed conversation is addressed by its new name.
+        if matches!(event, Event::ChannelUpdate(_)) {
+            self.pending_hint = true;
         }
         // The open channel may have been deleted or become invisible.
         if let Some(channel) = self.selected_channel
@@ -3233,14 +3291,34 @@ impl AppView {
                     self.command(Command::AddFriend(name));
                 }
             }
+            // Muting first asks for how long.
             Action::SetMuted {
                 guild,
                 channel,
-                muted,
+                muted: true,
+            } => {
+                close_overlay = false;
+                self.overlay = Some(Overlay::MuteFor { guild, channel });
+            }
+            Action::SetMuted {
+                guild,
+                channel,
+                muted: false,
             } => self.command(Command::SetMuted {
                 guild,
                 channel,
-                muted,
+                muted: false,
+                seconds: None,
+            }),
+            Action::MuteFor {
+                guild,
+                channel,
+                seconds,
+            } => self.command(Command::SetMuted {
+                guild,
+                channel,
+                muted: true,
+                seconds,
             }),
             Action::OpenInbox(tab) => {
                 close_overlay = false;
@@ -3296,12 +3374,45 @@ impl AppView {
                 });
             }
             Action::LeaveGuild(guild) => self.command(Command::LeaveGuild(guild)),
-            Action::SetStatus(status) => {
-                self.command(Command::Gateway(Outgoing::UpdatePresence {
-                    status,
-                    afk: false,
-                }));
-                self.store.apply(&Event::SessionsReplace(status));
+            Action::SetStatus(status) => self.set_status(status),
+            Action::AskPrompt(prompt) => {
+                close_overlay = false;
+                self.ask(prompt, window, cx);
+            }
+            Action::SavePrompt(prompt) => self.save_prompt(prompt, cx),
+            Action::ClearCustomStatus => self.clear_custom_status(),
+            Action::StatusClearAfter(index) => {
+                close_overlay = false;
+                self.status_clear = index;
+            }
+            Action::OpenGroupPicker(channel) => {
+                close_overlay = false;
+                self.picked.clear();
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_placeholder(t("Type the username of a friend"), window, cx);
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
+                self.overlay = Some(Overlay::GroupPicker(channel));
+            }
+            Action::TogglePick { channel, user } => {
+                close_overlay = false;
+                self.toggle_pick(channel, user);
+            }
+            Action::ConfirmGroup(channel) => self.confirm_group(channel),
+            Action::CloseDm(channel) => self.command(Command::CloseDm(channel)),
+            Action::AskLeaveGroup(channel) => {
+                close_overlay = false;
+                let name = self.store.channel(channel).map(dm_name).unwrap_or_default();
+                self.overlay = Some(Overlay::Confirm {
+                    text: fill(
+                        t("Leave {name}? You cannot come back unless someone adds you again."),
+                        &[("name", &name)],
+                    )
+                    .into(),
+                    confirm_label: t("Leave group").into(),
+                    action: Action::CloseDm(channel),
+                });
             }
             Action::MoreMembers => {
                 self.member_chunks = (self.member_chunks + 1).min(MAX_MEMBER_CHUNKS);
@@ -3987,6 +4098,8 @@ impl AppView {
         use manage::ManageAction;
         Some(match *self.overlay.as_ref()? {
             Overlay::Nickname(guild) => Action::SaveNickname(guild),
+            Overlay::Prompt(prompt) => Action::SavePrompt(prompt),
+            Overlay::GroupPicker(channel) => Action::ConfirmGroup(channel),
             Overlay::EditChannel(channel) => Action::Manage(ManageAction::SaveChannel(channel)),
             Overlay::NewChannel { guild, parent } => {
                 Action::Manage(ManageAction::SaveNewChannel { guild, parent })

@@ -148,6 +148,24 @@ pub enum Command {
         message: Id,
         answers: Vec<u32>,
     },
+    /// Closes a direct conversation or leaves a group.
+    CloseDm(Id),
+    CreateGroup(Vec<Id>),
+    AddRecipients {
+        channel: Id,
+        users: Vec<Id>,
+    },
+    RenameGroup {
+        channel: Id,
+        name: String,
+    },
+    FetchNote(Id),
+    SetNote {
+        user: Id,
+        note: String,
+    },
+    /// Saves the status and custom status in the account's settings.
+    SaveStatus(rustcord_proto::status::StatusSettings),
     Edit {
         channel: Id,
         message: Id,
@@ -197,6 +215,8 @@ pub enum Command {
         guild: Option<Id>,
         channel: Option<Id>,
         muted: bool,
+        /// For how many seconds; none for "until turned off".
+        seconds: Option<u32>,
     },
     /// Changes the named notification settings of a server, or of direct
     /// messages.
@@ -452,6 +472,11 @@ pub enum BackendEvent {
         result: Result<SearchPage, String>,
     },
     DmOpened(Result<Box<Channel>, String>),
+    /// The private note kept about a user.
+    Note {
+        user: Id,
+        note: String,
+    },
     Image {
         url: String,
         image: Option<Arc<RenderImage>>,
@@ -1271,6 +1296,34 @@ async fn run(command: Command, context: Arc<Context>) {
         Command::OpenDm(_) if !context.new_dms.allow(NEW_DM_LIMIT, NEW_DM_WINDOW) => {
             Some(too_fast())
         }
+        Command::CreateGroup(_) if !context.new_dms.allow(NEW_DM_LIMIT, NEW_DM_WINDOW) => {
+            Some(too_fast())
+        }
+        Command::CreateGroup(users) => Some(BackendEvent::DmOpened(
+            rest.create_group(&users)
+                .await
+                .map(Box::new)
+                .map_err(describe),
+        )),
+        Command::CloseDm(channel) => failed(rest.close_dm(channel).await),
+        Command::AddRecipients { channel, users } => {
+            let mut result = Ok(());
+            for user in users {
+                result = rest.add_recipient(channel, user).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+            failed(result)
+        }
+        Command::RenameGroup { channel, name } => failed(rest.rename_group(channel, &name).await),
+        Command::FetchNote(user) => rest
+            .get_note(user)
+            .await
+            .ok()
+            .map(|note| BackendEvent::Note { user, note }),
+        Command::SetNote { user, note } => failed(rest.set_note(user, &note).await),
+        Command::SaveStatus(status) => failed(rest.set_status_settings(&status).await),
         Command::OpenDm(user) => Some(BackendEvent::DmOpened(
             rest.create_dm(user).await.map(Box::new).map_err(describe),
         )),
@@ -1278,7 +1331,17 @@ async fn run(command: Command, context: Arc<Context>) {
             guild,
             channel,
             muted,
-        } => failed(rest.set_muted(guild, channel, muted).await),
+            seconds,
+        } => {
+            let until = seconds.map(|seconds| {
+                let end = chrono::Utc::now() + chrono::Duration::seconds(i64::from(seconds));
+                (
+                    seconds,
+                    end.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                )
+            });
+            failed(rest.set_muted(guild, channel, muted, until).await)
+        }
         Command::NotifySettings { guild, patch } => {
             failed(rest.patch_guild_settings(guild, &patch).await)
         }

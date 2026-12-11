@@ -33,6 +33,11 @@ pub enum Event {
         /// `None` keeps the current count.
         mention_count: Option<u32>,
     },
+    /// The account's settings changed, here or on another device.
+    SettingsProto {
+        folders: Option<GuildFolders>,
+        status: Option<crate::status::StatusSettings>,
+    },
     ReactionAdd(ReactionEvent),
     /// Someone voted in a poll (`true`) or took a vote back.
     PollVote(PollVoteEvent, bool),
@@ -687,9 +692,13 @@ impl Event {
                 if settings.get("type").and_then(Value::as_u64) != Some(1) {
                     return None;
                 }
-                Event::GuildFoldersUpdate(GuildFolders::from_settings_proto(
-                    settings.get("proto")?.as_str()?,
-                )?)
+                let proto = settings.get("proto")?.as_str()?;
+                let folders = GuildFolders::from_settings_proto(proto);
+                let status = crate::status::StatusSettings::from_settings_proto(proto);
+                if folders.is_none() && status.is_none() {
+                    return None;
+                }
+                Event::SettingsProto { folders, status }
             }
             "USER_SETTINGS_UPDATE" => Event::GuildFoldersUpdate(GuildFolders::from_legacy(&d)?),
             "SESSIONS_REPLACE" => {
@@ -724,6 +733,8 @@ pub struct Ready {
     /// The order of the server bar and its folders, when the account's
     /// settings came along.
     pub guild_folders: Option<GuildFolders>,
+    /// The status and custom status kept in the account's settings.
+    pub status_settings: Option<crate::status::StatusSettings>,
     /// The account's current status across its sessions.
     pub status: Status,
 }
@@ -805,6 +816,10 @@ impl<'de> Deserialize<'de> for Ready {
             relationships: raw.relationships,
             user_guild_settings: raw.user_guild_settings,
             presences: raw.presences,
+            status_settings: raw
+                .user_settings_proto
+                .as_deref()
+                .and_then(crate::status::StatusSettings::from_settings_proto),
             guild_folders: raw
                 .user_settings_proto
                 .as_deref()

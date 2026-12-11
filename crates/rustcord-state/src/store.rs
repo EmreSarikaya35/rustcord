@@ -106,6 +106,8 @@ pub struct Store {
     guilds: Vec<GuildSummary>,
     /// The order of the server bar and its folders, once known.
     folders: Option<GuildFolders>,
+    /// The status and custom status as the account's settings have them.
+    status_settings: Option<rustcord_proto::status::StatusSettings>,
     channels: HashMap<Id, Channel>,
     /// Channel ids per server, sorted by position.
     guild_channels: HashMap<Id, Vec<Id>>,
@@ -154,6 +156,16 @@ impl Store {
     /// The order of the server bar as the account's settings have it.
     pub fn guild_folders(&self) -> Option<&GuildFolders> {
         self.folders.as_ref()
+    }
+
+    /// The status and custom status as the account's settings have them.
+    pub fn status_settings(&self) -> Option<&rustcord_proto::status::StatusSettings> {
+        self.status_settings.as_ref()
+    }
+
+    /// Replaces the status settings, after the user changed them here.
+    pub fn set_status_settings(&mut self, settings: rustcord_proto::status::StatusSettings) {
+        self.status_settings = Some(settings);
     }
 
     /// Replaces the order of the server bar.
@@ -541,9 +553,9 @@ impl Store {
             settings
                 .channel_overrides
                 .iter()
-                .any(|o| o.channel_id == id && o.muted)
+                .any(|o| o.channel_id == id && o.is_muted())
         };
-        settings.muted || muted(channel) || found.parent_id.is_some_and(muted)
+        settings.is_muted() || muted(channel) || found.parent_id.is_some_and(muted)
     }
 
     /// The notification settings of a server, or of direct messages; the
@@ -558,7 +570,9 @@ impl Store {
     }
 
     pub fn guild_is_muted(&self, guild: Id) -> bool {
-        self.settings.get(&Some(guild)).is_some_and(|s| s.muted)
+        self.settings
+            .get(&Some(guild))
+            .is_some_and(UserGuildSettings::is_muted)
     }
 
     /// Whether a new message deserves a desktop notification.
@@ -1143,6 +1157,19 @@ impl Store {
                 vec![Change::RelationshipsChanged]
             }
             Event::GuildFoldersUpdate(folders) => self.set_guild_folders(Some(folders.clone())),
+            Event::SettingsProto { folders, status } => {
+                let mut changes = match folders {
+                    Some(folders) => self.set_guild_folders(Some(folders.clone())),
+                    None => Vec::new(),
+                };
+                if let Some(status) = status
+                    && self.status_settings.as_ref() != Some(status)
+                {
+                    self.status_settings = Some(status.clone());
+                    changes.push(Change::SelfChanged);
+                }
+                changes
+            }
             Event::UserGuildSettingsUpdate(settings) => {
                 let guild = settings.guild_id;
                 self.settings.insert(guild, (**settings).clone());
@@ -1354,6 +1381,7 @@ impl Store {
         self.me = Some(ready.user.clone());
         self.status = ready.status;
         self.folders.clone_from(&ready.guild_folders);
+        self.status_settings.clone_from(&ready.status_settings);
         for guild in &ready.guilds {
             self.upsert_guild(guild);
         }

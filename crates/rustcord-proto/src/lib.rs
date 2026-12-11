@@ -13,6 +13,7 @@ pub mod markdown;
 pub mod model;
 pub mod remote_auth;
 pub mod rest;
+pub mod status;
 
 pub use error::ProtoError;
 pub use id::Id;

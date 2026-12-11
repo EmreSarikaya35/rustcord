@@ -172,6 +172,71 @@ pub struct UserGuildSettings {
     pub message_notifications: u8,
     #[serde(default, deserialize_with = "channel_overrides")]
     pub channel_overrides: Vec<ChannelOverride>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub mute_config: Option<MuteConfig>,
+}
+
+/// For how long something is muted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MuteConfig {
+    /// When the mute ends, as an ISO 8601 time; none for "until turned off".
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub end_time: Option<String>,
+    /// The length that was chosen, in seconds; -1 for "until turned off".
+    #[serde(default, deserialize_with = "null_default")]
+    pub selected_time_window: i64,
+}
+
+impl MuteConfig {
+    /// Whether the mute is over at `now_ms` (milliseconds since 1970).
+    pub fn ended(&self, now_ms: u64) -> bool {
+        self.end_time
+            .as_deref()
+            .and_then(iso_ms)
+            .is_some_and(|end| end <= now_ms)
+    }
+}
+
+/// Reads `2026-12-11T18:30:00.000000+00:00` (or `...Z`) as milliseconds
+/// since 1970. Other offsets than UTC are not read.
+fn iso_ms(time: &str) -> Option<u64> {
+    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let zone = time
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    if !matches!(zone, "Z" | "+00:00" | "") || !(1..=12).contains(&month) || year < 1970 {
+        return None;
+    }
+    // Days since 1970 of a date in the Gregorian calendar.
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted / 400;
+    let year_of_era = shifted - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+impl UserGuildSettings {
+    /// Whether the mute is on and has not run out.
+    pub fn is_muted(&self) -> bool {
+        self.muted && !self.mute_config.as_ref().is_some_and(|c| c.ended(now_ms()))
+    }
+}
+
+impl ChannelOverride {
+    /// Whether the mute is on and has not run out.
+    pub fn is_muted(&self) -> bool {
+        self.muted && !self.mute_config.as_ref().is_some_and(|c| c.ended(now_ms()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -183,6 +248,8 @@ pub struct ChannelOverride {
     pub message_notifications: u8,
     #[serde(default, deserialize_with = "null_default")]
     pub collapsed: bool,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub mute_config: Option<MuteConfig>,
 }
 
 fn inherit() -> u8 {
@@ -206,4 +273,38 @@ fn channel_overrides<'de, D: Deserializer<'de>>(
         .into_iter()
         .filter_map(|item| serde_json::from_value(item).ok())
         .collect())
+}
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_mute_ends_at_its_end_time() {
+        assert_eq!(iso_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            iso_ms("2026-12-11T18:30:00.123000+00:00"),
+            Some(1_797_013_800_000)
+        );
+        assert_eq!(iso_ms("2024-02-29T00:00:00+00:00"), Some(1_709_164_800_000));
+        assert_eq!(iso_ms("soon"), None);
+
+        let settings: UserGuildSettings = serde_json::from_value(serde_json::json!({
+            "guild_id": "1", "muted": true,
+            "mute_config": {"end_time": "2020-01-01T00:00:00+00:00", "selected_time_window": 900},
+            "channel_overrides": [
+                {"channel_id": "2", "muted": true, "mute_config": {"end_time": null, "selected_time_window": -1}},
+                {"channel_id": "3", "muted": true, "mute_config": {"end_time": "2999-01-01T00:00:00Z", "selected_time_window": 3600}},
+                {"channel_id": "4", "muted": true}
+            ]
+        }))
+        .unwrap();
+        assert!(!settings.is_muted(), "a mute that ran out is over");
+        assert!(
+            settings
+                .channel_overrides
+                .iter()
+                .all(ChannelOverride::is_muted)
+        );
+    }
 }

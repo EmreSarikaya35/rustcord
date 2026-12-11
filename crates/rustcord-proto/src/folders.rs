@@ -241,7 +241,7 @@ fn wrapped_varint(bytes: &[u8]) -> Option<u64> {
     Some(value)
 }
 
-fn wrapped_string(bytes: &[u8]) -> Option<String> {
+pub(crate) fn wrapped_string(bytes: &[u8]) -> Option<String> {
     let mut value = String::new();
     let mut reader = Reader(bytes);
     while let Some(field) = reader.field()? {
@@ -262,7 +262,7 @@ fn wrap_varint(value: u64) -> Vec<u8> {
     out
 }
 
-fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push((value as u8 & 0x7f) | 0x80);
         value >>= 7;
@@ -270,7 +270,7 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-fn put_bytes(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
+pub(crate) fn put_bytes(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
     put_varint(out, u64::from(field) << 3 | 2);
     put_varint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
@@ -288,22 +288,22 @@ fn put_ids(out: &mut Vec<u8>, field: u32, ids: &[Id]) {
     }
 }
 
-enum Wire<'a> {
+pub(crate) enum Wire<'a> {
     Varint(u64),
     Fixed64(u64),
     Bytes(&'a [u8]),
     Fixed32,
 }
 
-struct Field<'a> {
-    number: u32,
-    wire: Wire<'a>,
+pub(crate) struct Field<'a> {
+    pub(crate) number: u32,
+    pub(crate) wire: Wire<'a>,
     /// The whole field, tag included.
-    raw: &'a [u8],
+    pub(crate) raw: &'a [u8],
 }
 
 /// Walks the fields of one protobuf message.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
     fn varint(&mut self) -> Option<u64> {
@@ -331,7 +331,7 @@ impl<'a> Reader<'a> {
     /// The next field: `Some(None)` at the end, `None` when the bytes are
     /// not a valid message.
     #[allow(clippy::option_option)]
-    fn field(&mut self) -> Option<Option<Field<'a>>> {
+    pub(crate) fn field(&mut self) -> Option<Option<Field<'a>>> {
         if self.0.is_empty() {
             return Some(None);
         }

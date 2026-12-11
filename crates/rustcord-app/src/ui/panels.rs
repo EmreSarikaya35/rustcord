@@ -415,6 +415,7 @@ impl AppView {
         let image = url.as_deref().and_then(|url| self.image(url, 160, 160));
         let id = user.id;
         let profile = self.profile_of(id);
+        let note = self.note_of(id);
         let banner_url = profile
             .as_ref()
             .and_then(|profile| profile.banner.as_deref())
@@ -494,6 +495,23 @@ impl AppView {
                                 "Member Since:",
                                 super::rows::date_of(id.timestamp_ms()),
                             ))
+                            .child(
+                                Self::profile_section(
+                                    "Note",
+                                    div()
+                                        .text_color(if note.is_some() {
+                                            theme::text()
+                                        } else {
+                                            theme::text_muted()
+                                        })
+                                        .child(
+                                            note.unwrap_or_else(|| t("Click to add a note").into()),
+                                        ),
+                                )
+                                .id("dm-note")
+                                .cursor_pointer()
+                                .on_click(act(handle, Action::AskPrompt(super::Prompt::Note(id)))),
+                            )
                             .children(games)
                             .children(mutual),
                     )

@@ -12,7 +12,7 @@ use super::widgets::{
     Handle, act, avatar_with_status, backdrop, button, picture, status_color, status_label,
     swallow_clicks,
 };
-use super::{Action, AppView, MenuItem, Overlay, PickerTab, SelfSub};
+use super::{Action, AppView, MenuItem, Overlay, PickerTab, Prompt, SelfSub};
 use crate::cdn;
 use crate::i18n::t;
 use crate::icons::Icon;
@@ -243,6 +243,18 @@ impl AppView {
             Overlay::Nickname(guild) => {
                 let guild = *guild;
                 self.render_nickname_dialog(&handle, guild)
+            }
+            Overlay::Prompt(prompt) => {
+                let prompt = *prompt;
+                self.render_prompt(&handle, prompt)
+            }
+            Overlay::MuteFor { guild, channel } => {
+                let (guild, channel) = (*guild, *channel);
+                self.render_mute_dialog(&handle, guild, channel)
+            }
+            Overlay::GroupPicker(channel) => {
+                let channel = *channel;
+                self.render_group_picker(&handle, channel, cx)
             }
             Overlay::EditChannel(channel) => {
                 let channel = *channel;
@@ -956,6 +968,17 @@ impl AppView {
                     sub == Some(SelfSub::Status),
                 )
                 .on_click(act(handle, Action::SelfSub(SelfSub::Status))),
+            )
+            .child(
+                self_row(
+                    "self-custom-status",
+                    icon(Icon::Smile, 18.0, theme::text_muted()).into_any_element(),
+                    self.custom_status_line()
+                        .unwrap_or_else(|| t("Set Custom Status").into()),
+                    None,
+                    false,
+                )
+                .on_click(act(handle, Action::AskPrompt(Prompt::CustomStatus))),
             );
         let second = self_card()
             .child(

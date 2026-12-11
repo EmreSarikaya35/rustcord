@@ -937,7 +937,7 @@ impl AppView {
                         "new-dm",
                         Icon::Plus,
                         handle,
-                        Action::OpenSwitcher,
+                        Action::OpenGroupPicker(None),
                     )),
             );
 
@@ -996,7 +996,7 @@ impl AppView {
                         menu(handle, move |this| {
                             this.store
                                 .channel(id)
-                                .map(|c| this.channel_menu(c))
+                                .map(|c| this.dm_menu(c))
                                 .unwrap_or_default()
                         }),
                     ),
@@ -1017,7 +1017,9 @@ impl AppView {
         let image = url.as_deref().and_then(|url| self.image(url, 64, 64));
         let status = self.store.status();
         let line: SharedString = match self.status {
-            Some(ConnStatus::Connected) => status_label(status).into(),
+            Some(ConnStatus::Connected) => self
+                .custom_status_line()
+                .unwrap_or_else(|| status_label(status).into()),
             Some(ConnStatus::Reconnecting { .. }) => t("Reconnecting…").into(),
             _ => t("Connecting…").into(),
         };

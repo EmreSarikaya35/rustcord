@@ -718,3 +718,44 @@ in {span}	{span} sonra
 Forward	İlet
 Forward to a channel or DM	Bir kanala veya DM'e ilet
 Message forwarded.	Mesaj iletildi.
+Today	Bugün
+4 hours	4 saat
+1 hour	1 saat
+30 minutes	30 dakika
+Don't clear	Temizleme
+Add friends to group	Gruba arkadaş ekle
+Change group name	Grup adını değiştir
+Edit note	Notu düzenle
+Add note	Not ekle
+Create group DM	Grup DM oluştur
+Unmute conversation	Sohbetin sesini aç
+Mute conversation	Sohbeti sessize al
+Leave group	Gruptan ayrıl
+Close DM	DM'yi kapat
+Click to add a note	Not eklemek için tıkla
+Group name	Grup adı
+What's on your mind?	Aklında ne var?
+Note	Not
+Only you can see this note.	Bu notu yalnızca sen görebilirsin.
+Change Group Name	Grup Adını Değiştir
+Everyone in the group sees the new name. Leave it empty to remove it.	Gruptaki herkes yeni adı görür. Kaldırmak için boş bırak.
+Set a custom status	Özel durum ayarla
+Shown under your name to everyone who can see you.	Seni görebilen herkese adının altında gösterilir.
+CLEAR AFTER	ŞU SÜREDEN SONRA TEMİZLE
+Clear Status	Durumu Temizle
+This group is full.	Bu grup dolu.
+You can add {count} more friends.	{count} arkadaş daha ekleyebilirsin.
+No friends found that are not already in this DM.	Bu DM'de olmayan arkadaş bulunamadı.
+Add	Ekle
+Create DM	DM Oluştur
+Select Friends	Arkadaşları Seç
+Set Custom Status	Özel Durum Ayarla
+Type the username of a friend	Bir arkadaşının kullanıcı adını yaz
+Leave {name}? You cannot come back unless someone adds you again.	{name} grubundan ayrılmak istiyor musun? Biri seni yeniden eklemedikçe geri dönemezsin.
+Mute for how long?	Ne kadar süre sessize alınsın?
+For 15 minutes	15 dakika
+For 1 hour	1 saat
+For 3 hours	3 saat
+For 8 hours	8 saat
+For 24 hours	24 saat
+Until I turn it back on	Ben tekrar açana kadar

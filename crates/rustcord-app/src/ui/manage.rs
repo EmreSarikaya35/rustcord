@@ -819,6 +819,14 @@ impl AppView {
         )];
         if self.store.me().is_some_and(|me| me.id != user) {
             items.push(MenuItem::new(t("Message"), Action::OpenDm(user)));
+            items.push(MenuItem::new(
+                if self.notes.get(&user).is_some_and(|note| !note.is_empty()) {
+                    t("Edit note")
+                } else {
+                    t("Add note")
+                },
+                Action::AskPrompt(super::Prompt::Note(user)),
+            ));
         }
         if self.can_manage_member(guild, user) {
             items.push(MenuItem::new(
