@@ -51,6 +51,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>rustcord sends your microphone to the voice channels and calls you join.</string>
   <key>NSCameraUsageDescription</key><string>rustcord sends your camera when you turn it on in a call.</string>
+  <key>NSAppleEventsUsageDescription</key><string>rustcord reads the song playing in Music or in a YouTube Music browser tab to show it as your listening status.</string>
 </dict>
 </plist>
 PLIST

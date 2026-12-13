@@ -441,6 +441,7 @@ impl AppView {
             .as_ref()
             .and_then(|profile| self.render_mutual_guilds(profile, handle));
         let games = self.render_games(id);
+        let listening = self.render_listening_card(id);
         div()
             .w(px(340.0))
             .h_full()
@@ -490,6 +491,7 @@ impl AppView {
                                     .child(div().text_sm().child(user.username.clone()))
                                     .children(badges),
                             )
+                            .children(listening)
                             .children(bio.map(|bio| Self::profile_section("About Me", bio)))
                             .child(Self::profile_section(
                                 "Member Since:",

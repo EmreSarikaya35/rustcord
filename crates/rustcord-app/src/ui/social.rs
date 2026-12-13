@@ -50,7 +50,7 @@ const MUTE_FOR: [(&str, Option<u32>); 6] = [
     (tk("Until I turn it back on"), None),
 ];
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
@@ -103,14 +103,19 @@ impl AppView {
     }
 
     /// Tells Discord the status and custom status this session shows.
-    fn send_presence(&self) {
+    pub(super) fn send_presence(&self) {
         let custom = self
             .custom_status()
             .map(|custom| (custom.text.clone(), custom.emoji_name.clone()));
+        let listening = self
+            .listening
+            .clone()
+            .filter(|_| self.settings.share_listening);
         self.command(Command::Gateway(Outgoing::UpdatePresence {
             status: self.store.status(),
             afk: false,
             custom,
+            listening,
         }));
     }
 

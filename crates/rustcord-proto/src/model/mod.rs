@@ -17,6 +17,7 @@ pub use message::{
 };
 pub use permissions::{Overwrite, OverwriteKind, Permissions, Role};
 pub use presence::{
-    Activity, ChannelOverride, Presence, Relationship, Status, UserGuildSettings, VoiceState,
+    Activity, ActivityAssets, ActivityTimestamps, ChannelOverride, Presence, Relationship, Status,
+    UserGuildSettings, VoiceState,
 };
 pub use user::User;

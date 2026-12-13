@@ -117,6 +117,8 @@ pub enum Outgoing {
         afk: bool,
         /// The custom status: its text and its emoji.
         custom: Option<(String, Option<String>)>,
+        /// The song being played on this computer, shown as "Listening to".
+        listening: Option<Listening>,
     },
     /// Joins, moves between or (with no channel) leaves voice channels.
     UpdateVoiceState {
@@ -147,6 +149,45 @@ pub enum Outgoing {
         stream_key: String,
         paused: bool,
     },
+}
+
+/// A song shown as "Listening to {name}": the title, its artist and, when
+/// known, when it started and ends.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listening {
+    /// What plays it, such as "Apple Music".
+    pub name: String,
+    pub title: String,
+    pub artist: Option<String>,
+    /// Milliseconds since 1970.
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+}
+
+impl Listening {
+    fn to_value(&self) -> serde_json::Value {
+        let mut activity = json!({
+            "name": self.name,
+            "type": 2,
+            "details": clip(&self.title),
+        });
+        if let Some(artist) = self.artist.as_deref().filter(|a| !a.is_empty()) {
+            activity["state"] = json!(clip(artist));
+        }
+        if let Some(start) = self.start_ms {
+            let mut times = json!({"start": start});
+            if let Some(end) = self.end_ms.filter(|end| *end > start) {
+                times["end"] = json!(end);
+            }
+            activity["timestamps"] = times;
+        }
+        activity
+    }
+}
+
+/// Discord takes at most 128 characters in these fields.
+fn clip(text: &str) -> String {
+    text.chars().take(128).collect()
 }
 
 impl Outgoing {
@@ -194,8 +235,9 @@ impl Outgoing {
                 status,
                 afk,
                 custom,
+                listening,
             } => {
-                let activities: Vec<_> = custom
+                let mut activities: Vec<_> = custom
                     .iter()
                     .map(|(text, emoji)| {
                         let mut activity =
@@ -207,6 +249,9 @@ impl Outgoing {
                         activity
                     })
                     .collect();
+                if let Some(listening) = listening {
+                    activities.push(listening.to_value());
+                }
                 (
                     3,
                     json!({"status": status.as_str(), "since": 0, "activities": activities, "afk": afk}),

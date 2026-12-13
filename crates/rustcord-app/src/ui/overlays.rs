@@ -718,6 +718,7 @@ impl AppView {
             })
             .filter(|count| *count > 0 && !is_me);
 
+        let listening = self.render_listening_card(user);
         let mut card = swallow_clicks(
             floating()
                 .absolute()
@@ -788,6 +789,7 @@ impl AppView {
                         crate::i18n::fill(t("{count} Mutual Servers"), &[("count", &count)])
                     })
             }))
+            .children(listening)
             .children(bio.map(|bio| Self::profile_section("About Me", bio)));
         if !roles.is_empty() {
             body = body
@@ -916,6 +918,7 @@ impl AppView {
             })
             .collect::<Vec<_>>();
 
+        let listening = self.render_listening_card(me.id);
         let chevron = || icon(Icon::ChevronRight, 16.0, theme::text_muted()).into_any_element();
         let head = div()
             .px_4()
@@ -940,7 +943,8 @@ impl AppView {
                     .child(name.clone()),
             )
             .child(div().text_sm().truncate().child(me.username.clone()))
-            .children((!links.is_empty()).then(|| div().pt_2().flex().flex_col().children(links)));
+            .children((!links.is_empty()).then(|| div().pt_2().flex().flex_col().children(links)))
+            .children(listening);
 
         let first = self_card()
             .child(

@@ -192,6 +192,11 @@ pub struct Settings {
     /// The order of the server bar kept on this computer, by account id:
     /// used when it is not saved in the account, or could not be.
     pub guild_orders: std::collections::BTreeMap<String, Vec<SavedFolder>>,
+    /// Show the song playing on this computer as "Listening to".
+    pub share_listening: bool,
+    /// The players looked at for it.
+    pub listen_apple_music: bool,
+    pub listen_youtube_music: bool,
 }
 
 /// One place of the server bar as kept on this computer.
@@ -289,6 +294,9 @@ impl Default for Settings {
             check_for_updates: true,
             sync_guild_order: true,
             guild_orders: std::collections::BTreeMap::new(),
+            share_listening: true,
+            listen_apple_music: true,
+            listen_youtube_music: true,
         }
     }
 }
@@ -303,6 +311,14 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// The players to read the song from; none when sharing is off.
+    pub fn listening_sources(&self) -> crate::nowplaying::Wanted {
+        crate::nowplaying::Wanted {
+            apple_music: self.share_listening && self.listen_apple_music,
+            youtube_music: self.share_listening && self.listen_youtube_music,
+        }
+    }
+
     /// Whether a built-in plugin is switched on.
     pub fn plugin(&self, plugin: crate::plugins::Builtin) -> bool {
         self.plugins.contains(plugin.key())

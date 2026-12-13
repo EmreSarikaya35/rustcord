@@ -503,6 +503,7 @@ impl AppView {
             SettingsTab::Connections => self.render_connections(handle).into_any_element(),
             SettingsTab::Plugins => self.render_plugins(handle).into_any_element(),
             SettingsTab::Advanced => self.render_advanced_settings(handle).into_any_element(),
+            SettingsTab::ActivityPrivacy => self.render_activity_privacy(handle).into_any_element(),
             other => {
                 let (about, url) = other.on_the_web().unwrap_or_default();
                 div()

@@ -5,6 +5,7 @@ mod call;
 mod chat;
 mod inbox;
 mod keybinds;
+mod listening;
 mod login;
 mod manage;
 mod memo;
@@ -581,6 +582,9 @@ pub(crate) enum Setting {
     ReduceMotion,
     PlayGifs,
     NoiseSuppression,
+    ShareListening,
+    ListenAppleMusic,
+    ListenYouTubeMusic,
 }
 
 /// One change to the notification settings of a server.
@@ -891,6 +895,14 @@ pub struct AppView {
     _subscriptions: Vec<Subscription>,
     _events: Option<Task<()>>,
     _ticker: Option<Task<()>>,
+    /// The song read from this computer's players last, and the one told
+    /// to Discord with when that was.
+    now_playing: Option<crate::nowplaying::Track>,
+    listening: Option<rustcord_proto::gateway::Listening>,
+    listening_sent_at: Option<Instant>,
+    /// Whether a song's progress bar is on screen, so the ticker redraws it.
+    progress_shown: bool,
+    _music: Option<Task<()>>,
 }
 
 fn new_nonce() -> String {
@@ -1259,6 +1271,11 @@ impl AppView {
             _subscriptions: subscriptions,
             _events: None,
             _ticker: None,
+            now_playing: None,
+            listening: None,
+            listening_sent_at: None,
+            progress_shown: false,
+            _music: None,
         };
 
         view.apply_keybinds();
@@ -1506,10 +1523,19 @@ impl AppView {
                         }
                     }
                 }));
+                self.look_for_music(cx);
                 self._ticker = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                    for second in 0u64.. {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
                         let alive = this.update(cx, |this, cx| {
+                            // A song's progress bar moves every second.
+                            if this.progress_shown {
+                                this.progress_shown = false;
+                                cx.notify();
+                            }
+                            if second % 2 == 1 {
+                                return;
+                            }
                             // Whatever changed without passing an event or
                             // an action shows in the sidebars by now.
                             this.epoch += 1;
@@ -1623,6 +1649,10 @@ impl AppView {
         self.backend = None;
         self._events = None;
         self._ticker = None;
+        self._music = None;
+        self.now_playing = None;
+        self.listening = None;
+        self.listening_sent_at = None;
         self.store = Store::new();
         self.store
             .set_message_log(self.settings.plugin(crate::plugins::Builtin::MessageLogger));
@@ -2135,6 +2165,9 @@ impl AppView {
 
     fn on_ready(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
+        // A new session starts without the song: the next look tells it.
+        self.listening = None;
+        self.listening_sent_at = None;
         if self.apply_local_guild_order()
             && self.settings.sync_guild_order
             && let Some(folders) = self.store.guild_folders()
@@ -3526,6 +3559,9 @@ impl AppView {
                     Setting::ReduceMotion => &mut self.settings.reduce_motion,
                     Setting::PlayGifs => &mut self.settings.play_gifs,
                     Setting::NoiseSuppression => &mut self.settings.noise_suppression,
+                    Setting::ShareListening => &mut self.settings.share_listening,
+                    Setting::ListenAppleMusic => &mut self.settings.listen_apple_music,
+                    Setting::ListenYouTubeMusic => &mut self.settings.listen_youtube_music,
                 };
                 *flag = !*flag;
                 self.settings.save();
@@ -3535,6 +3571,9 @@ impl AppView {
                         self.command(Command::VoicePrefs(self.settings.voice_prefs()));
                     }
                     Setting::GlobalKeybinds => self.apply_keybinds(),
+                    Setting::ShareListening
+                    | Setting::ListenAppleMusic
+                    | Setting::ListenYouTubeMusic => self.look_for_music(cx),
                     Setting::ReduceMotion => widgets::set_motion(!self.settings.reduce_motion),
                     Setting::PlayGifs => {
                         crate::images::set_animated(self.settings.play_gifs);

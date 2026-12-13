@@ -241,6 +241,10 @@ async fn session(app: App, socket: WebSocket) {
                     Some(3) => {
                         let status = d["status"].as_str().unwrap_or("online");
                         out.push(dispatch(&mut seq, "SESSIONS_REPLACE", json!([{"session_id": "all", "status": status}])));
+                        // What the session shows, as the others see it.
+                        out.push(dispatch(&mut seq, "PRESENCE_UPDATE", json!({
+                            "user": {"id": ME}, "status": status, "activities": d["activities"]
+                        })));
                     }
                     Some(4) => {
                         let state = json!({

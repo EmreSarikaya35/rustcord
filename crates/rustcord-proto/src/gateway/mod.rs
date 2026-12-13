@@ -12,5 +12,5 @@ pub use event::{
     StreamServer, VoiceServer,
 };
 pub use opcode::Opcode;
-pub use payload::{GuildSubscription, Identify, Incoming, Outgoing};
+pub use payload::{GuildSubscription, Identify, Incoming, Listening, Outgoing};
 pub use session::{Action, FatalReason, Session};

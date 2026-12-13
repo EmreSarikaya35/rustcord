@@ -25,6 +25,9 @@ keep away from the things that get accounts noticed:
 
 - **It only does what you do.** Nothing is sent, joined, added or read on
   its own. There is no auto-reply, no bulk action and no background polling.
+  The one exception is the listening status (Settings, Activity Privacy):
+  when the song on this computer changes, the status is updated, at most
+  once every 20 seconds. It can be switched off.
 - **It waits when Discord says wait.** Rate limits are honoured, bursts of
   requests are spread out, a failed request is retried a few times at most,
   and after repeated refusals the app stops asking instead of trying harder.
@@ -155,6 +158,16 @@ libclang for camera and screen capture (not needed with
 - Creating a server (the plus under the servers), slow mode shown and
   counted down at the message box, the message box locked while you are
   timed out
+
+- "Listening to Spotify" on profiles with the cover, song, artist, album
+  and a moving progress bar, as Discord shows it for a linked Spotify account
+- Sharing what you listen to in Apple Music or YouTube Music, with no account
+  linked: the players on this computer are asked (macOS: the Music app and
+  music.youtube.com in Safari or a Chromium browser; Windows: the Apple Music
+  app through the system media controls; Linux: MPRIS through `playerctl`;
+  everywhere: the YouTube Music desktop app by th-ch with its API server
+  plugin), and the song is shown as "Listening to Apple Music" or "Listening
+  to YouTube Music" to everyone who sees your status
 
 - Cameras and screen sharing: watch the others' cameras and shared screens,
   turn on your own camera, share your screen (H.264)

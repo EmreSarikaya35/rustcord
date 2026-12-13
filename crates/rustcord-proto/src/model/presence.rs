@@ -95,9 +95,87 @@ pub struct Activity {
     pub state: Option<String>,
     #[serde(default)]
     pub details: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub timestamps: Option<ActivityTimestamps>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub assets: Option<ActivityAssets>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub application_id: Option<Id>,
+    /// The Spotify track id of a Spotify activity.
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub sync_id: Option<String>,
+}
+
+/// When an activity started and, for a song, when it ends; milliseconds
+/// since 1970.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ActivityTimestamps {
+    #[serde(default, deserialize_with = "lenient_millis")]
+    pub start: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_millis")]
+    pub end: Option<u64>,
+}
+
+/// The pictures of an activity, such as an album cover, and their texts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ActivityAssets {
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub large_image: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub large_text: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub small_image: Option<String>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub small_text: Option<String>,
+}
+
+/// A time given as a number or as a string of digits.
+fn lenient_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Number(number) => number
+            .as_u64()
+            .or_else(|| number.as_f64().map(|f| f as u64)),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    })
 }
 
 impl Activity {
+    /// Whether this is the "Listening to Spotify" activity Discord shows
+    /// for a linked Spotify account.
+    pub fn is_spotify(&self) -> bool {
+        self.kind == 2 && self.name == "Spotify"
+    }
+
+    fn assets_image(&self) -> Option<&str> {
+        self.assets.as_ref()?.large_image.as_deref()
+    }
+
+    /// The address of the large picture, such as an album cover.
+    /// `cdn` is the Discord file server, as `https://cdn.discordapp.com`.
+    pub fn large_image_url(&self, cdn: &str) -> Option<String> {
+        let image = self.assets_image()?;
+        if let Some(id) = image.strip_prefix("spotify:") {
+            return Some(format!("https://i.scdn.co/image/{id}"));
+        }
+        if let Some(rest) = image.strip_prefix("mp:") {
+            return Some(format!("https://media.discordapp.net/{rest}"));
+        }
+        if image.starts_with("https://") {
+            return Some(image.to_owned());
+        }
+        let app = self.application_id?;
+        Some(format!("{cdn}/app-assets/{app}/{image}.png"))
+    }
+
+    /// How far a song is, and how long it is, in milliseconds, at `now_ms`.
+    pub fn progress(&self, now_ms: u64) -> Option<(u64, u64)> {
+        let times = self.timestamps.as_ref()?;
+        let (start, end) = (times.start?, times.end?);
+        let length = end.checked_sub(start).filter(|length| *length > 0)?;
+        Some((now_ms.saturating_sub(start).min(length), length))
+    }
+
     /// One line describing the activity, as shown under a user's name.
     pub fn summary(&self) -> String {
         match self.kind {

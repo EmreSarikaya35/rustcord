@@ -1,6 +1,6 @@
 use rustcord_proto::Id;
 use rustcord_proto::client::ClientProperties;
-use rustcord_proto::gateway::{Event, Identify, Incoming, Opcode, Outgoing, StreamKey};
+use rustcord_proto::gateway::{Event, Identify, Incoming, Listening, Opcode, Outgoing, StreamKey};
 use serde_json::{Value, json};
 
 fn identify() -> Identify {
@@ -566,5 +566,55 @@ fn stream_frames_and_events() {
             stream_key: "guild:1:2:3".into(),
             reason: "stream_ended".into()
         }
+    );
+}
+
+#[test]
+fn presence_carries_the_song_after_the_custom_status() {
+    let frame = Outgoing::UpdatePresence {
+        status: rustcord_proto::model::Status::Online,
+        afk: false,
+        custom: Some(("coding".into(), None)),
+        listening: Some(Listening {
+            name: "Apple Music".into(),
+            title: "Song".into(),
+            artist: Some("Artist".into()),
+            start_ms: Some(1_000),
+            end_ms: Some(201_000),
+        }),
+    };
+    let json: Value = serde_json::from_str(&frame.to_json()).unwrap();
+    assert_eq!(json["op"], 3);
+    let activities = json["d"]["activities"].as_array().unwrap();
+    assert_eq!(activities.len(), 2);
+    assert_eq!(activities[0]["type"], 4);
+    assert_eq!(
+        activities[1],
+        json!({"name": "Apple Music", "type": 2, "details": "Song", "state": "Artist",
+            "timestamps": {"start": 1000, "end": 201000}})
+    );
+}
+
+#[test]
+fn spotify_activity_gives_cover_and_progress() {
+    let activity: rustcord_proto::model::Activity = serde_json::from_value(json!({
+        "id": "spotify:1", "name": "Spotify", "type": 2, "flags": 48,
+        "details": "Blinding Lights", "state": "The Weeknd", "sync_id": "0VjIjW4GlUZAMYd2vXMi3b",
+        "timestamps": {"start": 1_000, "end": "201000"},
+        "assets": {"large_image": "spotify:ab67616d0000b273", "large_text": "After Hours"}
+    }))
+    .unwrap();
+    assert!(activity.is_spotify());
+    assert_eq!(
+        activity
+            .large_image_url("https://cdn.discordapp.com")
+            .as_deref(),
+        Some("https://i.scdn.co/image/ab67616d0000b273")
+    );
+    assert_eq!(activity.progress(64_000), Some((63_000, 200_000)));
+    assert_eq!(activity.progress(999_999), Some((200_000, 200_000)));
+    assert_eq!(
+        activity.assets.unwrap().large_text.as_deref(),
+        Some("After Hours")
     );
 }

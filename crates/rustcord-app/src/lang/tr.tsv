@@ -774,3 +774,19 @@ Move To	Şuraya Taşı
 There is no other voice channel to move to.	Taşınabilecek başka ses kanalı yok.
 Noise suppression	Gürültü bastırma
 Takes fans, hum and other steady background noise out of your microphone.	Vantilatör, uğultu ve benzeri sürekli arka plan gürültüsünü mikrofonundan temizler.
+Apple Music	Apple Music
+Game Activity	Oyun Etkinliği
+Listening	Dinleme
+Nothing is playing in Apple Music or YouTube Music.	Apple Music'te veya YouTube Music'te şu an bir şey çalmıyor.
+Now: listening to {name}: {song}	Şu an: {name} dinleniyor: {song}
+Read from the Windows media controls: the Apple Music app and the YouTube Music desktop app. Browsers do not tell which site plays, so a YouTube Music tab is not shown.	Windows medya denetimlerinden okunur: Apple Music uygulaması ve YouTube Music masaüstü uygulaması. Tarayıcılar hangi sitenin çaldığını söylemediği için YouTube Music sekmesi gösterilmez.
+Read through MPRIS with playerctl, which must be installed: Cider for Apple Music, the YouTube Music app or a browser tab for YouTube Music.	MPRIS üzerinden playerctl ile okunur, playerctl kurulu olmalı: Apple Music için Cider, YouTube Music için uygulaması veya bir tarayıcı sekmesi.
+Share what I listen to	Dinlediğim şeyi paylaş
+Sharing is off.	Paylaşım kapalı.
+Show the song playing on this computer as "Listening to" on your profile. No account is linked: the players on this computer are asked. Spotify is shown by Discord itself once linked in Connections.	Bu bilgisayarda çalan şarkıyı profilinde "dinliyor" olarak göster. Hiçbir hesap bağlanmaz: bu bilgisayardaki oynatıcılara sorulur. Spotify, Bağlantılar'da bağlandığında Discord'un kendisi tarafından gösterilir.
+The Music app on macOS, the Apple Music app on Windows.	macOS'ta Müzik uygulaması, Windows'ta Apple Music uygulaması.
+YouTube Music	YouTube Music
+by {artist}	{artist}
+macOS asks once whether rustcord may read the Music app and your browser. For the artist and the time of a YouTube Music tab, turn on "Allow JavaScript from Apple Events" in the browser's developer menu; without it only the song title is shown.	macOS, rustcord'un Müzik uygulamasını ve tarayıcını okumasına izin verip vermediğini bir kez sorar. YouTube Music sekmesinde sanatçı ve süre için tarayıcının geliştirici menüsünden "Apple Events'ten JavaScript'e izin ver" seçeneğini aç; açık değilse yalnızca şarkı adı gösterilir.
+music.youtube.com in a browser, or the YouTube Music desktop app with its API server plugin on (no authorization).	Tarayıcıda music.youtube.com veya API Server eklentisi açık (yetkilendirme yok) YouTube Music masaüstü uygulaması.
+on {album}	{album} albümünde

@@ -94,6 +94,19 @@ fn user(id: &str) -> Value {
         "bot": id == "12"})
 }
 
+/// What Linus listens to: the activity Discord shows for a linked Spotify
+/// account, a minute into the song.
+fn spotify() -> Value {
+    let start = now_ms() - 63_000;
+    json!({
+        "id": "spotify:1", "name": "Spotify", "type": 2, "flags": 48,
+        "details": "Blinding Lights", "state": "The Weeknd",
+        "sync_id": "0VjIjW4GlUZAMYd2vXMi3b", "party": {"id": "spotify:3"},
+        "timestamps": {"start": start, "end": start + 200_000},
+        "assets": {"large_image": "spotify:ab67616d0000b2738863bc11d2aa12b54f5aeb36", "large_text": "After Hours"}
+    })
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -772,7 +785,7 @@ impl World {
             "merged_presences": {
                 "friends": [
                     {"user_id": "2", "status": "online", "activities": [{"name": "Visual Studio Code", "type": 0}]},
-                    {"user_id": "3", "status": "idle", "activities": []},
+                    {"user_id": "3", "status": "idle", "activities": [spotify()]},
                     {"user_id": "4", "status": "dnd", "activities": [{"name": "Custom Status", "type": 4, "state": "in a meeting"}]}
                 ],
                 "guilds": [[], []]
@@ -788,6 +801,8 @@ impl World {
             member["user"] = user(id);
             member["presence"] = json!({"user": {"id": id}, "status": status, "activities": if id == "2" {
                 json!([{"name": "Visual Studio Code", "type": 0}])
+            } else if id == "3" {
+                json!([spotify()])
             } else {
                 json!([])
             }});
